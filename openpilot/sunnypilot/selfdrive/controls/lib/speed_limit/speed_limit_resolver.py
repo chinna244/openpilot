@@ -84,6 +84,26 @@ AHEAD_VANISH_LEFT_M = 20.  # m: missing this far before reaching it
 # pair inside VOTE_TOLERANCE the order alone gave the camera's 35 ("Press - for 41").
 OUTLIER_GAP = 15 * CV.MPH_TO_MS   # m/s from each of the other two
 OUTLIER_PAIR = 6 * CV.MPH_TO_MS  # m/s the other two may differ (route 19: map 65, car 60; mapd and TSR round apart)
+# Combined policy, readings that only repeat the road left: the camera holds its sign until the road changes and the car's
+# TSR holds its last sign, so on an exit ramp both still give the freeway's limit and outvote the map's limit ahead
+# (route 1e t=558 and route 20 t=1245, 2026-11-28: "Press - for 47" 27 s late, at 22 and 17 mph at the ramp's end). Once a
+# limit ahead is taken off a fast road (AHEAD_TAKE_PAST_M), a reading read before that equal to the limit given then or to
+# the map's settled limit (a gore's sign read as the map blanked, the freeway's own) is the road left, not this one; it
+# counts again once it reads a new sign, the map gives that limit again, or this far on
+LEFT_ROAD_MAX_M = 2000.
+AHEAD_CONTRADICT_GAP = 10 * CV.MPH_TO_MS  # m/s: a limit ahead this far below the faster road's sign (route 21: 30 vs 50);
+# a closer one is that road's own next limit (route 5e t=445: the car's 55 on the ramp, the freeway's 50 ahead)
+LEFT_ROAD_SPEED_FRAC = 0.9  # of the road left's limit: still driving it, not slowing down a ramp
+# Combined policy, a sign read on a road with no limit of its own: route 21 t=1116 (2026-11-28) on the I-43 on-ramp mapd gave
+# "30 ahead @ 312 m" while the car had read the freeway's 50 on the ramp ("Press - for 36"). A camera or car reading that
+# began after a slow road's own limit (under AHEAD_RAISE_MIN) ended and stands above it is the faster road's sign being
+# joined (an untagged freeway's own new sign, read after a fast road's limit ended, is not): a lower limit ahead
+# it contradicts is not braked for early nor taken. Off-ramps are unchanged: the signs read there (a gore's freeway limit,
+# a ramp's) are below the road left.
+# Combined policy, a camera reading outvoted from the start: route 20 t=903 the camera read a white 55 as 45 and held it
+# 183 s, outvoted by map and car 55, until the map changed to 50 and the 45 won on order ("- for 54", then "- for 60" as it
+# cleared). A camera reading that map and car, agreeing with each other, both contradicted when it began never decides on
+# order until another source has agreed with it once.
 
 
 class SpeedLimitResolver:
@@ -348,6 +368,12 @@ class SpeedLimitResolver:
       vanished = self._ahead_take_missing >= int(AHEAD_VANISH_S / DT_MDL) and self._ahead_take_left > AHEAD_VANISH_LEFT_M
       if (speed_limit > 0. or (next_speed_limit > 0. and (abs(next_speed_limit - take) > .1 or not tracked)) or vanished or
           (car_now > 0. and abs(car_now - car_then) > VOTE_TOLERANCE) or self._ahead_take_left < -AHEAD_TAKE_PAST_M):
+        # LEFT_ROAD_MAX_M: the same value no longer counting down, or gone far off with the car still at the road left's speed
+        # (it did not exit), was not this road's limit ahead. Gone while slowing down the ramp is mapd missing a fix or two:
+        # route 20 t=1254 (2026-11-28) "40 ahead" missing 2.2 s at 38 mph, the freeway's 55 came back ("+ for 65")
+        at_left_speed = bool(self._left_limits) and self.v_ego >= LEFT_ROAD_SPEED_FRAC * max(self._left_limits)
+        self._take_not_ours = ((vanished and at_left_speed) or
+                               (next_speed_limit > 0. and abs(next_speed_limit - take) <= .1 and not tracked))
         self._reset_ahead_take()
       else:
         self.limit_solutions[SpeedLimitSource.map] = take
@@ -399,7 +425,9 @@ class SpeedLimitResolver:
     if Policy(self.policy) == Policy.combined:
       # 2 of 3 decide: routes 45/48 the camera read 40/45 on the highway for 10-14% of the time while map and car both
       # said 55/70; the first source in order that another agrees with wins, and only with no agreement the order alone
-      found = [s for s in sources if self.limit_solutions[s] > 0.]
+      # LEFT_ROAD_MAX_M: a reading repeating the road left is no vote here
+      found = [s for s in sources if self.limit_solutions[s] > 0. and not (s in self._read and self._left_road(s))]
+      sources = [s for s in sources if s in found or self.limit_solutions[s] <= 0.]
       if len(found) == 3:
         # OUTLIER_GAP: one source far from both others, those two close, is left out of the vote and the order
         for s in found:
@@ -410,12 +438,21 @@ class SpeedLimitResolver:
             break
       for source in found:
         if any(abs(self.limit_solutions[source] - self.limit_solutions[other]) <= VOTE_TOLERANCE for other in found if other != source):
+          if source == SpeedLimitSource.vision:
+            self._vision_outvoted = False  # backed once (route 84 t=564: the car read the school 20 too): a sign like any other
           return source
       # route 6a t=195: map had already taken its 25 ahead while map and car both said 30 -> no agreement, a school 20 won.
       # With no other majority, a source agreeing with the map's own limit (not the one ahead) still backs the map
       if SpeedLimitSource.map in found and self._map_vote_limit > 0. and any(
           abs(self._map_vote_limit - self.limit_solutions[other]) <= VOTE_TOLERANCE for other in found if other != SpeedLimitSource.map):
         return SpeedLimitSource.map
+      # a camera reading outvoted from the start does not decide on order
+      if self._vision_outvoted and len(found) > 1:
+        sources = [s for s in sources if s != SpeedLimitSource.vision]
+      for source in sources:
+        if source in found:
+          return source
+      return SpeedLimitSource.none
     # They are ordered in the order of preference, so we pick the first that's non-zero
     for source in sources:
       if self.limit_solutions[source] > 0.:
@@ -427,6 +464,8 @@ class SpeedLimitResolver:
     self._get_from_car_state(sm)
     self._get_from_map_data(sm)
     self._get_from_vision(sm)
+    if Policy(self.policy) == Policy.combined:
+      self._track_readings()
 
     source = self._get_source_solution_according_to_policy()
     speed_limit = self.limit_solutions[source] if source else 0.
@@ -439,6 +478,62 @@ class SpeedLimitResolver:
     self._reset_hold()
 
     return speed_limit, distance, source
+
+  def _fresh_new(self, source) -> bool:
+    """A reading that began after the map's own limit ended, above that limit: the faster road's sign."""
+    limit, since = self._read[source]
+    return (self.limit_solutions[source] > 0. and self._own_end_frame is not None and since >= self._own_end_frame and
+            0. < self._map_settled < AHEAD_RAISE_MIN - .1 and limit > self._map_settled + VOTE_TOLERANCE)
+
+  def _left_road(self, source) -> bool:
+    """LEFT_ROAD_MAX_M: a reading read before the limit ahead was taken that repeats the limit given then."""
+    limit, since = self._read[source]
+    return (self._left_limit > 0. and self.limit_solutions[source] > 0. and since < self._left_frame and
+            any(abs(limit - left) <= VOTE_TOLERANCE for left in self._left_limits))
+
+  def _track_readings(self) -> None:
+    own = self._map_vote_limit
+    for s in self._read:
+      limit = self.limit_solutions[s]
+      if limit > 0. and abs(limit - self._read[s][0]) > .1:  # a reading gone and back with the same value is not new
+        self._read[s] = (limit, self.frame)
+        if s == SpeedLimitSource.vision:
+          car = self.limit_solutions[SpeedLimitSource.car]
+          self._vision_outvoted = (limit > 0. and own > 0. and car > 0. and abs(own - car) <= VOTE_TOLERANCE and
+                                   abs(limit - own) > VOTE_TOLERANCE and abs(limit - car) > VOTE_TOLERANCE)
+    if own <= 0. < self._own_prev:
+      self._own_end_frame = self.frame
+    self._own_prev = own
+
+    # a lower limit ahead (early slow-down or take) on a road with no limit of its own, that a new sign read here contradicts
+    map_limit = self.limit_solutions[SpeedLimitSource.map]
+    if own <= 0. < map_limit and not self._ahead_raising and any(
+        self._fresh_new(s) and self.limit_solutions[s] > map_limit + AHEAD_CONTRADICT_GAP for s in self._read):
+      self.limit_solutions[SpeedLimitSource.map] = 0.
+      self.distance_solutions[SpeedLimitSource.map] = 0.
+      self._reset_ahead_take()
+
+    if self._left_limit > 0.:
+      self._left_m += self.v_ego * DT_MDL
+      # a limit ahead dropped well before reaching it was not this road's (AHEAD_VANISH_S): the road left still holds
+      dropped_far = self._ahead_take is None and own <= 0. and self._take_not_ours and self._left_take_left > AHEAD_VANISH_LEFT_M
+      if ((own > 0. and any(abs(own - left) <= VOTE_TOLERANCE for left in self._left_limits)) or self._left_m >= LEFT_ROAD_MAX_M or
+          dropped_far or
+          not any(self._left_road(s) for s in self._read)):
+        self._left_limit, self._left_frame, self._left_m = 0., 0, 0.
+    if self._ahead_take is not None:
+      self._left_take_left = self._ahead_take_left
+    elif self._left_limit <= 0.:
+      self._left_take_left = 0.
+    take_began = self._ahead_take is not None and not self._take_prev
+    self._take_prev = self._ahead_take is not None
+    if take_began:
+      self._take_not_ours = False
+    if take_began and self._left_limit <= 0. and self._given >= AHEAD_RAISE_MIN - .1:
+      self._left_limit, self._left_frame, self._left_m = self._given, self.frame, 0.
+      self._left_limits = tuple(x for x in (self._given, self._map_settled) if x > 0.)
+      if not any(self._left_road(s) for s in self._read):
+        self._left_limit, self._left_frame = 0., 0
 
   def _usable_in_dropout(self, source: custom.LongitudinalPlanSP.SpeedLimit.Source) -> bool:
     """While the map is blank: a source another one agrees with, or the car having read a sign since (or just before)."""
@@ -462,6 +557,15 @@ class SpeedLimitResolver:
     self._wait_last = 0
     self._wait_held = 0.
     self._car_read_frame = -10 ** 9  # when the car last read a new limit
+    self._read = {SpeedLimitSource.vision: (0., -10 ** 9), SpeedLimitSource.car: (0., -10 ** 9)}  # (reading, frame it began)
+    self._vision_outvoted = False  # the camera's reading began against map and car agreeing on another limit
+    self._left_take_left = 0.  # metres to the taken limit ahead, last frame it was taken
+    self._take_prev = False  # a limit ahead was taken last frame: the road left is armed only as a take begins
+    self._take_not_ours = False  # the take ended as not this road's: vanished far off, or no longer counting down
+    self._own_prev = 0.
+    self._own_end_frame: int | None = None  # when the map's own limit last ended
+    self._left_limit, self._left_frame, self._left_m = 0., 0, 0.  # LEFT_ROAD_MAX_M: the road left, when, metres since
+    self._left_limits: tuple[float, ...] = ()  # the limits that stand for the road left (given then, the map's settled)
     self._reset_ahead_raise()
     self._reset_ahead_take()
 
@@ -470,6 +574,8 @@ class SpeedLimitResolver:
     for 41" and 6c "Press - for 29": mapd blanked at a junction and the car's older reading, outvoted until then, took over."""
     settle = int(MAP_SETTLE_S / DT_MDL)
     car, own = self.limit_solutions[SpeedLimitSource.car], self._map_vote_limit
+    # LEFT_ROAD_MAX_M: a car reading repeating the road left neither contradicts the map nor stands in for it
+    car_now = 0. if self._left_road(SpeedLimitSource.car) else car
     if car > 0. and abs(car - self._car_reading) > .1:
       self._car_read_frame = self.frame
     if car > 0.:
@@ -495,6 +601,10 @@ class SpeedLimitResolver:
       if self._dropout_m >= DROPOUT_HOLD_MAX_M:
         self._map_settled = 0.  # no map this far: what the sources give now stands
         self._map_cleared = True
+      elif source == SpeedLimitSource.none and any(self._left_road(s) for s in self._read):
+        # LEFT_ROAD_MAX_M left out the only readings: the limit given last stays (a ramp's taken limit, not the road left's)
+        self._out = 0.
+        return (self._given, 0., self._given_source) if self._given > 0. else (self._dropout_limit, 0., SpeedLimitSource.map)
       elif source not in (SpeedLimitSource.map, SpeedLimitSource.none):
         usable = [s for s in self._policy_to_sources_map[Policy.combined] if self._usable_in_dropout(s)]
         if not usable:
@@ -513,7 +623,7 @@ class SpeedLimitResolver:
     # route 0000001a t=2714 the map came back after 92 s blank on the Tri-State with "I 294 EXPR" 15 at 50 mph, car 55
     ref = self._map_settled if self._map_settled > 0. else (self._out_settled if self._map_cleared else 0.)
     if (self._cross is None and source == SpeedLimitSource.map and self._out_settled > 0. and 0. < own < ref - VOTE_TOLERANCE and
-        own < self.v_ego - CROSS_MATCH_GAP and abs(car - ref) <= VOTE_TOLERANCE):
+        own < self.v_ego - CROSS_MATCH_GAP and abs(car_now - ref) <= VOTE_TOLERANCE):
       self._cross = (self.frame, own, self._out_settled)
     if self._cross is not None:
       self._out = 0.
@@ -530,8 +640,8 @@ class SpeedLimitResolver:
     if backed:
       self._wait_since = None
     if (source == SpeedLimitSource.map and own > 0. and not backed and abs(speed_limit - own) <= .1 and self._given_distance <= 0. and
-        self.frame - self._map_own_frame < wait and car > 0. and abs(car - own) > VOTE_TOLERANCE):
-      keep, keep_source = (self._given, self._given_source) if self._given > 0. else (car, SpeedLimitSource.car)
+        self.frame - self._map_own_frame < wait and car_now > 0. and abs(car_now - own) > VOTE_TOLERANCE):
+      keep, keep_source = (self._given, self._given_source) if self._given > 0. else (car_now, SpeedLimitSource.car)
       if self._wait_since is None or self.frame - self._wait_last > wait or abs(keep - self._wait_held) > .1:
         self._wait_since, self._wait_held = self.frame, keep
       self._wait_last = self.frame

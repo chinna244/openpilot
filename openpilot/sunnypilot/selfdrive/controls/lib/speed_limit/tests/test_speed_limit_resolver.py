@@ -1032,6 +1032,121 @@ class TestSpeedLimitResolverAheadTrack:
     resolver = self._resolver()
     assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 34, car=25, own=30, vision=20) == 20
 
+  # LEFT_ROAD_MAX_M: route 1e t=558 / route 20 t=1245 (2026-11-28), the camera and the car still on the freeway's 55
+
+  def _off_ramp(self, mocker):
+    self.mocker = mocker
+    resolver = self._resolver()
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 70, car=65, own=65, vision=65) == 65
+    return resolver
+
+  def test_an_exit_ramp_limit_ahead_beats_the_freeway_readings(self, mocker):
+    resolver = self._off_ramp(mocker)
+    assert self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.) == 40
+
+  def test_the_freeway_readings_stay_out_past_the_ramp(self, mocker):
+    resolver = self._off_ramp(mocker)
+    self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.)
+    d = AHEAD_FAR_M + 30.
+    while d > 0.:  # down the ramp to the limit ahead, mapd counting it down
+      self._msg(resolver, 30, car=65, vision=65, ahead=40, ahead_m=d)
+      d -= 30 * MPH * DT_MDL
+    self._feed(resolver, 15., 30, car=65, vision=65)  # past it, mapd blank, the readings unchanged
+    assert round(resolver.speed_limit_last / MPH) == 40
+    assert self._feed(resolver, 3., 30, car=65, vision=65, own=40) == 40  # the street's own limit
+
+  def test_a_new_sign_read_on_the_ramp_votes(self, mocker):
+    resolver = self._off_ramp(mocker)
+    self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.)
+    assert self._feed(resolver, 1., 60, car=35, vision=35, ahead=40, ahead_m=AHEAD_FAR_M) == 35  # camera and car read the ramp's 35
+
+  def test_a_limit_ahead_that_vanishes_far_off_gives_the_freeway_back(self, mocker):
+    resolver = self._off_ramp(mocker)
+    assert self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.) == 40
+    assert self._feed(resolver, AHEAD_VANISH_S + 1., 70, car=65, vision=65) == 65  # not this road's: the 65 holds again
+
+  def test_a_new_limit_ahead_on_the_ramp_keeps_the_freeway_readings_out(self, mocker):
+    # review 2026-11-28: "45 ahead" taken, then mapd switched to the next street's "30 ahead": the 65 must not come back
+    resolver = self._off_ramp(mocker)
+    assert self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=45, ahead_m=AHEAD_FAR_M + 30.) == 45
+    for _ in range(int(3. / DT_MDL)):
+      assert self._msg(resolver, 70, car=65, vision=65, ahead=30, ahead_m=500.) != 65  # beyond its braking distance
+
+  def test_a_limit_ahead_missing_briefly_while_slowing_down_the_ramp_keeps_the_freeway_out(self, mocker):
+    # route 20 t=1254 (2026-11-28): mapd lost "40 ahead" for 2.2 s at 38 mph; the 55 came back ("+ for 65")
+    resolver = self._off_ramp(mocker)
+    self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.)
+    d = AHEAD_FAR_M + 30.
+    while d > 100.:
+      self._msg(resolver, 38, car=65, vision=65, ahead=40, ahead_m=d)
+      d -= 38 * MPH * DT_MDL
+    for _ in range(int((AHEAD_VANISH_S + 1.) / DT_MDL)):
+      assert self._msg(resolver, 38, car=65, vision=65) != 65
+
+  def test_the_held_limit_stays_when_only_left_out_readings_remain(self, mocker):
+    # route 1a t=2058: an earlier exit left the car's 50 out; the camera's sign cleared in a map gap, the 45 held
+    resolver = self._off_ramp(mocker)
+    self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.)
+    assert self._feed(resolver, 6., 40, car=65, vision=65, own=40) == 40
+    assert self._feed(resolver, 6., 40, car=65, vision=45, own=40) == 45  # the camera reads a new sign on the street
+    self._feed(resolver, 3., 40, car=65, vision=45)  # the map blanks
+    assert self._feed(resolver, 3., 40, car=65) == 45  # the camera's sign clears: the 45 holds
+
+  # route 21 t=1116 (2026-11-28): the I-43 on-ramp, the car had read the freeway's 50, mapd "30 ahead @ 312 m"
+
+  def test_a_lower_limit_ahead_does_not_beat_the_faster_roads_sign_read_on_the_ramp(self, mocker):
+    self.mocker = mocker
+    resolver = self._resolver()
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 30, car=35, own=35) == 35
+    assert self._feed(resolver, 3., 40, car=50) == 50  # map blank on the ramp, the car reads the freeway's 50
+    assert self._feed(resolver, 2., 60, car=50, ahead=30, ahead_m=AHEAD_FAR_M + 30.) == 50  # inside its braking distance
+
+  def test_the_faster_roads_own_next_limit_still_counts(self, mocker):
+    # route 5e t=445: on the ramp the car read 55, the freeway's own 50 ahead: not a contradiction
+    self.mocker = mocker
+    resolver = self._resolver()
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 30, car=35, own=35) == 35
+    self._feed(resolver, 3., 45, car=55)
+    assert self._feed(resolver, 1., 75, car=55, ahead=50, ahead_m=AHEAD_FAR_M + 30.) == 50
+
+  def test_a_higher_sign_on_an_untagged_freeway_does_not_block_the_exit(self, mocker):
+    # review 2026-11-28: map 55 then blank on the freeway, the car reads 65, an exit's "30 ahead"
+    self.mocker = mocker
+    resolver = self._resolver()
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 60, car=55, own=55) == 55
+    self._feed(resolver, 3., 65, car=65)
+    assert self._feed(resolver, 1., 70, car=65, ahead=30, ahead_m=AHEAD_FAR_M + 30.) == 30
+
+  def test_a_lower_sign_read_on_the_ramp_does_not_block_the_exit(self, mocker):
+    resolver = self._off_ramp(mocker)
+    self._feed(resolver, 1., 70, car=55, vision=65)  # the car reads a lower sign after the map blanked (a gore's)
+    assert self._feed(resolver, 1., 70, car=55, vision=65, ahead=30, ahead_m=AHEAD_FAR_M + 30.) == 30
+
+  # route 20 t=903 (2026-11-28): the camera read a white 55 as 45, outvoted by map and car until the map changed
+
+  def test_a_camera_reading_outvoted_from_the_start_never_wins_on_order(self, mocker):
+    self.mocker = mocker
+    resolver = self._resolver()
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 66, car=55, own=55) == 55
+    assert self._feed(resolver, 10., 66, car=55, own=55, vision=45) == 55
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 1., 66, car=55, own=50, vision=45) == 50
+
+  def test_an_outvoted_camera_reading_confirmed_once_decides_on_order(self, mocker):
+    # route 84 t=564-576: school 20 read against map and car 25, then the car read 20 too, then 25 again with the map's 30
+    self.mocker = mocker
+    resolver = self._resolver()
+    self._feed(resolver, NEW_MAP_WAIT_S + 4., 30, car=25, own=25)
+    self._feed(resolver, 2., 30, car=25, own=25, vision=20)
+    assert self._feed(resolver, 2., 30, car=20, own=25, vision=20) == 20
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 1., 30, car=25, own=30, vision=20) == 20
+
+  def test_an_outvoted_camera_reading_still_counts_when_a_source_agrees(self, mocker):
+    self.mocker = mocker
+    resolver = self._resolver()
+    self._feed(resolver, NEW_MAP_WAIT_S + 4., 66, car=55, own=55)
+    self._feed(resolver, 10., 66, car=55, own=55, vision=45)
+    assert self._feed(resolver, 3., 50, car=45, own=55, vision=45) == 45  # the car reads 45 too: a real sign
+
   # cross street after a long map blank
 
   def test_the_cross_match_fallback_waits_for_a_long_map_blank(self, mocker):

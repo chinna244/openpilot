@@ -32,7 +32,10 @@ PRE_ACTIVE_GUARD_PERIOD = 5.  # s a confirm prompt stays open
 # A prompt nobody answered asks again while the set speed still stands off the limit, either way: routes 00000160 (476 s,
 # 28 s at 61-63 mph in a 58 mph target) and 00000163 (987 s, set speed 63 in a 35 mph target, 29 minus taps) went quiet
 # after the one prompt, and route 00000009 (88 s, + for 35 from a set speed of 19) left the driver 10 plus taps.
-# Only an unanswered prompt re-asks (any press is the driver's answer), twice at most per limit.
+# Twice at most per limit. A press does not end the re-asks, it restarts the cooldown (2026-11-28, driver: "it should ask me again"): route 1e t=331
+# a + 5 s after a "- for 60" timed out (merging on the gas) left the 50 zone unasked. A + or - that ends a session or
+# declines a prompt re-asks the same way: routes 20 t=447/554/641 a + ended the session for the rest of the zone.
+# The margin keeps a set speed the driver dialed near the target from being asked again.
 REPROMPT_MARGIN = 3     # display units the set speed must stand above or below the limit's target
 REPROMPT_NEAR = 5       # display units: the car must be within this of the lower of set speed and target, or the set
                         # speed is not yet what holds it
@@ -118,7 +121,7 @@ class CruiseArbiter:
     self.long_engaged_timer = 0
     self.pre_active_timer = 0
     self._driver_dismissed = False
-    self._ignored_prompt = False  # the last prompt closed unanswered; any press clears it
+    self._ignored_prompt = False  # re-asks are due: a prompt closed unanswered, or a press ended a session or declined one
     self._reprompts_left = 0
     self._reprompt_cooldown = 0
     self._reprompt_hold = 0
@@ -133,6 +136,8 @@ class CruiseArbiter:
 
     # Key by raw integers because capnp enums do not hash-match cruise.py's integers.
     self._press: dict[int, _Press] = {}
+    self._pressed_now = False  # a wheel press edge this frame
+    self._reask_slf = -1.  # the target the re-ask budget was last filled for
     # The cruise helper uses this to close reconciliation before it runs.
     self.adopted_this_frame = False
 
@@ -220,6 +225,7 @@ class CruiseArbiter:
     self._raise_deferred = False
     if rearm:
       self._reprompts_left = REPROMPT_MAX
+      self._reask_slf = self._slf
       self._ignored_prompt = False
     if self._target_conv() == self._cluster_conv:
       held_conv = round(self.v_cap * self._conv) if self.v_cap < V_CRUISE_UNSET else None
@@ -244,7 +250,18 @@ class CruiseArbiter:
     # the current target against the cap published last frame
     return settle_conv(self._slf, self._cluster_conv, self.is_metric) != settle_conv(self.v_cap, self._cluster_conv, self.is_metric)
 
+  def _arm_reask(self) -> None:
+    """REPROMPT_MAX: ask again later, while the set speed stands off the limit's target. Twice per limit however the
+    re-asks are armed (a decline of a re-ask, a confirm then a dismiss): not every cooldown for the rest of the zone."""
+    self._ignored_prompt = True
+    if self._reask_slf != self._slf:
+      self._reask_slf = self._slf
+      self._reprompts_left = REPROMPT_MAX
+    self._reprompt_cooldown = int(REPROMPT_COOLDOWN / DT_CTRL)
+    self._reprompt_hold = 0
+
   def _activate(self, from_prompt: bool):
+    self._ignored_prompt = False
     self._raise_deferred = False
     self._match_held = False
     # Announce confirmations and sessions that move the speed, not an existing match.
@@ -258,6 +275,7 @@ class CruiseArbiter:
     Returns v_cruise_kph, possibly raised by an upward confirm adoption. Unclipped: the cruise
     helper applies its floor to whatever the arbiter adopts."""
     self.adopted_this_frame = False
+    self._pressed_now = False
     if self._press:
       # Release ownership lasts through the release frame.
       self._press = {btn: p for btn, p in self._press.items() if not p.released}
@@ -268,7 +286,11 @@ class CruiseArbiter:
       btn = b.type.raw
       self._driver_dial_timer = int(DRIVER_DIAL_PERIOD / DT_CTRL)
       if b.pressed:
-        self._ignored_prompt = False  # a press is an answer, even a no
+        self._pressed_now = True  # the late-answer window closes at the next press
+        # a press restarts the wait for a re-ask: not while the driver is still setting the speed (replay 2026-11-28 routes
+        # 74 t=300 / 76 t=415: asked 2 s after a + to 35; route 76 t=249: asked mid-dial onto the target, the next - declined)
+        self._reprompt_cooldown = int(REPROMPT_COOLDOWN / DT_CTRL)
+        self._reprompt_hold = 0
 
       if b.pressed:
         if self.state_prev_frame in ACTIVE_STATES and self._toward_target(btn, self._confirm_follow_timer, follow=True):
@@ -286,6 +308,7 @@ class CruiseArbiter:
           self._driver_dismissed = True
           self._raise_deferred = False
           self.last_intent = CruiseIntent.dismiss
+          self._arm_reask()
         elif self.state_prev_frame == SessionState.preActive:
           self._press[btn] = _Press(_PRESS_PROMPT)
         elif self._late_answer(btn):
@@ -358,6 +381,7 @@ class CruiseArbiter:
       press.cls = _PRESS_NORMAL
       self.last_intent = CruiseIntent.decline
       self._set_state(SessionState.inactive)
+      self._arm_reask()
 
     return v_cruise_kph
 
@@ -424,7 +448,7 @@ class CruiseArbiter:
     elif self._turning and steer < TURN_STRAIGHT_DEG:
       self._turning = False
       self._after_turn_timer = int(TURN_REPROMPT_WINDOW / DT_CTRL)
-    if not self._ignored_prompt or self._limit_changed:
+    if self._pressed_now or self._limit_changed:
       self._late_answer_timer = 0  # answered, or the limit it asked about is gone
 
     if self.state != SessionState.disabled:

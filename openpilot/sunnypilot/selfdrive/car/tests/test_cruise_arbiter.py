@@ -544,12 +544,98 @@ class TestCruiseArbiterNonPcm:
     self.press(ButtonType.decelCruise, 63, 30)
     assert self.arb.state == SpeedLimitAssistState.active
 
-  def test_any_press_is_an_answer(self):
+  def test_a_press_does_not_end_the_reasks(self):
+    # route 1e t=331 (2026-11-28): a + 5 s after a "- for 60" timed out left the 50 zone unasked
     self.ignored_prompt()
     self.run(LATE_ANSWER_PERIOD, 63, 30, 30.)  # past the window in which a - would still confirm
     self.press(ButtonType.decelCruise, 63, 30)  # the driver steps the set speed down by hand
-    self.run(REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD, 62, 30, 30.)
+    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 62, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_press_restarts_the_wait_for_a_reask(self):
+    # replay 2026-11-28 route 76 t=249: a re-ask mid-dial onto the target turned the dial's activation into a decline
+    self.ignored_prompt()
+    self.run(REPROMPT_COOLDOWN + 1., 63, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.preActive  # the first re-ask
+    self.run(ARBITER_PROMPT_PERIOD + 0.1, 63, 30, 30.)
+    self.run(REPROMPT_COOLDOWN - 3., 63, 30, 30.)
+    self.press(ButtonType.decelCruise, 63, 30)  # the driver starts dialing down
+    self.run(REPROMPT_COOLDOWN - 1., 50, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.inactive  # not while setting the speed
+    self.run(1. + REPROMPT_HOLD + 0.1, 50, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_press_into_the_margin_ends_the_reasks(self):
+    self.ignored_prompt()
+    self.run(LATE_ANSWER_PERIOD, 63, 30, 30.)
+    self.press(ButtonType.decelCruise, 63, 30)
+    self.run(REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD, 32, 30, 30.)  # dialed to within the margin of the target
     assert self.arb.state == SpeedLimitAssistState.inactive
+
+  def _active_at(self, cluster_mph, limit_mph):
+    self.go_pre_active(cluster_mph, limit_mph)
+    button = ButtonType.decelCruise if cluster_mph > limit_mph else ButtonType.accelCruise
+    self.press(button, cluster_mph, limit_mph)
+    assert self.arb.state == SpeedLimitAssistState.active
+    self.run(CONFIRM_FOLLOW_PERIOD + 0.1, limit_mph, limit_mph, float(limit_mph))
+
+  def test_a_dismiss_asks_again_while_off_the_limit(self):
+    # routes 20 t=447/554/641 (2026-11-28): a + ended the session for the rest of the zone
+    self._active_at(63, 30)
+    self.press(ButtonType.accelCruise, 30, 30)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+    self.run(REPROMPT_COOLDOWN - 1., 35, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.inactive  # not before the cooldown
+    self.run(1. + REPROMPT_HOLD + 0.1, 35, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_dismiss_near_the_target_does_not_ask_again(self):
+    self._active_at(63, 30)
+    self.press(ButtonType.accelCruise, 30, 30)
+    self.run(REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD, 31, 30, 30.)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+
+  def test_a_dismiss_asks_at_most_twice(self):
+    self._active_at(63, 30)
+    self.press(ButtonType.accelCruise, 30, 30)
+    for _ in range(REPROMPT_MAX):
+      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 40, 30, 35.)
+      assert self.arb.state == SpeedLimitAssistState.preActive
+      self.run(ARBITER_PROMPT_PERIOD + 0.1, 40, 30, 35.)
+      assert self.arb.state == SpeedLimitAssistState.inactive
+    self.run(2 * REPROMPT_COOLDOWN, 40, 30, 35.)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+
+  def test_declining_the_reasks_ends_them(self):
+    # review 2026-11-28: each decline re-armed two more, asking every cooldown for the rest of the zone
+    self.go_pre_active(cluster_mph=40, limit_mph=50)
+    self.press(ButtonType.decelCruise, 40, 50)
+    asks = 0
+    for _ in range(6):
+      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 39, 50, 39.)
+      if self.arb.state == SpeedLimitAssistState.preActive:
+        asks += 1
+        self.press(ButtonType.decelCruise, 39, 50)
+    assert asks == REPROMPT_MAX
+
+  def test_confirm_dismiss_cycles_ask_at_most_twice(self):
+    self._active_at(63, 30)
+    asks = 0
+    for _ in range(6):
+      self.press(ButtonType.accelCruise, 30, 30)  # dismiss
+      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 40, 30, 35.)
+      if self.arb.state == SpeedLimitAssistState.preActive:
+        asks += 1
+        self.press(ButtonType.decelCruise, 40, 30)  # confirm
+        self.run(CONFIRM_FOLLOW_PERIOD + 0.1, 30, 30, 30.)
+    assert asks == REPROMPT_MAX
+
+  def test_a_decline_asks_again(self):
+    self.go_pre_active(cluster_mph=40, limit_mph=50)
+    self.press(ButtonType.decelCruise, 40, 50)  # the other way: a no
+    assert self.arb.state == SpeedLimitAssistState.inactive
+    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 39, 50, 39.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_asks_at_most_twice_then_waits_for_the_next_limit(self):
     self.ignored_prompt()
