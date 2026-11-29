@@ -105,6 +105,8 @@ class StopPlan:
   takeoff_light_observed: bool = False
   takeoff_light: bool = False
   resume_override: bool = False
+  # display only: the manual hold is a confirmed stop sign's, which waits for the gas or RES (banner)
+  sign_hold: bool = False
 
 
 class ForceStop:
@@ -390,4 +392,5 @@ class ForceStop:
     return StopPlan(now, ceiling, obstacle, self.forcing, bool(self.forcing and ceiling is not None and ceiling <= .5),
                     self.distance if self.forcing else 0.0, approach,
                     tune.jerk_scale if self.forcing or approach > 0 else 1.0, bool(held and self.forcing and not overridden),
-                    resume_override=now < self.resume_until_ns)
+                    resume_override=now < self.resume_until_ns,
+                    sign_hold=bool(held and self.forcing and not overridden and self.standstill_reason == 'sign'))

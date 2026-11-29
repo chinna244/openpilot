@@ -242,5 +242,8 @@ class LongitudinalPlannerSP:
     self.lead_forecast.fill(zoompilot.leadForecast)
     # zoompilot's vision planner only; 0 tells the ICBM servo there is no lookahead
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
+    # banner only: the host planner's Vision Force Stop holds at a confirmed stop sign until the gas or RES
+    force_stop_plan = getattr(self, 'force_stop_plan', None)
+    zoompilot.stopSignHold = bool(force_stop_plan is not None and force_stop_plan.sign_hold and sm['carState'].standstill)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

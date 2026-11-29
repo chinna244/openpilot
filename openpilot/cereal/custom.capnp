@@ -657,6 +657,7 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stockEcuLost @19;
     stockEcuLostIdle @20;
     cameraTjaStuck @21;
+    stopSignHold @22;
   }
 }
 
@@ -753,6 +754,8 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # lowest planned speed on the model horizon, m/s (smart cruise control vision); 0 = no
   # lookahead (feature off, long disabled, or no model), 255 caps "nothing binding ahead"
   sccVAheadMin @3 :Float32;
+  # stopped and held at a confirmed stop sign until the gas or RES (Vision Force Stop); banner only
+  stopSignHold @4 :Bool;
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.

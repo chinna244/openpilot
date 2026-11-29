@@ -301,6 +301,16 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
+  # Vision Force Stop holds at a confirmed stop sign until the driver acts (StarPilot 388854f91a's
+  # banner); light holds that go on green show nothing. One chime per stop (sound_once below).
+  EventNameZP.stopSignHold: {
+    ET.WARNING: Alert(
+      "Stop Sign",
+      "RES or gas to go",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
   # Set Speed Assist switched, from the distance button or the UI (selfdrived_zp)
   EventNameZP.speedAssistSwitched: {
     ET.WARNING: speed_assist_switched_alert,
@@ -357,6 +367,7 @@ for _event in (EventNameZP.stockEcuReady, EventNameZP.stockEcuHandedBack, EventN
                EventNameZP.cameraLkasFaultOnset, EventNameZP.cameraLkasResumed, EventNameZP.radarLostCameraOnly,
                EventNameZP.stockEcuLost, EventNameZP.stockEcuLostIdle, EventNameZP.cameraTjaStuck):
   EVENTS_ZP[_event][ET.PERMANENT].sound_once = True
+EVENTS_ZP[EventNameZP.stopSignHold][ET.WARNING].sound_once = True
 
 
 class EventsZP(EventsBase):

@@ -211,6 +211,7 @@ class ForceStopTests(unittest.TestCase):
       self.assertTrue(plan.forcing)
       self.assertTrue(plan.should_stop)
       self.assertTrue(plan.manual_hold)
+      self.assertFalse(plan.sign_hold)  # not a sign: no stop-sign banner
     for tick in range(40, 240):
       plan = self.owner.step(frame(tick, speed_mps=0., horizon_m=30., raw_model_stopped=True, standstill=True), self.tune)
       self.assertFalse(plan.forcing)
@@ -274,10 +275,12 @@ class ForceStopTests(unittest.TestCase):
         for tick in range(15, 415):
           plan = self.owner.step(frame(tick, speed_mps=0., horizon_m=190., light=False, standstill=True), self.tune)
           self.assertTrue(plan.manual_hold)
+          self.assertTrue(plan.sign_hold)
           self.assertTrue(plan.should_stop)
         released = self.owner.step(frame(415, speed_mps=0., horizon_m=190., light=False, standstill=True,
                                          **{action: True}), self.tune)
         self.assertFalse(released.manual_hold)
+        self.assertFalse(released.sign_hold)
         self.assertFalse(released.forcing)
         for tick in range(416, 600):
           plan = self.owner.step(frame(tick, speed_mps=0., horizon_m=190., light=False, standstill=True), self.tune)
