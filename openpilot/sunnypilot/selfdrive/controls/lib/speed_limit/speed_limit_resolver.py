@@ -100,10 +100,12 @@ LEFT_ROAD_SPEED_FRAC = 0.9  # of the road left's limit: still driving it, not sl
 # joined (an untagged freeway's own new sign, read after a fast road's limit ended, is not): a lower limit ahead
 # it contradicts is not braked for early nor taken. Off-ramps are unchanged: the signs read there (a gore's freeway limit,
 # a ramp's) are below the road left.
-# Combined policy, a camera reading outvoted from the start: route 20 t=903 the camera read a white 55 as 45 and held it
-# 183 s, outvoted by map and car 55, until the map changed to 50 and the 45 won on order ("- for 54", then "- for 60" as it
-# cleared). A camera reading that map and car, agreeing with each other, both contradicted when it began never decides on
-# order until another source has agreed with it once.
+# Combined policy, a camera reading nothing has backed: across 67 drives (2026-11-28) the camera beat the map's own limit on
+# order alone 15 times, 7 of them misreads (route 21 t=472 a backlit yellow "45 MPH" advisory read as 40, route 1a t=2026 a
+# US-45 route shield, route 20 t=903 a white 55 read as 45, route 67 t=162 a 40 on a dead-end street, route 19 t=3821 a 45
+# at 70 mph); the one checked right (route 21 t=670) and both school zones had the car agreeing. With the map giving a
+# limit (its own or one ahead), a camera reading decides on order only once another source has agreed with it (user,
+# 2026-11-28).
 
 
 class SpeedLimitResolver:
@@ -446,8 +448,10 @@ class SpeedLimitResolver:
       if SpeedLimitSource.map in found and self._map_vote_limit > 0. and any(
           abs(self._map_vote_limit - self.limit_solutions[other]) <= VOTE_TOLERANCE for other in found if other != SpeedLimitSource.map):
         return SpeedLimitSource.map
-      # a camera reading outvoted from the start does not decide on order
-      if self._vision_outvoted and len(found) > 1:
+      # a camera reading nothing has backed does not decide on order against a limit the map gives: its own, or one ahead
+      # it is braking for or has taken (route 21 t=1059: a camera 45 at the Fond du Lac exit over the street's 35 ahead)
+      vision, map_limit = self.limit_solutions[SpeedLimitSource.vision], self.limit_solutions[SpeedLimitSource.map]
+      if self._vision_outvoted and SpeedLimitSource.map in found and abs(vision - map_limit) > VOTE_TOLERANCE:
         sources = [s for s in sources if s != SpeedLimitSource.vision]
       for source in sources:
         if source in found:
@@ -498,9 +502,7 @@ class SpeedLimitResolver:
       if limit > 0. and abs(limit - self._read[s][0]) > .1:  # a reading gone and back with the same value is not new
         self._read[s] = (limit, self.frame)
         if s == SpeedLimitSource.vision:
-          car = self.limit_solutions[SpeedLimitSource.car]
-          self._vision_outvoted = (limit > 0. and own > 0. and car > 0. and abs(own - car) <= VOTE_TOLERANCE and
-                                   abs(limit - own) > VOTE_TOLERANCE and abs(limit - car) > VOTE_TOLERANCE)
+          self._vision_outvoted = True  # a new reading: not backed yet
     if own <= 0. < self._own_prev:
       self._own_end_frame = self.frame
     self._own_prev = own
@@ -558,7 +560,7 @@ class SpeedLimitResolver:
     self._wait_held = 0.
     self._car_read_frame = -10 ** 9  # when the car last read a new limit
     self._read = {SpeedLimitSource.vision: (0., -10 ** 9), SpeedLimitSource.car: (0., -10 ** 9)}  # (reading, frame it began)
-    self._vision_outvoted = False  # the camera's reading began against map and car agreeing on another limit
+    self._vision_outvoted = False  # the camera's current reading has not been backed by another source yet
     self._left_take_left = 0.  # metres to the taken limit ahead, last frame it was taken
     self._take_prev = False  # a limit ahead was taken last frame: the road left is armed only as a take begins
     self._take_not_ours = False  # the take ended as not this road's: vanished far off, or no longer counting down

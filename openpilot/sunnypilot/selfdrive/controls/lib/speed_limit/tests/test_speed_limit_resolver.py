@@ -411,12 +411,22 @@ class TestSpeedLimitResolverVision(OpenpilotTestCase):
       resolver.update(10., self._sm(mocker, car, map_limit, vision, vision_age))
     return resolver
 
-  @parameterized.expand([(Policy.combined,), (Policy.vision_priority,)], names=["policy"])
-  def test_vision_wins_higher_or_lower(self, policy, mocker):
+  def test_vision_wins_higher_or_lower(self, mocker):
     for vision in (11., 25.):
-      resolver = self._resolve(mocker, policy, 15., 20., vision)
+      resolver = self._resolve(mocker, Policy.vision_priority, 15., 20., vision)
       assert resolver.source == SpeedLimitSource.vision
       assert resolver.speed_limit == vision
+
+  def test_combined_an_unbacked_camera_does_not_beat_the_maps_own_limit(self, mocker):
+    # 2026-11-28 (user): 7 of 15 camera-alone wins over the map's own limit were misreads (advisory, route shield, ...)
+    for vision in (11., 25.):
+      resolver = self._resolve(mocker, Policy.combined, 15., 20., vision, frames=int(6. / 0.05))
+      assert resolver.source == SpeedLimitSource.map
+      assert resolver.speed_limit == 20.
+
+  def test_combined_an_unbacked_camera_still_wins_without_a_map_limit(self, mocker):
+    resolver = self._resolve(mocker, Policy.combined, 15., 0., 25.)
+    assert resolver.source == SpeedLimitSource.vision
 
   def test_combined_map_and_car_outvote_the_camera(self, mocker):
     # routes 45/48: the camera read 40 on the highway while map and car both said 55
@@ -1026,11 +1036,12 @@ class TestSpeedLimitResolverAheadTrack:
     resolver = self._resolver()
     assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 80, car=60, own=65, vision=35) == 65
 
-  def test_a_close_three_way_split_keeps_the_order(self, mocker):
-    # routes 74/84 school zone: car 25, map 30, camera 20 -> the camera's 20, as before
+  def test_a_close_three_way_split_with_an_unbacked_camera_gives_the_map(self, mocker):
+    # car 25, map 30, camera 20 that nothing ever agreed with: the map's 30 (2026-11-28); backed once, the camera's 20
+    # (test_an_outvoted_camera_reading_confirmed_once_decides_on_order, routes 74/84 school zones)
     self.mocker = mocker
     resolver = self._resolver()
-    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 34, car=25, own=30, vision=20) == 20
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 4., 34, car=25, own=30, vision=20) == 30
 
   # LEFT_ROAD_MAX_M: route 1e t=558 / route 20 t=1245 (2026-11-28), the camera and the car still on the freeway's 55
 
@@ -1088,9 +1099,14 @@ class TestSpeedLimitResolverAheadTrack:
     resolver = self._off_ramp(mocker)
     self._feed(resolver, 0.5, 70, car=65, vision=65, ahead=40, ahead_m=AHEAD_FAR_M + 30.)
     assert self._feed(resolver, 6., 40, car=65, vision=65, own=40) == 40
-    assert self._feed(resolver, 6., 40, car=65, vision=45, own=40) == 45  # the camera reads a new sign on the street
+    assert self._feed(resolver, 6., 40, car=65, vision=45, own=45) == 45  # the street's 45, the camera reads it too
     self._feed(resolver, 3., 40, car=65, vision=45)  # the map blanks
     assert self._feed(resolver, 3., 40, car=65) == 45  # the camera's sign clears: the 45 holds
+
+  def test_an_unbacked_camera_reading_does_not_beat_an_exits_limit_ahead(self, mocker):
+    # route 21 t=1059 (2026-11-28): a camera 45 read at the exit as the map blanked, the street's 35 ahead
+    resolver = self._off_ramp(mocker)
+    assert self._feed(resolver, 1., 70, car=65, vision=45, ahead=35, ahead_m=AHEAD_FAR_M + 30.) == 35
 
   # route 21 t=1116 (2026-11-28): the I-43 on-ramp, the car had read the freeway's 50, mapd "30 ahead @ 312 m"
 
