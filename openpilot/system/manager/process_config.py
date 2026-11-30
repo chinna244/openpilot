@@ -200,8 +200,7 @@ procs += [
   # display only, selfdrived ignores it not running
   PythonProcess("speed_limit_vision", "openpilot.sunnypilot.speed_limit_vision.speed_limit_vision", speed_limit_vision),
 
-  # locationd
-  NativeProcess("locationd_llk", "openpilot/sunnypilot/selfdrive/locationd", ["./locationd"], only_onroad),
+  PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]
 procs = extend_procs(procs)
 

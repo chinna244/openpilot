@@ -27,7 +27,7 @@ class MockSubMaster(dict):
 def build_sm(v_cruise_kph=FAST, a_ego=-0.6, gas=False, brake=False, enabled=True, override=False, model_a=0.2, lead=None,
              force_decel=False):
   services = {s: getattr(messaging.new_message(s), s) for s in ("vehicleParameters", "carStateSP", "liveMapDataSP",
-                                                                "gpsLocationExternal", "gpsLocation", "customReserved10")}
+                                                                "gpsLocationExternal", "gpsLocation", "customReserved11")}
   cs = messaging.new_message('carState')
   cs.carState.vEgo, cs.carState.aEgo, cs.carState.vCruise, cs.carState.vCruiseCluster = V_EGO, a_ego, v_cruise_kph, v_cruise_kph
   cs.carState.gasPressed, cs.carState.brakePressed = gas, brake
@@ -54,6 +54,7 @@ def build_sm(v_cruise_kph=FAST, a_ego=-0.6, gas=False, brake=False, enabled=True
   md.modelV2.orientationRate.z = [0.01] * 33  # nonzero: a straight path divides by zero in SCC vision
   md.modelV2.velocity.x = [V_EGO] * 33
   md.modelV2.position.x = [V_EGO * i * 0.3 for i in range(33)]
+  md.modelV2.position.t = [i * 0.3 for i in range(33)]  # the accel boost reads the plan's average speed off it
   md.modelV2.action.desiredAcceleration = model_a
   md.modelV2.meta.disengagePredictions.gasPressProbs = [0., 0.]  # the model expects no throttle: ACC caps at the coast
   services['modelV2'] = md.modelV2.as_reader()

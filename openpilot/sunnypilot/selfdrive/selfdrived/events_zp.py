@@ -42,11 +42,11 @@ EVENT_NAME_ZP = {v: k for k, v in EventNameZP.schema.enumerants.items()}
 # indicator is the car's own. (title, line): mici shows the line big, so it is the action and
 # short enough for one line at the largest size (<= 12 characters); the title fits one small line.
 STOCK_ECU_ALERT_TEXT = {
-  StockEcuState.STARTING: ("AEB turning off", "Stay still"),
-  StockEcuState.PARK_TO_TAKE_OVER: ("openpilot cruise at stop", "Stop first"),
-  StockEcuState.STOCK_CRUISE_ON: ("car cruise is on", "Cancel first"),
-  StockEcuState.RESTORING: ("car cruise restarting", "Wait ~12 s"),
-  StockEcuState.FAILED: ("radar switch failed", "Restart car"),
+  StockEcuState.STARTING: ("Longitudinal Enabling", "Stay stopped"),
+  StockEcuState.PARK_TO_TAKE_OVER: ("Longitudinal Not Ready", "Stop to enable"),
+  StockEcuState.STOCK_CRUISE_ON: ("Longitudinal Not Ready", "Turn off cruise"),
+  StockEcuState.RESTORING: ("Longitudinal Disabling", "Wait a few seconds"),
+  StockEcuState.FAILED: ("Longitudinal Failed", "Restart the car"),
 }
 
 
@@ -256,13 +256,13 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # Stopped with the takeover still starting: unprompted, re-raised every frame it holds. MID so
   # the startup and big model banners (LOWER/LOW) cannot cover it while the driver waits.
   EventNameZP.stockEcuInitializing: {
-    ET.PERMANENT: NormalPermanentAlert("Stay still", "AEB turning off", priority=Priority.MID),
+    ET.PERMANENT: NormalPermanentAlert(*STOCK_ECU_ALERT_TEXT[StockEcuState.STARTING], priority=Priority.MID),
   },
 
   # The takeover's end: a chime, and it replaces whatever the stop left up ("Stay still", a
   # press's no-entry): the later one wins. Route 0000012c hid it behind a press.
   EventNameZP.stockEcuReady: {
-    ET.PERMANENT: Alert("AEB off", "SET+ for alpha long", AlertStatus.normal, AlertSize.mid,
+    ET.PERMANENT: Alert("Longitudinal Ready", "Car's radar disabled", AlertStatus.normal, AlertSize.mid,
                         Priority.MID, VisualAlert.none, AudibleAlert.prompt, 2.),
   },
 

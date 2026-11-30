@@ -88,7 +88,7 @@ class Maneuver:
       'carStateSP': custom.CarStateSP(),
       'liveMapDataSP': custom.LiveMapDataSP(),
       'gpsLocation': log.GpsLocationData(),
-      'customReserved10': messaging.new_message('customReserved10').customReserved10,
+      'customReserved11': messaging.new_message('customReserved11').customReserved11,
     }
 
   def _step(self, i):

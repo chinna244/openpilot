@@ -69,6 +69,7 @@ def model_for_road(v: float, kappa_fn, v_model: float | None = None, attenuate: 
   position = log.XYZTData.new_message()
   position.x = [float(si) for si in s]
   position.y = [0.0] * len(t)
+  position.t = [float(ti) for ti in t]  # the accel boost reads the plan's average speed off it
   model.modelV2.position = position
   velocity = log.XYZTData.new_message()
   velocity.x = [float(vm)] * len(t)

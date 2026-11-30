@@ -5,12 +5,12 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
-from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.firm_stop import FirmStop, FIRM_STOP_PLAN_V
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW
@@ -51,11 +51,6 @@ RESUME_LAUNCH_MAX_V = 2.7  # m/s (6 mph): past this a launch the model has not t
 RESUME_LAUNCH_FADE_JERK = 1.0  # m/s^3
 RESUME_LAUNCH_MODEL_BRAKE = -1.0  # m/s^2: the model braking this hard is a new hazard, not its hold at the line
 RESUME_LAUNCH_MAX_T = 6.0  # s: a launch the model has not taken over by then fades too
-ACCEL_BOOST = {  # m/s^2
-  log.LongitudinalPersonality.relaxed: 0.0,
-  log.LongitudinalPersonality.standard: 0.05,
-  log.LongitudinalPersonality.aggressive: 0.15,
-}
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 
@@ -83,6 +78,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.resume_launch_used_ns = 0  # the RES (force stop's sign_resume_ns) the last launch ran for: one launch per press
     self.force_stop_logged = (False, False)  # (STOP sign confirmed, forcing) last logged
     self.drive_id = time.monotonic_ns()
+    self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -110,7 +106,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     LongitudinalPlannerSP.update(self, sm)
 
     v_ego = sm['carState'].vEgo
-    personality = sm['selfdriveState'].personality
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
     if sm['controlsState'].forceDecel:
@@ -128,6 +123,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.v_desired_filter.x = v_ego
       self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
       self.a_cruise = self.output_a_target
+      self.accel_boost.reset()
       self.curve_speed.reset()
 
     # Prevent divergence, smooth in current v_ego
@@ -214,11 +210,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
-    # zoompilot: Set Speed Assist shapes the model's accel itself, so the boost only applies with it off
+    # zoompilot: Set Speed Assist shapes the model's accel itself, so the boost only applies with it off.
+    # The boost runs every frame so its filters stay current when the driver turns Set Speed Assist off.
+    output_a_target_e2e_boosted = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
     if not self.e2e_set_speed.enabled:
-      speed_scale = np.interp(v_ego, [5.0, 10.0], [0.0, 1.0])
-      accel_scale = np.interp(output_a_target_e2e, [-1.0, -0.5], [0.0, 1.0])
-      output_a_target_e2e += ACCEL_BOOST[personality.raw] * speed_scale * accel_scale
+      output_a_target_e2e = output_a_target_e2e_boosted
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     output_a_target_e2e, output_should_stop_e2e = LongitudinalPlannerSP.update_e2e_target(self, sm, output_a_target_e2e,
                                                                                           output_should_stop_e2e, reset_state)

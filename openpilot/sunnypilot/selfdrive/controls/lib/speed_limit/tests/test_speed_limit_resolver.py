@@ -59,10 +59,10 @@ def setup_sm_mock(mocker):
     'liveMapDataSP': live_map_data,
     'carStateSP': car_state_sp,
     'gpsLocation': gps_data,
-    'customReserved10': vision,
+    'customReserved11': vision,
   }[key]
   sm_mock.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9),
-                         'customReserved10': int(time.monotonic() * 1e9)}
+                         'customReserved11': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -188,11 +188,11 @@ def gps_sm(mocker, car_limit, map_limit, has_fix=True, fix_age=0., ahead_limit=0
     'carStateSP': car_state_sp,
     'liveMapDataSP': live_map_data,
     'gpsLocation': gps_data,
-    'customReserved10': create_mock({'speedLimit': vision}, mocker),
+    'customReserved11': create_mock({'speedLimit': vision}, mocker),
   }[key]
   sm_mock.logMonoTime = {'gpsLocation': int((time.monotonic() - fix_age) * 1e9),
                          'liveMapDataSP': int((time.monotonic() - map_age) * 1e9),
-                         'customReserved10': int(time.monotonic() * 1e9)}
+                         'customReserved11': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -412,8 +412,8 @@ class TestSpeedLimitResolverVision(OpenpilotTestCase):
     sm_mock = setup_sm_mock(mocker)
     sm_mock['carStateSP'].speedLimit = car
     sm_mock['liveMapDataSP'].speedLimit = map_limit
-    sm_mock['customReserved10'].speedLimit = vision
-    sm_mock.logMonoTime['customReserved10'] = int((time.monotonic() - vision_age) * 1e9)
+    sm_mock['customReserved11'].speedLimit = vision
+    sm_mock.logMonoTime['customReserved11'] = int((time.monotonic() - vision_age) * 1e9)
     return sm_mock
 
   def _resolve(self, mocker, policy, car, map_limit, vision, vision_age=0., frames=1):

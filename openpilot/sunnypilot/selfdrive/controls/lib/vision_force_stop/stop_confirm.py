@@ -1,6 +1,6 @@
 """Fresh camera STOP evidence and bounded confirmation (StarPilot starpilot/speed_limits/vision/stop_observation.py, Dom 1d30dc3).
 
-The evidence comes from the sign reader's customReserved10 instead of StarPilot's slcVisionObservation: one reader, one
+The evidence comes from the sign reader's customReserved11 instead of StarPilot's slcVisionObservation: one reader, one
 road stream, so the session/stream/model identity checks reduce to constants, and the frame age is checked on the
 monotonic receipt time only.
 """
@@ -44,7 +44,7 @@ class StopEvidence:
 
 def read_stop_evidence(sm, *, now_ns: int, drive_id: int) -> StopEvidence | None:
   try:
-    service = 'customReserved10'
+    service = 'customReserved11'
     if drive_id <= 0 or not sm.seen[service]:
       return None
     published = int(sm.logMonoTime[service])

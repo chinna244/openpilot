@@ -108,7 +108,7 @@ class TestProcessConfig(OpenpilotTestCase):
 
   def test_sunnypilot_processes_unchanged(self):
     from openpilot.system.manager.process_config import managed_processes
-    for name in ("mapd", "mapd_manager", "modeld", "modeld_tinygrad", "locationd_llk", "manage_sunnylinkd"):
+    for name in ("mapd", "mapd_manager", "modeld", "modeld_tinygrad", "gps_fuser", "manage_sunnylinkd"):
       assert name in managed_processes, name
 
 

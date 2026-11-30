@@ -49,17 +49,19 @@ class Selfdrived:
   """The helper as selfdrived drives it: the update, then upstream's personality step on a
   gapAdjustCruise release, behind the helper's guard."""
 
-  def __init__(self, op_long: bool = True, speed_assist: bool = True):
+  def __init__(self, op_long: bool = True, speed_assist: bool = True, stock_ecu: str = "notNeeded"):
+    self.stock_ecu = stock_ecu
     self.params = FakeParams(ExperimentalModeSetSpeed=speed_assist)
     self.zp = SelfdrivedZP(structs.CarParams(openpilotLongitudinalControl=op_long), self.params)
     self.personality = 1
     self.icbm = FakeICBM()
     self.events, self.events_sp = Events(), EventsSP()
 
-  def step(self, CS=None, farther: bool = False, stock_ecu: str = "notNeeded") -> None:
+  def step(self, CS=None, farther: bool = False, stock_ecu: str | None = None) -> None:
     CS = CS or car_state()
     self.events.clear()
     self.events_sp.clear()
+    stock_ecu = self.stock_ecu if stock_ecu is None else stock_ecu
     self.personality = self.zp.update(CS, cs_sp(farther, stock_ecu), self.events, self.events_sp, self.icbm, self.personality)
     if self.zp.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents) and self.zp.gap_release_steps:
@@ -222,6 +224,42 @@ class TestCarCruiseOwnsDistance:
     for _ in range(DISTANCE_LONG_PRESS - 10):
       sd.step()
     assert sd.zp.speed_assist is True
+
+
+# before the takeover, and after the hand-back (which engages normally but is not ours)
+NOT_OWNED = ["starting", "restored"]
+
+
+class TestStockEcuNotOwned:
+  """Before the takeover (and after a hand-back) the car is lateral-only to the driver: the
+  distance buttons change nothing and nothing is announced."""
+
+  @pytest.mark.parametrize("state", NOT_OWNED)
+  def test_buttons_change_nothing(self, state):
+    sd = Selfdrived(stock_ecu=state)
+    sd.hold_gap(1)
+    assert sd.personality == 1 and not sd.events.has(EventName.personalityChanged)
+    sd.step(farther=True)
+    sd.step()
+    assert sd.personality == 1 and not sd.events.has(EventName.personalityChanged)
+    sd.hold_gap(DISTANCE_LONG_PRESS)
+    assert sd.params.get_bool("ExperimentalModeSetSpeed") and not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+    assert sd.params.get("LongitudinalPersonality") is None
+
+  @pytest.mark.parametrize("state", NOT_OWNED)
+  def test_a_switch_from_the_ui_is_not_announced(self, state):
+    sd = Selfdrived(stock_ecu=state)
+    sd.params.put_bool("ExperimentalModeSetSpeed", False)
+    for _ in range(PARAMS_READ_FRAMES):
+      sd.step()
+      assert not sd.events_sp.zp.has(EventNameZP.speedAssistSwitched)
+
+  def test_buttons_work_from_ready(self):
+    sd = Selfdrived(stock_ecu="starting")
+    sd.hold_gap(1)
+    sd.stock_ecu = "ready"
+    sd.hold_gap(1)
+    assert sd.personality == 0 and sd.events.has(EventName.personalityChanged)
 
 
 class TestRoadEdgeAlert:

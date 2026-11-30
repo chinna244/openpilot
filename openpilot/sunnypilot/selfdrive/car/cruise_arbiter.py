@@ -73,6 +73,12 @@ TURN_MAP_SETTLE = 1.  # s
 # 1.8 s in a map gap, and each asked the driver again; in route 00000166 the camera flipped 5-35 in under 0.5 s.
 LIMIT_SETTLE = 2.  # s
 DRIVER_DIAL_PERIOD = 1.  # s after a wheel press edge in which a cluster match counts as the driver's dial
+# A press this soon after a prompt opens was not aimed at it: the driver was still dialing
+# (route 0000011c t=1677.3: a + tap 0.25 s after onset confirmed 36 -> 44 mid-dial)
+CONFIRM_REACTION_TIME = 1.  # s
+CONFIRM_REACTION_FRAMES = int(CONFIRM_REACTION_TIME / DT_CTRL)
+DRIVER_DIAL_FRAMES = int(DRIVER_DIAL_PERIOD / DT_CTRL)
+PRE_ACTIVE_GUARD_FRAMES = int(PRE_ACTIVE_GUARD_PERIOD / DT_CTRL)
 # Resolve a held prompt before cruise.py emits its first long-press repeat tick.
 LONG_PRESS_FRAMES = 50 - 1
 
@@ -140,6 +146,7 @@ class CruiseArbiter:
     self._cluster_conv = 0
     self._cluster_conv_prev = 0
     self._driver_dial_timer = 0  # frames since a wheel press edge: a cluster match is the driver's
+    self._prompt_deferred = False  # a prompt asked for while the driver was dialing
 
     # Key by raw integers because capnp enums do not hash-match cruise.py's integers.
     self._press: dict[int, _Press] = {}
@@ -157,6 +164,7 @@ class CruiseArbiter:
       self._set_state(SessionState.disabled)
       self.v_cap = V_CRUISE_UNSET
       self._press.clear()
+      self._prompt_deferred = False
 
   def _applicable_for(self, icbm_active: bool) -> bool:
     return not pcm_machine_owns_sla(self.CP, icbm_active)
@@ -221,6 +229,24 @@ class CruiseArbiter:
     """Only the last limit is left and it is above the dash: it may ask to slow down, never to speed up."""
     return not self._current and self._target_conv() > self._cluster_conv
 
+  @property
+  def _dialing(self) -> bool:
+    return self._driver_dial_timer > 0 or any(not p.released for p in self._press.values())
+
+  def _request_prompt(self):
+    # never open a prompt under a driver who is mid-dial: the next tap would answer it. A dash already on the
+    # target opens none: _enter_prompt takes the driver's dial onto it at once, while the dial timer still says so
+    if self._dialing and self._target_conv() != self._cluster_conv:
+      # a press still held answers neither the old question nor this one: it stays the driver's own +/-1, as when a new
+      # limit reopens an open prompt (a late + held into a 45 confirmed the 35 it was late for)
+      for press in self._press.values():
+        if press.cls == _PRESS_PROMPT and not press.resolved:
+          press.cls = _PRESS_NORMAL
+      self._prompt_deferred = True
+      return
+    self._prompt_deferred = False
+    self._enter_prompt()
+
   def _enter_prompt(self, rearm: bool = True):
     if self._raise_blocked():
       # only the last limit is left: it may ask to slow down, never to speed up. Route 00000025 246 s: engaged in a
@@ -250,7 +276,7 @@ class CruiseArbiter:
     hold = self.v_cap if was_session else V_CRUISE_UNSET
     self._set_state(SessionState.preActive)
     self.v_cap = float(hold)
-    self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD / DT_CTRL)
+    self.pre_active_timer = PRE_ACTIVE_GUARD_FRAMES
 
   @property
   def _speed_moves(self) -> bool:
@@ -291,7 +317,7 @@ class CruiseArbiter:
       if b.type not in PLUS_BUTTONS and b.type not in MINUS_BUTTONS:
         continue
       btn = b.type.raw
-      self._driver_dial_timer = int(DRIVER_DIAL_PERIOD / DT_CTRL)
+      self._driver_dial_timer = DRIVER_DIAL_FRAMES
       if b.pressed:
         self._pressed_now = True  # the late-answer window closes at the next press
         # a press restarts the wait for a re-ask: not while the driver is still setting the speed (replay 2026-11-28 routes
@@ -316,6 +342,9 @@ class CruiseArbiter:
           self._raise_deferred = False
           self.last_intent = CruiseIntent.dismiss
           self._arm_reask()
+        elif self.state_prev_frame == SessionState.preActive and \
+             PRE_ACTIVE_GUARD_FRAMES - self.pre_active_timer < CONFIRM_REACTION_FRAMES:
+          self._press[btn] = _Press(_PRESS_NORMAL)  # too soon after the prompt opened to be aimed at it
         elif self.state_prev_frame == SessionState.preActive:
           self._press[btn] = _Press(_PRESS_PROMPT)
         elif self._late_answer(btn):
@@ -466,12 +495,14 @@ class CruiseArbiter:
       self._late_answer_timer = 0  # answered, or the limit it asked about is gone
 
     if self.state != SessionState.disabled:
+      limit_edge = self._limit_changed or self._prompt_deferred
       if not long_enabled or not self.enabled:
         self._set_state(SessionState.disabled)
         self._raise_deferred = False
         self._driver_dismissed = False
         self._ignored_prompt = False
         self._late_answer_timer = 0
+        self._prompt_deferred = False
 
       elif self.state in ACTIVE_STATES:
         # a target above the speed the session holds asks first, at any speed: route 00000018 14:26 raised a
@@ -479,13 +510,15 @@ class CruiseArbiter:
         held_conv = round(self.v_cap * self._conv) if self.v_cap < V_CRUISE_UNSET else self._cluster_conv
         # every change asks, down as well as up: route 00000019 t=1776 an unasked drop cut a confirmed 80 to 63 on I-94
         # from a map mismatch, and t=2206/2262 a 5 s camera 65 dropped 80 to 75 with only a + prompt to get back
-        if self._limit_changed and self._target_conv() != held_conv:
+        if limit_edge and self._target_conv() != held_conv:
           self._match_held = False
-          self._enter_prompt()
+          self._request_prompt()
         elif self._match_held and self._target_conv() != self._cluster_conv:
           self._match_held = False
           if self._target_conv() != held_conv:
-            self._enter_prompt()
+            self._request_prompt()
+        elif self._prompt_deferred:
+          self._prompt_deferred = False  # the limit no longer needs a confirm
 
       elif self.state == SessionState.preActive:
         # a press resolves the prompt (above); the ICBM servo may walk the dash through the
@@ -521,11 +554,11 @@ class CruiseArbiter:
           self._late_answer_timer = int(LATE_ANSWER_PERIOD / DT_CTRL)
 
       elif self.state == SessionState.inactive:
-        if self._limit_changed:
+        if limit_edge:
           self._driver_dismissed = False
-          self._enter_prompt()
+          self._request_prompt()
         elif self._raise_deferred and self._current and not self._driver_dismissed:
-          self._enter_prompt()  # a source has the limit again: ask now
+          self._request_prompt()  # a source has the limit again: ask now
         elif not self._driver_dismissed and self._has_limit and self._target_conv() == self._cluster_conv \
              and not self._press and self._driver_dial_timer > 0:
           # The driver dialed onto the limit: wait for release so they can continue through
@@ -540,7 +573,7 @@ class CruiseArbiter:
       if long_enabled and self.enabled:
         if not self.long_enabled_prev or self._cluster_conv != self._cluster_conv_prev:
           self.long_engaged_timer = int(DISABLED_GUARD_PERIOD / DT_CTRL)
-        elif self.long_engaged_timer <= 0:
+        elif self.long_engaged_timer <= 0 and not self._dialing:
           if self._has_limit and self._target_conv() == self._cluster_conv:
             self._activate(from_prompt=False)
           elif self._has_limit:
@@ -550,8 +583,8 @@ class CruiseArbiter:
 
     # Prompts retain the previous cap; active sessions publish the current target.
     if self.state in ACTIVE_STATES:
-      # a deferred raise or a servo-met target keeps the confirmed cap until asked
-      if not ((self._raise_deferred or self._match_held) and self.v_cap < V_CRUISE_UNSET):
+      # a deferred raise, a servo-met target or a prompt waiting out the driver's dial keeps the confirmed cap until asked
+      if not ((self._raise_deferred or self._match_held or self._prompt_deferred) and self.v_cap < V_CRUISE_UNSET):
         self.v_cap = float(self._slf) if self._has_limit else V_CRUISE_UNSET
     elif self.state != SessionState.preActive:  # a prompt keeps its frozen hold
       self.v_cap = V_CRUISE_UNSET

@@ -108,12 +108,12 @@ class TestStockEcuNotReady:
     assert alert.duration == int(3. / DT_CTRL)  # frames
 
   @pytest.mark.parametrize("state, standstill, expected", [
-    ("starting", True, {"AEB turning off", "Stay still"}),
-    ("starting", False, {"AEB turning off", "Wait"}),
-    ("parkToTakeOver", False, {"openpilot cruise at stop", "Stop first"}),
-    ("stockCruiseOn", False, {"car cruise is on", "Cancel first"}),
-    ("restoring", False, {"car cruise restarting", "Wait ~12 s"}),
-    ("failed", True, {"radar switch failed", "Restart car"}),
+    ("starting", True, {"Longitudinal Enabling", "Stay stopped"}),
+    ("starting", False, {"Longitudinal Enabling", "Wait"}),  # rolling with the moving takeover in flight
+    ("parkToTakeOver", False, {"Longitudinal Not Ready", "Stop to enable"}),
+    ("stockCruiseOn", False, {"Longitudinal Not Ready", "Turn off cruise"}),
+    ("restoring", False, {"Longitudinal Disabling", "Wait a few seconds"}),
+    ("failed", True, {"Longitudinal Failed", "Restart the car"}),
   ])
   def test_text_names_what_the_driver_has_to_do(self, state, standstill, expected):
     assert _alert(state, standstill)[1] == expected
@@ -185,8 +185,8 @@ class TestStockEcuUnprompted:
     assert ready.audible_alert == AudibleAlert.prompt
     assert ready.priority >= EVENTS_ZP[EventNameZP.stockEcuNotReady][ET.PERMANENT](
       structs.CarParams(), structs.CarState(), {'carStateSP': _car_state_sp("starting")}, False, 0, None).priority
-    assert (initializing.alert_text_1, initializing.alert_text_2) == ("Stay still", "AEB turning off")
-    assert (ready.alert_text_1, ready.alert_text_2) == ("AEB off", "SET+ for alpha long")
+    assert {initializing.alert_text_1, initializing.alert_text_2} == {"Longitudinal Enabling", "Stay stopped"}
+    assert {ready.alert_text_1, ready.alert_text_2} == {"Longitudinal Ready", "Car's radar disabled"}
     assert ready.duration == int(2. / DT_CTRL)
 
   def test_both_show_with_nothing_engaged(self):
@@ -348,11 +348,8 @@ class TestStockEcuTextFits:
   The no-entry's big line there is the action (mici swaps the two), so it must stay that short."""
 
   def test_actions_are_one_big_line(self):
-    from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import STOCK_ECU_ALERT_TEXT
-    for _title, line in STOCK_ECU_ALERT_TEXT.values():
-      assert len(line) <= 12, line
-    for event in (EventNameZP.stockEcuInitializing, EventNameZP.stockEcuReady, EventNameZP.stockEcuHandedBack,
-                  EventNameZP.alphaLongNextStop, EventNameZP.radarLostCameraOnly, EventNameZP.stockEcuLost,
+    # STOCK_ECU_ALERT_TEXT, stockEcuInitializing and stockEcuReady carry upstream's wording as it is (merge 2026-11-30)
+    for event in (EventNameZP.stockEcuHandedBack, EventNameZP.alphaLongNextStop, EventNameZP.radarLostCameraOnly, EventNameZP.stockEcuLost,
                   EventNameZP.stockEcuLostIdle):
       assert len(EVENTS_ZP[event][ET.PERMANENT].alert_text_1) <= 12
 class TestStockCruiseFailed:

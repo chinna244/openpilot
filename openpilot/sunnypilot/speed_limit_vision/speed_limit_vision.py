@@ -8,7 +8,7 @@ ported with its tuning unchanged. What this fork changed, all at the edges:
   AGNOS's venv has no cv2. Without them the process says so in its status and reads nothing.
 - Inputs: liveMapDataSP for mapdOut, carState's park gear for starpilotCarState.isParked.
 - StarPilot's VisionSpeedLimit* memory params live in this process (MemoryParams), and the reading
-  goes out as customReserved10 (speed limit sign vision), which the speed limit resolver uses first
+  goes out as customReserved11 (speed limit sign vision), which the speed limit resolver uses first
   under Vision Priority and Combined.
 - A sign holds until the road changes (RoadChange), not for StarPilot's fixed 5 min.
 - Auto bookmarks, segment preserve, the training collector and VASM coexistence are off.
@@ -38,8 +38,8 @@ from openpilot.common.hardware import PC
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 
-SERVICE = "customReserved10"
-SEND_INTERVAL = 0.2  # s, customReserved10 at 5 Hz
+SERVICE = "customReserved11"
+SEND_INTERVAL = 0.2  # s, customReserved11 at 5 Hz
 OFF_PARAMS = ("VASMEnabled", "VisionSpeedLimitAutoBookmark", "VisionSpeedLimitAutoPreserveSegment",
               "VisionSpeedLimitTrainingCollector")
 
@@ -3188,9 +3188,9 @@ class SpeedLimitVisionDaemon:
       )
 
   def _send_state(self):
-    """This loop's reading as customReserved10, for the UI and the logs."""
+    """This loop's reading as customReserved11, for the UI and the logs."""
     msg = self.messaging.new_message(SERVICE, valid=True)
-    out = msg.customReserved10
+    out = msg.customReserved11
     out.speedLimit = self._speed_value_to_ms(self.published_speed_limit_mph)
     out.confidence = float(self.published_confidence)
     out.candidateSpeedLimit = self._speed_value_to_ms(self.last_candidate_speed_limit_mph)

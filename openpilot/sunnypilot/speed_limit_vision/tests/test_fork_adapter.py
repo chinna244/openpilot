@@ -67,8 +67,8 @@ def test_send_state_publishes_the_reading_in_m_s():
   d._send_state()
 
   service, msg = sent[0]
-  out = msg.customReserved10
-  assert service == "customReserved10"
+  out = msg.customReserved11
+  assert service == "customReserved11"
   assert abs(out.speedLimit - 55 * CV.MPH_TO_MS) < 1e-4 and abs(out.candidateSpeedLimit - 45 * CV.MPH_TO_MS) < 1e-4
   assert abs(out.confidence - 0.93) < 1e-6 and out.supportCount == 2 and out.status == "Holding 55 mph (93%)"
 
@@ -81,7 +81,7 @@ def test_send_state_sends_zero_without_a_sign():
   d.published_speed_limit_mph = d.published_confidence = d.last_candidate_speed_limit_mph = d.last_candidate_confidence = 0
   d.last_frame_process_duration_s = d.last_inference_interval = 0.0
   d._send_state()
-  assert sent[0].customReserved10.speedLimit == 0.0 and sent[0].customReserved10.status == ""
+  assert sent[0].customReserved11.speedLimit == 0.0 and sent[0].customReserved11.status == ""
 
 
 def test_process_runs_only_onroad_with_the_toggle():
@@ -516,13 +516,13 @@ def test_send_state_publishes_a_fresh_stop_sample():
   d.last_frame_process_duration_s = d.last_inference_interval = 0.
   d.stop_sample = ((slv.time.monotonic_ns(), 5, 42, 1344, 760), [(0.8, (900, 200, 940, 240))])
   d._send_state()
-  out = sent[0].customReserved10
+  out = sent[0].customReserved11
   assert out.stopValid and out.stopFrameId == 42 and list(out.stopBoxes) == [900, 200, 940, 240]
   assert abs(out.stopConfidences[0] - 0.8) < 1e-6
 
   d.stop_sample = ((slv.time.monotonic_ns() - 2_000_000_000, 5, 43, 1344, 760), [(0.8, (900, 200, 940, 240))])
   d._send_state()
-  assert not sent[1].customReserved10.stopValid  # a stale sample is not sent
+  assert not sent[1].customReserved11.stopValid  # a stale sample is not sent
 
 
 class JointNet:

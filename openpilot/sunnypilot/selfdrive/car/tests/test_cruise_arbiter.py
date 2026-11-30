@@ -18,8 +18,8 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
 from openpilot.sunnypilot.selfdrive.car import cruise_arbiter
-from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import CruiseArbiter, CONFIRM_FOLLOW_PERIOD, LATE_ANSWER_PERIOD, REPROMPT_COOLDOWN, \
-  REPROMPT_COOLDOWN_LONG, REPROMPT_HOLD, REPROMPT_MAX, \
+from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import CruiseArbiter, CONFIRM_FOLLOW_PERIOD, CONFIRM_REACTION_FRAMES, DRIVER_DIAL_FRAMES, \
+  LATE_ANSWER_PERIOD, REPROMPT_COOLDOWN, REPROMPT_COOLDOWN_LONG, REPROMPT_HOLD, REPROMPT_MAX, \
   PRE_ACTIVE_GUARD_PERIOD as ARBITER_PROMPT_PERIOD, DISABLED_GUARD_PERIOD as ARBITER_GUARD_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
 
@@ -81,11 +81,23 @@ class TestCruiseArbiterNonPcm:
     self.frame(cluster_mph, limit_mph, has_limit,
                [car_struct.CarState.ButtonEvent(type=button_type, pressed=False)])
 
-  def go_pre_active(self, cluster_mph, limit_mph):
+  def go_pre_active(self, cluster_mph, limit_mph, read=True):
     self.frame(cluster_mph, limit_mph)
     self.arb._enter_prompt()
     self.frame(cluster_mph, limit_mph)
     assert self.arb.state == SpeedLimitAssistState.preActive
+    if read:
+      self.read_prompt(cluster_mph, limit_mph)
+
+  def settle_dial(self, cluster_mph, limit_mph):
+    # a prompt never opens under a driver who pressed within the last DRIVER_DIAL_PERIOD
+    for _ in range(DRIVER_DIAL_FRAMES):
+      self.frame(cluster_mph, limit_mph)
+
+  def read_prompt(self, cluster_mph, limit_mph):
+    # a press inside the reaction window is a plain press, not an answer
+    for _ in range(CONFIRM_REACTION_FRAMES):
+      self.frame(cluster_mph, limit_mph)
 
   def test_confirm_press_sticks(self):
     """F1 regression: one + press confirms; neither the press's own dash step nor ICBM
@@ -120,6 +132,34 @@ class TestCruiseArbiterNonPcm:
     assert self.arb.state == SpeedLimitAssistState.active
     assert round(self.v_cruise_kph * CV.KPH_TO_MPH) == 45
 
+  def test_press_inside_the_reaction_window_is_a_plain_press(self):
+    """A + tap 0.25 s after the prompt opened was aimed at the setpoint, not the prompt
+    (route 0000011c t=1677.3): it increments, owns nothing and the prompt stays open for
+    a confirm once the driver has read it."""
+    self.go_pre_active(40, 45, read=False)
+    for _ in range(25):
+      self.frame(40, 45)
+    v_before = self.v_cruise_kph
+    self.press(ButtonType.accelCruise, 40, 45)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+    assert not self.arb.press_owned(ButtonType.accelCruise)
+    assert self.v_cruise_kph == v_before, "the arbiter adopted the limit on an unread prompt"
+    self.read_prompt(41, 45)
+    self.press(ButtonType.accelCruise, 41, 45)
+    assert self.arb.state == SpeedLimitAssistState.active
+
+  def test_no_prompt_opens_under_a_dialing_driver(self):
+    """From engagement and on a new limit alike, the prompt waits until the driver has
+    not pressed for DRIVER_DIAL_PERIOD."""
+    self.arb.state = SpeedLimitAssistState.inactive
+    self.frame(40, 40)
+    self.press(ButtonType.accelCruise, 40, 40)
+    self.frame(41, 45)  # a new limit mid-dial
+    assert self.arb.state == SpeedLimitAssistState.inactive
+    self.settle_dial(41, 45)
+    self.frame(41, 45)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
   def test_wrong_direction_press_declines(self):
     """A release against the confirm direction is a decline: the session ends right away
     (instead of a prompt lingering over a driver who is dialing the other way), the press
@@ -131,6 +171,7 @@ class TestCruiseArbiterNonPcm:
     assert not self.arb.press_owned(ButtonType.decelCruise)
 
     # declining is not a dismissal: a new limit re-prompts
+    self.settle_dial(40, 45)
     self.frame(40, 35)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
@@ -168,6 +209,7 @@ class TestCruiseArbiterNonPcm:
 
     self.frame(60, 45)  # same limit: stays down
     assert self.arb.state == SpeedLimitAssistState.inactive
+    self.settle_dial(60, 45)
     self.frame(60, 35)  # new limit posted -> new session
     assert self.arb.state == SpeedLimitAssistState.preActive
 
@@ -212,6 +254,7 @@ class TestCruiseArbiterNonPcm:
       self.frame(cluster, 45)
       assert self.arb.state == SpeedLimitAssistState.inactive
 
+    self.settle_dial(46, 45)
     self.frame(46, 35)  # a genuinely new limit re-arms
     assert self.arb.state == SpeedLimitAssistState.preActive
 
@@ -234,10 +277,11 @@ class TestCruiseArbiterNonPcm:
     self.frame(40, 40)
     old_cap = self.arb.v_cap
     assert abs(old_cap - 40 * self.MPH) < 0.1
+    self.settle_dial(40, 40)
 
     self.frame(40, 45)  # limit rises: prompt
     assert self.arb.state == SpeedLimitAssistState.preActive
-    for _ in range(50):
+    for _ in range(CONFIRM_REACTION_FRAMES):
       self.frame(40, 45)
       assert self.arb.state == SpeedLimitAssistState.preActive
       assert self.arb.v_cap == old_cap, "prompt must freeze the plan cap"
@@ -310,6 +354,7 @@ class TestCruiseArbiterNonPcm:
     else:
       self.go_pre_active(cluster_mph, limit_mph)
       self.press(ButtonType.decelCruise, cluster_mph, limit_mph)
+      self.settle_dial(cluster_mph, limit_mph)
     self.frame(cluster_mph, limit_mph)
     assert self.arb.state == SpeedLimitAssistState.active
 
@@ -359,6 +404,7 @@ class TestCruiseArbiterNonPcm:
     self.active_at(70, 65)
     for _ in range(int(cruise_arbiter.LIMIT_SETTLE / DT_CTRL) + 1):
       self.frame(70, 55)
+    self.read_prompt(70, 55)
     self.press(ButtonType.decelCruise, 70, 55)
     assert self.arb.state == SpeedLimitAssistState.active
     assert abs(self.arb.v_cap - 55 * self.MPH) < 0.1
@@ -394,7 +440,10 @@ class TestCruiseArbiterNonPcm:
   def test_limit_reaching_the_setpoint_below_the_threshold_announces(self):
     """Below the confirm threshold a limit equal to the setpoint skips the prompt, but a
     car capped under it still speeds up."""
-    self.active_at(40, 35)
+    # the driver's dial onto the limit, inside the confirm press's dial window (active_at waits past it)
+    self.go_pre_active(40, 35)
+    self.press(ButtonType.decelCruise, 40, 35)
+    self.frame(40, 35)
     assert self.announces(40, 40)
     assert self.arb.state == SpeedLimitAssistState.active
 
@@ -421,7 +470,7 @@ class TestCruiseArbiterNonPcm:
     self.go_pre_active(45, 35)
     self.press(ButtonType.decelCruise, 45, 35)
     assert self.arb.state == SpeedLimitAssistState.active
-    for _ in range(50):
+    for _ in range(DRIVER_DIAL_FRAMES):  # past the confirm press's dial window: a prompt never opens under it
       self.frame(35, 45, current=False)
     assert self.arb.state == SpeedLimitAssistState.active and round(self.arb.v_cap / self.MPH) == 35
     self.frame(35, 45)
@@ -533,7 +582,7 @@ class TestCruiseArbiterNonPcm:
     assert self.arb.state == SpeedLimitAssistState.inactive
 
   def ignored_prompt(self, cluster_mph=63, limit_mph=30, v_mph=30.):
-    self.go_pre_active(cluster_mph, limit_mph)
+    self.go_pre_active(cluster_mph, limit_mph, read=False)  # the timeout runs from the prompt's opening
     self.run(ARBITER_PROMPT_PERIOD + 0.1, cluster_mph, limit_mph, v_mph)
     assert self.arb.state == SpeedLimitAssistState.inactive
 
@@ -760,11 +809,12 @@ class TestCruiseArbiterNonPcm:
   def test_a_late_press_held_into_a_new_limit_does_not_confirm_it(self):
     self.ignored_prompt(cluster_mph=19, limit_mph=35, v_mph=18.)
     self.frame(19, 35, events=[car_struct.CarState.ButtonEvent(type=ButtonType.accelCruise, pressed=True)], v_mph=18.)
-    self.frame(19, 45, v_mph=18.)  # a new limit prompts while + is still held
-    assert self.arb.state == SpeedLimitAssistState.preActive
+    self.frame(19, 45, v_mph=18.)  # a new limit waits while + is still held: no prompt under a dialing driver
+    assert self.arb.state != SpeedLimitAssistState.preActive
     self.frame(19, 45, events=[car_struct.CarState.ButtonEvent(type=ButtonType.accelCruise, pressed=False)], v_mph=18.)
-    assert self.arb.state == SpeedLimitAssistState.preActive
     assert not self.arb.press_owned(ButtonType.accelCruise)
+    self.settle_dial(19, 45)
+    assert self.arb.state == SpeedLimitAssistState.preActive  # asked once the dial settles, the press confirmed nothing
 
   def test_a_press_held_across_the_timeout_answers_the_prompt(self):
     self.v_cruise_kph = 19 * CV.MPH_TO_KPH
@@ -849,6 +899,8 @@ class TestCruiseArbiterNonPcm:
     self.press(ButtonType.accelCruise, 35, 35)  # the dash is at the target: + now asks for more
     assert self.arb.state == SpeedLimitAssistState.inactive
     self.frame(35, 40)
+    self.settle_dial(35, 40)  # the prompt waits out the last press's dial window
+    self.read_prompt(35, 40)
     self.press(ButtonType.accelCruise, 35, 40)
     assert self.arb.state == SpeedLimitAssistState.active
     self.run(CONFIRM_FOLLOW_PERIOD, 36, 40, 30.)

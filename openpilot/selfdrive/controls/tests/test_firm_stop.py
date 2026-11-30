@@ -183,6 +183,7 @@ def low_speed_sm(v, vel, pos, gas=False, model_a=0., lead=None):
   md = messaging.new_message('modelV2')
   md.modelV2.orientationRate.z = [0.01] * 33
   md.modelV2.velocity.x, md.modelV2.position.x = [float(x) for x in vel], [float(x) for x in pos]
+  md.modelV2.position.t = [float(t) for t in T_IDXS[:len(pos)]]  # the accel boost reads the plan's average speed off it
   md.modelV2.action.desiredAcceleration = model_a
   md.modelV2.meta.disengagePredictions.gasPressProbs = [0., 0.]
   sm['modelV2'] = md.modelV2.as_reader()

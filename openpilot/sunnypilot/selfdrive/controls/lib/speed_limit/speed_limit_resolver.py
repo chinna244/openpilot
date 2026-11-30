@@ -274,8 +274,8 @@ class SpeedLimitResolver:
 
   def _get_from_vision(self, sm: messaging.SubMaster) -> None:
     self._reset_limit_sources(SpeedLimitSource.vision)
-    speed_limit = sm['customReserved10'].speedLimit
-    age = time.monotonic() - sm.logMonoTime['customReserved10'] * 1e-9
+    speed_limit = sm['customReserved11'].speedLimit
+    age = time.monotonic() - sm.logMonoTime['customReserved11'] * 1e-9
     self._vision_alive = -MAP_FIX_FUTURE_TOLERANCE <= age <= VISION_MAX_AGE
     if speed_limit >= CAR_LIMIT_MIN and self._vision_alive:
       self.limit_solutions[SpeedLimitSource.vision] = speed_limit

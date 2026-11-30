@@ -5,10 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import json
-import math
 import platform
 
-from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mapd.live_map_data.base_map_data import BaseMapData
@@ -23,14 +21,13 @@ class OsmMapData(BaseMapData):
     self.ramp_end = RampEnd(f"{Paths.mapd_root()}/offline")
 
   def update_location(self) -> None:
-    location = self.sm['liveLocationKalman']
-    # the SubMaster keeps the last message after the localizer stops: only a live, valid one is a current position
-    self.localizer_valid = (self.sm.alive['liveLocationKalman'] and self.sm.valid['liveLocationKalman'] and
-                            location.status == log.LiveLocationKalman.Status.valid and location.positionGeodetic.valid)
+    location = self.sm['gpsLocationSP']
+    # the SubMaster keeps the last message after the fuser stops: only a live, valid one is a current position
+    self.localizer_valid = self.sm.alive['gpsLocationSP'] and self.sm.valid['gpsLocationSP'] and location.hasFix
 
     if self.localizer_valid:
-      self.last_bearing = math.degrees(location.calibratedOrientationNED.value[2])
-      self.last_position = Coordinate(location.positionGeodetic.value[0], location.positionGeodetic.value[1])
+      self.last_bearing = location.bearingDeg
+      self.last_position = Coordinate(location.latitude, location.longitude)
 
     if self.last_position is None:
       return

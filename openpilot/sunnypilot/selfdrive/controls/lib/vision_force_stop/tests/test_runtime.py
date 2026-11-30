@@ -66,8 +66,8 @@ def frame(sm, t, *, horizon, v_ego, stop_box, gas=False, standstill=False):
   sm.put('selfdriveState', ss, t)
   sm.put('radarState', messaging.new_message('radarState'), t)
   if t % (4 * DT_NS) == 0:  # the reader's sample, every 0.2 s
-    msg = messaging.new_message('customReserved10')
-    out = msg.customReserved10
+    msg = messaging.new_message('customReserved11')
+    out = msg.customReserved11
     if stop_box:
       out.stopValid = True
       out.stopObservedMonoTime = t
@@ -75,7 +75,7 @@ def frame(sm, t, *, horizon, v_ego, stop_box, gas=False, standstill=False):
       out.stopImageWidth, out.stopImageHeight = 1344, 760
       out.stopConfidences = [0.8]
       out.stopBoxes = [900, 200, 940, 240]
-    sm.put('customReserved10', msg, t)
+    sm.put('customReserved11', msg, t)
 
 
 def run(params, *, horizon=40., stop_box=True, seconds=2.0):
@@ -148,12 +148,12 @@ def run_delayed(params, *, pass_s=0.6, delay_s=0.6, seconds=4.0):
     frame(sm, t, horizon=40., v_ego=10., stop_box=False)
     landed = [o for o in obs if o + delay_s * 1e9 <= t]
     if landed and t % (4 * DT_NS) == 0:
-      msg = messaging.new_message('customReserved10')
-      out = msg.customReserved10
+      msg = messaging.new_message('customReserved11')
+      out = msg.customReserved11
       out.stopValid, out.stopObservedMonoTime, out.stopFrameId = True, landed[-1], landed[-1] // DT_NS
       out.stopImageWidth, out.stopImageHeight = 1344, 760
       out.stopConfidences, out.stopBoxes = [0.8], [900, 200, 940, 240]
-      sm.put('customReserved10', msg, t)
+      sm.put('customReserved11', msg, t)
     plans.append(vfs.sample(sm, CP, now_ns=t, drive_id=DRIVE_ID, follow_seconds=1.45))
   return plans
 
@@ -207,7 +207,7 @@ def test_reset_between_reader_samples_still_ranges_the_sign():
     t = start + i * DT_NS
     frame(sm, t, horizon=40., v_ego=10., stop_box=True)
     if 20 < i < 40 and i % 4 == 0:  # a slow reader pass: the tick-20 sample is republished for 1 s
-      msg = sm['customReserved10']
+      msg = sm['customReserved11']
       msg.stopObservedMonoTime, msg.stopFrameId = start + 20 * DT_NS, (start + 20 * DT_NS) // DT_NS
     if i == 21:
       ss = messaging.new_message('selfdriveState')
@@ -256,12 +256,12 @@ def test_a_single_reader_hit_forces_only_with_the_model_slowing():
       frame(sm, t, horizon=horizon, v_ego=10., stop_box=False)
       if t % (4 * DT_NS) == 0 and i < 16:
         observed = observed or t
-        msg = messaging.new_message('customReserved10')
-        out = msg.customReserved10
+        msg = messaging.new_message('customReserved11')
+        out = msg.customReserved11
         out.stopValid, out.stopObservedMonoTime, out.stopFrameId = True, observed, observed // DT_NS
         out.stopImageWidth, out.stopImageHeight = 1344, 760
         out.stopConfidences, out.stopBoxes = [0.66], [900, 200, 940, 240]
-        sm.put('customReserved10', msg, t)
+        sm.put('customReserved11', msg, t)
       plans.append(vfs.sample(sm, CP, now_ns=t, drive_id=DRIVE_ID, follow_seconds=1.45))
     return plans
   assert any(p.forcing for p in single(40.))
@@ -287,12 +287,12 @@ def test_a_single_hit_at_a_crawl_needs_the_model_to_slow():
       frame(sm, t, horizon=horizon, v_ego=v, stop_box=False)
       if t % (4 * DT_NS) == 0 and i < 16:
         observed = observed or t
-        msg = messaging.new_message('customReserved10')
-        out = msg.customReserved10
+        msg = messaging.new_message('customReserved11')
+        out = msg.customReserved11
         out.stopValid, out.stopObservedMonoTime, out.stopFrameId = True, observed, observed // DT_NS
         out.stopImageWidth, out.stopImageHeight = 1344, 760
         out.stopConfidences, out.stopBoxes = [0.66], [900, 200, 940, 240]
-        sm.put('customReserved10', msg, t)
+        sm.put('customReserved11', msg, t)
       plans.append(vfs.sample(sm, CP, now_ns=t, drive_id=DRIVE_ID, follow_seconds=1.45))
     return plans
   assert not any(p.forcing for p in single(30., 3.))  # holding 3 m/s: the path is 30 m

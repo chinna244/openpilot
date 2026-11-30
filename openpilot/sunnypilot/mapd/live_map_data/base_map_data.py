@@ -19,12 +19,12 @@ class BaseMapData(ABC):
   def __init__(self):
     self.params = Params()
 
-    self.sm = messaging.SubMaster(['liveLocationKalman'])
+    self.sm = messaging.SubMaster(['gpsLocationSP'])
     self.pm = messaging.PubMaster(['liveMapDataSP'])
 
     self.localizer_valid = False
     self.last_bearing = None
-    self.last_position = coordinate_from_param("LastGPSPositionLLK", self.params)
+    self.last_position = coordinate_from_param("LastGPSPositionFused", self.params)
 
   @abstractmethod
   def update_location(self) -> None:

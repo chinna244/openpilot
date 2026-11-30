@@ -95,7 +95,7 @@ _services: dict[str, tuple] = {
   "carStateSP": (True, 100., 10),
   "liveMapDataSP": (True, 1., 1),
   "modelDataV2SP": (True, 20., 10, QueueSize.BIG),
-  "liveLocationKalman": (True, 20.),
+  "gpsLocationSP": (True, 20., 20),
 
   # debug
   "uiDebug": (True, 0., 1),
@@ -108,7 +108,7 @@ _services: dict[str, tuple] = {
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "customReservedRawData0": (True, 0.),
-  "customReserved10": (True, 5., 5),  # the speed-limit sign the road camera reads, from speed_limit_vision
+  "customReserved11": (True, 5., 5),  # the speed-limit sign the road camera reads, from speed_limit_vision
   "customReserved18": (True, 1., 1),  # the Jetson's USB GPS fix, published by modeld from JetLink telemetry
   "customReserved19": (True, 4., 1),  # liveTorqueParametersSP, published by torqued_ext
 }

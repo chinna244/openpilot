@@ -43,14 +43,13 @@ def make_map_data(mocker, map_limit=30 * MPH, next_limit=0., next_latitude=None)
 
 
 def tick(map_data, status, position_valid, gps_ok=None, alive=True, msg_valid=True):
-  map_data.sm.alive = {'liveLocationKalman': alive}
-  map_data.sm.valid = {'liveLocationKalman': msg_valid}
+  # gpsLocationSP (the GPS fuser): a fix stands for the old localizer's valid status with a valid position
+  map_data.sm.alive = {'gpsLocationSP': alive}
+  map_data.sm.valid = {'gpsLocationSP': msg_valid}
   location = map_data.sm.__getitem__.return_value
-  location.status = status
-  location.positionGeodetic.valid = position_valid
-  location.positionGeodetic.value = [43.0, -87.9, 180.]
-  location.calibratedOrientationNED.value = [0., 0., 0.]
-  location.gpsOK = (status == Status.valid and position_valid) if gps_ok is None else gps_ok
+  location.hasFix = status == Status.valid and position_valid
+  location.latitude, location.longitude, location.bearingDeg = 43.0, -87.9, 0.
+  location.gpsOK = location.hasFix if gps_ok is None else gps_ok
   map_data.tick()
   return map_data.pm.send.call_args.args[1].liveMapDataSP
 
@@ -105,7 +104,7 @@ class TestLiveMapDataPublisher(OpenpilotTestCase):
   @parameterized.expand([("localizer_stopped", False, True), ("message_not_valid", True, False)],
                         names=["case", "alive", "msg_valid"])
   def test_a_stopped_localizer_publishes_no_valid_limit(self, case, alive, msg_valid, mocker):
-    # review: the SubMaster keeps the last valid sample after liveLocationKalman stops, and each tick republished
+    # review: the SubMaster keeps the last valid sample after gpsLocationSP stops, and each tick republished
     # its old position as fresh valid map data
     map_data = make_map_data(mocker, next_limit=20 * MPH, next_latitude=43.001)
     assert tick(map_data, Status.valid, True).speedLimitValid
