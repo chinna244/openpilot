@@ -15,7 +15,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MA
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES, CAR_LIMIT_MIN, \
   LAST_LIMIT_SETTLE, NEW_MAP_WAIT_S, AHEAD_RAISE_S, AHEAD_TAKE_PAST_M, AHEAD_FAR_M, AHEAD_VANISH_S, DROPOUT_HOLD_MAX_M
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.common.test import OpenpilotTestCase
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
@@ -1182,3 +1182,103 @@ class TestSpeedLimitResolverAheadTrack:
     assert resolver._map_settled == 0.
     assert self._feed(resolver, NEW_MAP_WAIT_S + 3., 50, car=55, own=15) == 55
 
+
+
+class TestSpeedLimitResolverAheadOffset:
+  """On a road with its own limit a lower limit ahead is braked for to the speed a confirm sets there (limit + offset),
+  and once taken holds to its sign. Route 23 t=160 (2026-11-30): 36 mph on a 30 toward a 25, "- for 30" 15 s early."""
+
+  def _resolver(self, offset_mph):
+    resolver = SpeedLimitResolver()
+    resolver.policy = Policy.map_data_only
+    resolver.update_params = lambda: None
+    resolver.is_metric = False
+    resolver.offset_type = OffsetType.fixed if offset_mph else OffsetType.off
+    resolver.offset_value = offset_mph
+    resolver._adapt_acc = -0.35  # openpilot long's coast (CP set)
+    return resolver
+
+  def _msg(self, resolver, v_mph, own, ahead=0., ahead_m=0., map_age=0.):
+    resolver.update(v_mph * MPH, gps_sm(self.mocker, 0., own * MPH, ahead_limit=ahead * MPH, ahead_distance=ahead_m,
+                                        map_age=map_age))
+    return round(resolver.speed_limit / MPH)
+
+  def _approach(self, mocker, offset_mph, v_mph, metres):
+    self.mocker = mocker
+    resolver = self._resolver(offset_mph)
+    for _ in range(int((NEW_MAP_WAIT_S + 4.) / DT_MDL)):
+      self._msg(resolver, v_mph, own=35)
+    self._msg(resolver, v_mph, own=35, ahead=25, ahead_m=metres + v_mph * MPH, map_age=1.)
+    return resolver, self._msg(resolver, v_mph, own=35, ahead=25, ahead_m=metres)
+
+  def test_the_offset_target_waits_closer_to_the_sign(self, mocker):
+    # 36 mph to 25 at the coast: ~190 m; to 25 + 5 = 30: ~110 m
+    assert self._approach(mocker, 0, 36, 150.)[1] == 25
+    assert self._approach(mocker, 5, 36, 150.)[1] == 35
+    assert self._approach(mocker, 5, 36, 90.)[1] == 25
+
+  def test_already_at_the_offset_target_waits_for_the_sign(self, mocker):
+    assert self._approach(mocker, 5, 29, 60.)[1] == 35
+
+  def test_a_taken_limit_ahead_holds_once_slowed_to_the_target(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for d in (80., 60., 40., 20.):  # a lead (or the driver's -) took the car to 30 before the sign
+      assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=d) == 25
+
+  def test_a_limit_ahead_taken_in_an_own_limit_blank_does_not_flip_back(self, mocker):
+    # between the two distances (~110 m with the offset, ~190 m bare) a blank own limit takes the bare one
+    resolver, limit = self._approach(mocker, 5, 36, 150.)
+    assert limit == 35
+    assert self._msg(resolver, 36, own=0, ahead=25, ahead_m=140.) == 25
+    assert self._msg(resolver, 36, own=35, ahead=25, ahead_m=130.) == 25
+
+  def test_a_taken_limit_ahead_holds_through_a_missing_ahead_message(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=70.) == 25
+    assert self._msg(resolver, 30, own=35) == 25  # mapd missed the ahead value once
+    assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=55.) == 25
+
+  def test_a_taken_limit_ahead_ends_when_the_ahead_stays_missing(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for _ in range(int(AHEAD_VANISH_S / DT_MDL) + 1):
+      out = self._msg(resolver, 30, own=35)
+    assert out == 35
+
+  def test_a_taken_limit_ahead_holds_through_a_stop_before_its_sign(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for _ in range(int(10. / DT_MDL)):  # a red light 40 m before the 25
+      assert self._msg(resolver, 0, own=35, ahead=25, ahead_m=40.) == 25
+
+  def test_a_taken_limit_ahead_ends_at_its_sign(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    assert self._msg(resolver, 30, own=25) == 25
+    assert resolver._adapt_latch == 0.
+
+  def test_a_gps_loss_clears_a_taken_limit_ahead(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    resolver.update(36 * MPH, gps_sm(mocker, 0., 35 * MPH, has_fix=False))
+    assert resolver._adapt_latch == 0.
+
+  def test_a_taken_limit_ahead_holds_through_an_own_limit_blank_while_stopped(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for _ in range(int(3. / DT_MDL)):
+      self._msg(resolver, 0, own=35, ahead=25, ahead_m=60.)
+    self._msg(resolver, 0, own=0, ahead=25, ahead_m=60.)  # mapd blanked the road's own limit once
+    for _ in range(int(3. / DT_MDL)):
+      assert self._msg(resolver, 0, own=35, ahead=25, ahead_m=60.) == 25
+
+  def test_a_taken_limit_ahead_ends_when_the_ahead_vanishes_on_the_same_road(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for _ in range(int(AHEAD_VANISH_S / DT_MDL) - 1):
+      assert self._msg(resolver, 30, own=35) == 25
+    for _ in range(2):
+      out = self._msg(resolver, 30, own=35)
+    assert out == 35

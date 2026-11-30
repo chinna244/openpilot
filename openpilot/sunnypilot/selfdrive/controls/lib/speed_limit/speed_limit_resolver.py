@@ -136,6 +136,9 @@ class SpeedLimitResolver:
     self._map_vote_limit = 0.
     # AHEAD_TRACK_S, every policy: (limit ahead, first msg ns, last msg ns, its distance, first distance)
     self._ahead_track: tuple[float, int, int, float, float] | None = None
+    # the lower limit ahead already braked for on a road with its own limit (held to its sign), its distance, frames missing,
+    # and the road's own limit then
+    self._adapt_latch, self._adapt_latch_left, self._adapt_latch_miss, self._adapt_latch_own = 0., 0., 0, 0.
     self._reset_hold()
     self.distance_solutions = {}  # Store for distance to current speed limit start for different sources
 
@@ -230,30 +233,31 @@ class SpeedLimitResolver:
   def _read_tier_offsets(self) -> list[int]:
     return [int(self.params.get(p, return_default=True)) for p in TIER_PARAMS]
 
-  def _get_per_speed_offset(self) -> float:
-    if self.speed_limit <= 0.:
+  def _get_per_speed_offset(self, speed_limit: float) -> float:
+    if speed_limit <= 0.:
       return 0.
 
     # pick the tier in the driver's unit; round so e.g. 50 km/h (13.889 m/s) never lands in tier 2 from float error
     if self.is_metric:
-      limit = round(self.speed_limit * CV.MS_TO_KPH)
+      limit = round(speed_limit * CV.MS_TO_KPH)
       bounds, to_ms = TIER_LIMITS_METRIC, CV.KPH_TO_MS
     else:
-      limit = round(self.speed_limit * CV.MS_TO_MPH)
+      limit = round(speed_limit * CV.MS_TO_MPH)
       bounds, to_ms = TIER_LIMITS_IMPERIAL, CV.MPH_TO_MS
 
     tier = next((i for i, upper in enumerate(bounds) if limit <= upper), len(bounds))
     return float(self.tier_offsets[tier] * to_ms)
 
-  def _get_speed_limit_offset(self) -> float:
+  def _get_speed_limit_offset(self, speed_limit: float | None = None) -> float:
+    speed_limit = self.speed_limit if speed_limit is None else speed_limit
     if self.offset_type == OffsetType.off:
       return 0
     elif self.offset_type == OffsetType.fixed:
       return float(self.offset_value * (CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS))
     elif self.offset_type == OffsetType.percentage:
-      return float(self.offset_value * 0.01 * self.speed_limit)
+      return float(self.offset_value * 0.01 * speed_limit)
     elif self.offset_type == OffsetType.per_speed:
-      return self._get_per_speed_offset()
+      return self._get_per_speed_offset(speed_limit)
     else:
       raise NotImplementedError("Offset not supported")
 
@@ -302,6 +306,7 @@ class SpeedLimitResolver:
     if self._gps_fix_age(sm) is None:
       self._reset_ahead_raise()
       self._reset_ahead_take()
+      self._reset_adapt_latch()
       return
 
     # plannerd ignores liveMapDataSP liveness: a mapd that stopped publishing leaves its last limit in the SubMaster
@@ -309,6 +314,7 @@ class SpeedLimitResolver:
     if map_data_age is None:
       self._reset_ahead_raise()
       self._reset_ahead_take()
+      self._reset_adapt_latch()
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -349,11 +355,22 @@ class SpeedLimitResolver:
 
     # FIXME-SP: this is not working as expected
     # only a lower limit ahead is braked for early: above both, a higher one would lift the current limit before its sign
+    swapped = False
     if tracked and 0. < next_speed_limit < self.v_ego and (speed_limit <= 0. or next_speed_limit < speed_limit):
-      adapt_time = (next_speed_limit - self.v_ego) / self._adapt_acc
+      # on a road with its own limit, coast to the speed a confirm would set there (the limit plus the driver's offset),
+      # not the bare limit: route 23 t=160 (2026-11-30) 36 mph toward a 25 asked "- for 30" 240 m / 15 s before the sign;
+      # to 30 it is ~110 m. A road with none (an exit ramp) keeps the bare limit: it takes the street's limit at the ramp's
+      # start (replay route 20 t=1247: with the offset the "- for 47" came at the ramp's end, 17 mph)
+      target = next_speed_limit + (self._get_speed_limit_offset(next_speed_limit) if speed_limit > 0. else 0.)
+      adapt_time = (target - self.v_ego) / self._adapt_acc
       adapt_distance = self.v_ego * adapt_time + 0.5 * self._adapt_acc * adapt_time ** 2
 
-      if distance_to_speed_limit_ahead <= adapt_distance:
+      latched = speed_limit > 0. and abs(self._adapt_latch - next_speed_limit) <= .1
+      if distance_to_speed_limit_ahead <= adapt_distance or latched:
+        if speed_limit > 0. or abs(self._adapt_latch - next_speed_limit) > .1:
+          self._adapt_latch_own = speed_limit  # a one-frame own-limit blank keeps the road's limit it was taken on
+        self._adapt_latch, self._adapt_latch_left, self._adapt_latch_miss = next_speed_limit, distance_to_speed_limit_ahead, 0
+        swapped = True
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
         # off a fast road only (the limit given is the freeway's): an untagged town street is unchanged (review 2026-11-26)
@@ -362,6 +379,21 @@ class SpeedLimitResolver:
             self._ahead_take = (next_speed_limit, self.limit_solutions[SpeedLimitSource.car])
           self._ahead_take_left = distance_to_speed_limit_ahead
           self._ahead_take_frame = self.frame
+    if self._adapt_latch > 0. and not swapped:
+      # a lower limit ahead taken on a road with its own limit holds to its sign: the car slowed to the target early (a
+      # lead, a curve, a red light, the driver's -), a one-frame own-limit blank, or mapd missing the ahead value a message
+      # or two (AHEAD_VANISH_S) put the road's own limit back for the last ~110 m ("+ for 40" before the 25, review
+      # 2026-11-30). It ends at the sign (the road's own limit changes: reaching it, or another stretch of road), on another
+      # limit ahead, or either value missing longer (a blank own limit too: stopped before the sign, review 3)
+      same = next_speed_limit <= 0. or abs(next_speed_limit - self._adapt_latch) <= .1
+      own_same = self._adapt_latch_own > 0. and (speed_limit <= 0. or abs(speed_limit - self._adapt_latch_own) <= .1)
+      self._adapt_latch_miss = self._adapt_latch_miss + 1 if next_speed_limit <= 0. or speed_limit <= 0. else 0
+      self._adapt_latch_left = self._adapt_latch_left - self.v_ego * DT_MDL if next_speed_limit <= 0. else distance_to_speed_limit_ahead
+      if own_same and same and self._adapt_latch_miss < int(AHEAD_VANISH_S / DT_MDL):
+        self.limit_solutions[SpeedLimitSource.map] = self._adapt_latch
+        self.distance_solutions[SpeedLimitSource.map] = max(0., self._adapt_latch_left)
+      else:
+        self._reset_adapt_latch()
     if self._ahead_take is not None and self._ahead_take_frame != self.frame:
       take, car_then = self._ahead_take
       car_now = self.limit_solutions[SpeedLimitSource.car]
@@ -410,6 +442,9 @@ class SpeedLimitResolver:
     agreeing (a message that disagrees starts the track over with no far credit)."""
     _, first, last, _, first_d = track
     return (last - first) * 1e-9 >= AHEAD_TRACK_S or first_d >= AHEAD_FAR_M
+
+  def _reset_adapt_latch(self) -> None:
+    self._adapt_latch, self._adapt_latch_left, self._adapt_latch_miss, self._adapt_latch_own = 0., 0., 0, 0.
 
   def _reset_ahead_take(self) -> None:
     """AHEAD_TAKE_PAST_M: the (limit ahead, car's reading) when it was taken on a road with no limit, the metres still to it."""
