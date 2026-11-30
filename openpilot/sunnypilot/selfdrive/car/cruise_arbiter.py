@@ -46,8 +46,15 @@ LATE_ANSWER_PERIOD = 1.5  # s
 # asking for it, not a dismissal: routes 00000009, 0000014c and 00000153 the driver's next + 1.2-2.4 s after the
 # confirm would have ended the session it had just started.
 CONFIRM_FOLLOW_PERIOD = 5.  # s
-REPROMPT_HOLD = 2.      # s the condition must hold
-REPROMPT_COOLDOWN = 25.  # s after a prompt closes unanswered, about 30 s from one prompt to the next
+# The set speed must be what holds the car for REPROMPT_HOLD before a re-ask. 2026-11-30, 251 real prompts in 68 drives:
+# 25 timed out with the set speed holding the car over the target; a 25 s wait (a guess, cbfe458aeb) re-asked 7, as
+# most zones end sooner (route 23 t=160 Howard Ave 25: the zone ended 20 s after the prompt). 8 s wait, with the 3 s
+# hold counted during it (a re-ask ~8 s after the prompt closes when the condition holds throughout): 16 of 25.
+REPROMPT_HOLD = 3.      # s the condition must hold
+REPROMPT_COOLDOWN = 8.  # s after a first prompt closes unanswered, or after a +/- press
+# A re-ask that also went unanswered, a decline or a dismiss waits longer: replay 2026-11-30, 8 s after each asked
+# three times in ~26 s (route 1c t=2899/2912). Real prompts: the first re-ask was confirmed 17 of 25 times, a second 2 of 6.
+REPROMPT_COOLDOWN_LONG = 25.  # s
 REPROMPT_MAX = 2
 # Right after a turn onto a new street the re-ask does not wait for the car to come up near the speed: route 00000084
 # (Howard -> Iowa Ave, both 25, set 35, 29 asked twice unanswered) the wheel was straight at 395 s and the re-ask came
@@ -257,7 +264,7 @@ class CruiseArbiter:
     if self._reask_slf != self._slf:
       self._reask_slf = self._slf
       self._reprompts_left = REPROMPT_MAX
-    self._reprompt_cooldown = int(REPROMPT_COOLDOWN / DT_CTRL)
+    self._reprompt_cooldown = int(REPROMPT_COOLDOWN_LONG / DT_CTRL)
     self._reprompt_hold = 0
 
   def _activate(self, from_prompt: bool):
@@ -289,7 +296,7 @@ class CruiseArbiter:
         self._pressed_now = True  # the late-answer window closes at the next press
         # a press restarts the wait for a re-ask: not while the driver is still setting the speed (replay 2026-11-28 routes
         # 74 t=300 / 76 t=415: asked 2 s after a + to 35; route 76 t=249: asked mid-dial onto the target, the next - declined)
-        self._reprompt_cooldown = int(REPROMPT_COOLDOWN / DT_CTRL)
+        self._reprompt_cooldown = max(self._reprompt_cooldown, int(REPROMPT_COOLDOWN / DT_CTRL))
         self._reprompt_hold = 0
 
       if b.pressed:
@@ -416,7 +423,13 @@ class CruiseArbiter:
     off_limit = self._cluster_conv > 0 and abs(self._cluster_conv - target) > REPROMPT_MARGIN
     after_turn = (0 < self._after_turn_timer <= int((TURN_REPROMPT_WINDOW - TURN_MAP_SETTLE) / DT_CTRL)
                   and self._limit_seen_frames >= int(LIMIT_SETTLE / DT_CTRL))
-    near = round(CS.vEgo * self._conv) > min(self._cluster_conv, target) - REPROMPT_NEAR or after_turn
+    # a slow-down asks only while the car is over the target: a lead car, a curve or a stop holding it near or under the
+    # target is not the set speed's doing (no nagging in traffic with the shorter wait)
+    v_conv = round(CS.vEgo * self._conv)
+    if target < self._cluster_conv:
+      near = v_conv > target + REPROMPT_MARGIN or after_turn
+    else:
+      near = v_conv > self._cluster_conv - REPROMPT_NEAR or after_turn
     due = (self._ignored_prompt and self._reprompts_left > 0 and self._has_limit and target > 0
            and off_limit and near and not CS.gasPressed and not CS.standstill)
     self._reprompt_hold = self._reprompt_hold + 1 if due else 0
@@ -480,10 +493,12 @@ class CruiseArbiter:
           # a new limit while asking is a new question: its own full window (the alert re-sounds, assist_mirror), not the
           # old one's remainder. Route 0000001a t=3023 "Press - for 20" became "Press + for 70" with 2.7 s left
           self._enter_prompt()
-        elif self.pre_active_timer <= 0 and any(p.cls == _PRESS_PROMPT and not p.released for p in self._press.values()):
-          # a press held across the timeout answers this prompt at its release
-          for p in self._press.values():
-            if p.cls == _PRESS_PROMPT and not p.released:
+        elif self.pre_active_timer <= 0 and any(p.cls == _PRESS_PROMPT and not p.released and self._toward_target(b, 1)
+                                                for b, p in self._press.items()):
+          # a press held across the timeout answers this prompt at its release; one the other way stays the driver's
+          # own +/-1 (review 2026-11-30: a - tapped 0.3 s before a "+ for 50" timed out confirmed 50)
+          for b, p in self._press.items():
+            if p.cls == _PRESS_PROMPT and not p.released and self._toward_target(b, 1):
               p.late = True
           self._set_state(SessionState.inactive)
         elif self.pre_active_timer <= 0:
@@ -494,7 +509,8 @@ class CruiseArbiter:
             self.adopted_this_frame = True
           self._set_state(SessionState.inactive)
           self._ignored_prompt = True
-          self._reprompt_cooldown = int(REPROMPT_COOLDOWN / DT_CTRL)
+          first = self._reprompts_left == REPROMPT_MAX  # the first prompt, not a re-ask
+          self._reprompt_cooldown = int((REPROMPT_COOLDOWN if first else REPROMPT_COOLDOWN_LONG) / DT_CTRL)
           self._reprompt_hold = 0
           self._late_answer_timer = int(LATE_ANSWER_PERIOD / DT_CTRL)
 

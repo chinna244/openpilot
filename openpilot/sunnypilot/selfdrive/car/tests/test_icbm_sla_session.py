@@ -215,9 +215,12 @@ class TestDriverInteractions:
         assert lo.ecu.dash <= 41, f"dash restored during the prompt: {lo.ecu.dash}"
     loop.run(4.9, assert_each=frozen)
     assert loop.sla.state == SlaState.preActive, loop.sla.state
-    loop.run(12.0)  # timeout -> inactive: the - confirm left the setpoint at 40
+    loop.run(3.0)  # timeout -> inactive: the - confirm left the setpoint at 40
     assert loop.sla.state == SlaState.inactive
     assert loop.ecu.dash == 40, f"the dash rose without a confirm: {loop.ecu.dash}"
+    def no_rise(lo):
+      assert lo.ecu.dash <= 40, f"the dash rose without a confirm: {lo.ecu.dash}"
+    loop.run(9.0, assert_each=no_rise)  # the re-ask (~8 s after the timeout) freezes the plan too
 
   @pytest.mark.parametrize("op_long", [False, True], ids=["stock_acc", "alpha_long"])
   def test_exit_ramp_limit_rise_never_walks_up_unasked(self, op_long):

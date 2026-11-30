@@ -19,7 +19,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
 from openpilot.sunnypilot.selfdrive.car import cruise_arbiter
 from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import CruiseArbiter, CONFIRM_FOLLOW_PERIOD, LATE_ANSWER_PERIOD, REPROMPT_COOLDOWN, \
-  REPROMPT_HOLD, REPROMPT_MAX, \
+  REPROMPT_COOLDOWN_LONG, REPROMPT_HOLD, REPROMPT_MAX, \
   PRE_ACTIVE_GUARD_PERIOD as ARBITER_PROMPT_PERIOD, DISABLED_GUARD_PERIOD as ARBITER_GUARD_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
 
@@ -525,6 +525,13 @@ class TestCruiseArbiterNonPcm:
     self.run(REPROMPT_HOLD + 0.1, 35, 25, 15.)
     assert self.arb.state == SpeedLimitAssistState.inactive
 
+  def run_until_closed(self, cluster_mph, limit_mph, v_mph):
+    for _ in range(int(ARBITER_PROMPT_PERIOD / 0.1) + 2):
+      if self.arb.state != SpeedLimitAssistState.preActive:
+        break
+      self.run(0.1, cluster_mph, limit_mph, v_mph)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+
   def ignored_prompt(self, cluster_mph=63, limit_mph=30, v_mph=30.):
     self.go_pre_active(cluster_mph, limit_mph)
     self.run(ARBITER_PROMPT_PERIOD + 0.1, cluster_mph, limit_mph, v_mph)
@@ -532,14 +539,14 @@ class TestCruiseArbiterNonPcm:
 
   def test_an_unanswered_prompt_asks_again(self):
     self.ignored_prompt()
-    self.run(REPROMPT_COOLDOWN - 1., 63, 30, 30.)
+    self.run(REPROMPT_COOLDOWN - 1., 63, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.inactive  # not yet: the cooldown
-    self.run(1. + REPROMPT_HOLD + 0.1, 63, 30, 30.)
+    self.run(1. + REPROMPT_HOLD + 0.1, 63, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_the_second_prompt_resolves_like_the_first(self):
     self.ignored_prompt()
-    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 63, 30, 30.)
+    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 63, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.preActive
     self.press(ButtonType.decelCruise, 63, 30)
     assert self.arb.state == SpeedLimitAssistState.active
@@ -547,22 +554,42 @@ class TestCruiseArbiterNonPcm:
   def test_a_press_does_not_end_the_reasks(self):
     # route 1e t=331 (2026-11-28): a + 5 s after a "- for 60" timed out left the 50 zone unasked
     self.ignored_prompt()
-    self.run(LATE_ANSWER_PERIOD, 63, 30, 30.)  # past the window in which a - would still confirm
+    self.run(LATE_ANSWER_PERIOD, 63, 30, 40.)  # past the window in which a - would still confirm
     self.press(ButtonType.decelCruise, 63, 30)  # the driver steps the set speed down by hand
-    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 62, 30, 30.)
+    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 62, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_a_press_restarts_the_wait_for_a_reask(self):
     # replay 2026-11-28 route 76 t=249: a re-ask mid-dial onto the target turned the dial's activation into a decline
     self.ignored_prompt()
-    self.run(REPROMPT_COOLDOWN + 1., 63, 30, 30.)
-    assert self.arb.state == SpeedLimitAssistState.preActive  # the first re-ask
-    self.run(ARBITER_PROMPT_PERIOD + 0.1, 63, 30, 30.)
-    self.run(REPROMPT_COOLDOWN - 3., 63, 30, 30.)
+    self.run(REPROMPT_COOLDOWN - 3., 63, 30, 40.)
     self.press(ButtonType.decelCruise, 63, 30)  # the driver starts dialing down
-    self.run(REPROMPT_COOLDOWN - 1., 50, 30, 30.)
+    self.run(REPROMPT_COOLDOWN - 1., 50, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.inactive  # not while setting the speed
-    self.run(1. + REPROMPT_HOLD + 0.1, 50, 30, 30.)
+    self.run(1. + REPROMPT_HOLD + 0.1, 50, 30, 40.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_press_does_not_shorten_the_long_wait(self):
+    self.go_pre_active(cluster_mph=40, limit_mph=50)
+    self.press(ButtonType.decelCruise, 40, 50)  # a decline: the long wait
+    self.run(REPROMPT_COOLDOWN_LONG - REPROMPT_COOLDOWN - 2., 39, 50, 39.)
+    self.press(ButtonType.decelCruise, 39, 50)
+    for _ in range(int((REPROMPT_COOLDOWN + 1.) / DT_CTRL)):
+      self.frame(38, 50, v_mph=38.)
+      assert self.arb.state == SpeedLimitAssistState.inactive
+    self.run(1. + REPROMPT_HOLD, 38, 50, 38.)
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_the_second_reask_waits_longer(self):
+    # replay 2026-11-30 route 1c t=2899/2912: an 8 s wait after each asked three times in ~26 s
+    self.ignored_prompt()
+    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 63, 30, 40.)
+    assert self.arb.state == SpeedLimitAssistState.preActive  # the first re-ask, 8 s on
+    self.run_until_closed(63, 30, 40.)
+    for _ in range(int((REPROMPT_COOLDOWN_LONG - 0.5) / DT_CTRL)):
+      self.frame(63, 30, v_mph=40.)
+      assert self.arb.state == SpeedLimitAssistState.inactive
+    self.run(1., 63, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_a_press_into_the_margin_ends_the_reasks(self):
@@ -584,9 +611,9 @@ class TestCruiseArbiterNonPcm:
     self._active_at(63, 30)
     self.press(ButtonType.accelCruise, 30, 30)
     assert self.arb.state == SpeedLimitAssistState.inactive
-    self.run(REPROMPT_COOLDOWN - 1., 35, 30, 30.)
+    self.run(REPROMPT_COOLDOWN_LONG - 1., 35, 30, 35.)
     assert self.arb.state == SpeedLimitAssistState.inactive  # not before the cooldown
-    self.run(1. + REPROMPT_HOLD + 0.1, 35, 30, 30.)
+    self.run(1. + REPROMPT_HOLD + 0.1, 35, 30, 35.)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_a_dismiss_near_the_target_does_not_ask_again(self):
@@ -599,11 +626,10 @@ class TestCruiseArbiterNonPcm:
     self._active_at(63, 30)
     self.press(ButtonType.accelCruise, 30, 30)
     for _ in range(REPROMPT_MAX):
-      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 40, 30, 35.)
+      self.run(REPROMPT_COOLDOWN_LONG + REPROMPT_HOLD + 0.1, 40, 30, 35.)
       assert self.arb.state == SpeedLimitAssistState.preActive
-      self.run(ARBITER_PROMPT_PERIOD + 0.1, 40, 30, 35.)
-      assert self.arb.state == SpeedLimitAssistState.inactive
-    self.run(2 * REPROMPT_COOLDOWN, 40, 30, 35.)
+      self.run_until_closed(40, 30, 35.)
+    self.run(2 * REPROMPT_COOLDOWN_LONG, 40, 30, 35.)
     assert self.arb.state == SpeedLimitAssistState.inactive
 
   def test_declining_the_reasks_ends_them(self):
@@ -612,7 +638,7 @@ class TestCruiseArbiterNonPcm:
     self.press(ButtonType.decelCruise, 40, 50)
     asks = 0
     for _ in range(6):
-      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 39, 50, 39.)
+      self.run(REPROMPT_COOLDOWN_LONG + REPROMPT_HOLD + 0.1, 39, 50, 39.)
       if self.arb.state == SpeedLimitAssistState.preActive:
         asks += 1
         self.press(ButtonType.decelCruise, 39, 50)
@@ -634,19 +660,18 @@ class TestCruiseArbiterNonPcm:
     self.go_pre_active(cluster_mph=40, limit_mph=50)
     self.press(ButtonType.decelCruise, 40, 50)  # the other way: a no
     assert self.arb.state == SpeedLimitAssistState.inactive
-    self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 39, 50, 39.)
+    self.run(REPROMPT_COOLDOWN_LONG + REPROMPT_HOLD + 0.1, 39, 50, 39.)
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   def test_asks_at_most_twice_then_waits_for_the_next_limit(self):
     self.ignored_prompt()
-    for _ in range(REPROMPT_MAX):
-      self.run(REPROMPT_COOLDOWN + REPROMPT_HOLD + 0.1, 63, 30, 30.)
+    for wait in (REPROMPT_COOLDOWN, REPROMPT_COOLDOWN_LONG)[:REPROMPT_MAX]:
+      self.run(wait + REPROMPT_HOLD + 0.1, 63, 30, 40.)
       assert self.arb.state == SpeedLimitAssistState.preActive
-      self.run(ARBITER_PROMPT_PERIOD + 0.1, 63, 30, 30.)
-      assert self.arb.state == SpeedLimitAssistState.inactive
-    self.run(2 * REPROMPT_COOLDOWN, 63, 30, 30.)
+      self.run_until_closed(63, 30, 40.)
+    self.run(2 * REPROMPT_COOLDOWN_LONG, 63, 30, 40.)
     assert self.arb.state == SpeedLimitAssistState.inactive
-    self.frame(63, 35, v_mph=30.)  # a new limit prompts and re-arms
+    self.frame(63, 35, v_mph=40.)  # a new limit prompts and re-arms
     assert self.arb.state == SpeedLimitAssistState.preActive
 
   @pytest.mark.parametrize("cluster_mph, v_mph, gas", [
@@ -654,11 +679,14 @@ class TestCruiseArbiterNonPcm:
     (63, 10., False),   # the car is far below the limit: the set speed is not yet a problem
     (63, 30., True),    # the driver is on the throttle
     (63, 0., False),    # stopped
+    (63, 33., False),   # a lead car (or a curve) holds the car within the margin of the target: not the set speed's doing
+    (63, 26., False),   # held under the target
   ])
   def test_no_reprompt_when_there_is_nothing_to_ask(self, cluster_mph, v_mph, gas):
     self.ignored_prompt(cluster_mph=max(cluster_mph, 63))
-    self.run(REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD, cluster_mph, 30, v_mph, gas=gas)
-    assert self.arb.state == SpeedLimitAssistState.inactive
+    for _ in range(int((REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD) / DT_CTRL)):  # a re-ask may open and close inside the run
+      self.frame(cluster_mph, 30, v_mph=v_mph, gas=gas)
+      assert self.arb.state == SpeedLimitAssistState.inactive
 
   def test_a_short_overshoot_does_not_ask(self):
     self.ignored_prompt()
@@ -748,6 +776,17 @@ class TestCruiseArbiterNonPcm:
     assert self.arb.state == SpeedLimitAssistState.active
     assert self.arb.press_owned(ButtonType.accelCruise)
     assert round(self.v_cruise_kph * CV.KPH_TO_MPH) == 35
+
+  def test_a_press_the_other_way_held_across_the_timeout_is_a_plain_press(self):
+    # review 2026-11-30: a - tapped 0.3 s before a "+ for 50" timed out confirmed 50 and swallowed the -1
+    self.go_pre_active(19, 35)
+    self.run(ARBITER_PROMPT_PERIOD - 0.1, 19, 35, 18.)
+    self.frame(19, 35, events=[car_struct.CarState.ButtonEvent(type=ButtonType.decelCruise, pressed=True)], v_mph=18.)
+    self.run(0.2, 19, 35, 18.)  # the window closes under the held press
+    self.frame(19, 35, events=[car_struct.CarState.ButtonEvent(type=ButtonType.decelCruise, pressed=False)], v_mph=18.)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+    assert self.arb.last_intent != cruise_arbiter.CruiseIntent.confirm
+    assert not self.arb.press_owned(ButtonType.decelCruise)
 
   def test_no_reprompt_without_a_dash_speed(self):
     self.ignored_prompt(cluster_mph=19, limit_mph=35, v_mph=18.)
