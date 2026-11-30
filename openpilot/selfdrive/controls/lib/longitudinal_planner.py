@@ -212,7 +212,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
-    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     # zoompilot: Set Speed Assist shapes the model's accel itself, so the boost only applies with it off
     if not self.e2e_set_speed.enabled:

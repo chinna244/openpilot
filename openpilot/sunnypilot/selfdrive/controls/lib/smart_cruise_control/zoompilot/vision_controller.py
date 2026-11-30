@@ -151,15 +151,21 @@ _IN_TURN_ESCAPE_LAT = 3.5  # m/s2, lateral acceleration past the actuation lead 
 # and the profile held ~0 or braked while the wheel unwound and the model asked to pull away: route 00000166 t=395 braked
 # -0.3 at 14.5 mph with the model at +1.44 and the lateral acceleration falling 2.9 -> 2.5. The turn is handed back
 # to the plan once the car has turned, the lateral acceleration has fallen _EXIT_DROP below the turn's peak, the turn
-# past the actuation lead stays under _EXIT_LAT_AHEAD, and the model itself asks for more than _EXIT_MODEL_A.
+# along the near path stays under _EXIT_LAT_PULL, and the model itself asks for more than _EXIT_MODEL_A.
 # Full-planner replay of 160 op turns (75 drives): 23 changed, +0.6 mph median out of the turn, no turn's lateral
 # acceleration over 2.8, no frame with less acceleration, 5 short changes elsewhere (curve exits, model +1.1..1.3).
-# The wheel must be unwinding (curvature _EXIT_UNWIND below its peak), not just the car slower in a steady curve; no
-# bend ahead may need committed braking (a second corner past the near window); once handed back it stays so until
-# the solver lets go, a bend ahead tightens past _EXIT_LAT_AHEAD or needs committed braking, or the model brakes.
+# The turn must be opening (the wheel _EXIT_UNWIND below its peak curvature, or the road past the actuation lead
+# _EXIT_UNWIND straighter than where the car is), not just the car slower in a steady curve; no bend ahead may need
+# committed braking (a second corner past the near window); once handed back it stays so until the solver lets go, the
+# near path at the model's ask would pass _EXIT_LAT_PULL or a bend ahead needs committed braking, or the model brakes.
+# Route 00000023 t=122-127 (90-degree signal turn): the wheel stays at full lock to the end of the corner, so the
+# unwind alone never fired and the hold ran on while the model asked +0.4..+1.5; the road ahead was already straight.
+# The near path is judged at the speed the model's ask reaches there (_EXIT_LAT_PULL, this driver's corner p90 3.16).
+# Closed-loop replay of 86 rolling op turns: route 23 12.4 -> 13.2 mph 2 s after mid-turn, no turn's peak lateral
+# acceleration raised.
 _EXIT_DROP = 0.3  # m/s2 below the turn's peak lateral acceleration
-_EXIT_UNWIND = 0.9  # of the turn's peak curvature
-_EXIT_LAT_AHEAD = 2.8  # m/s2
+_EXIT_UNWIND = 0.9  # of the turn's peak curvature, or the model path's past the actuation lead of its own inside it
+_EXIT_LAT_PULL = 3.2  # m/s2
 _EXIT_MODEL_A = 0.1  # m/s2
 
 # UI state thresholds do not affect control output.
@@ -227,6 +233,9 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     self.seen_frames = 0  # consecutive frames a bend has bound
     self.max_pred_lat_acc = 0.
     self.lat_ahead = 0.  # lateral acceleration past the actuation lead, _FLOOR_TURN_PROJ_T on
+    self.k_ahead = 0.  # highest curvature past the actuation lead in the near window
+    self.k_here = 0.  # and inside it (the bend the car is in), from the same model path
+    self.lat_pull = 0.  # highest near-path lateral acceleration at the speed the model's ask reaches there
     self.floor_turn = False  # the curve is a floor turn left to the plan
     self.turn_peak_lat = 0.  # highest lateral acceleration of this cycle
     self.turn_peak_curv = 0.  # and highest curvature
@@ -297,7 +306,12 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     # kappa is a magnitude, so left and right turns read alike
     past_lead = near & (dist >= d_lead)
     v_soon = self.v_ego + max(self.a_ego, 0.) * _FLOOR_TURN_PROJ_T
-    self.lat_ahead = v_soon ** 2 * float(np.max(kappa[past_lead])) if np.any(past_lead) else 0.
+    self.k_ahead = float(np.max(kappa[past_lead])) if np.any(past_lead) else 0.
+    self.k_here = float(np.max(kappa[near & (dist <= d_lead)]))  # dist[0] is 0, so never empty (d_lead is 0 at a stop)
+    self.lat_ahead = v_soon ** 2 * self.k_ahead
+    # inside the lead the car is past a point before the ask can change its speed: the bend being left does not count
+    v2_pull = v_soon ** 2 + 2. * max(self.model_accel, 0.) * dist[past_lead]
+    self.lat_pull = float(np.max(v2_pull * kappa[past_lead])) if np.any(past_lead) else 0.
 
     self.a_required = required_decel(self.v_ego, v_allowed, dist, d_lead)
     # bends past the near window only: the turn the car is in or leaving does not count (turn exit)
@@ -434,12 +448,14 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     self.turn_peak_lat = max(self.turn_peak_lat, self.current_lat_acc)
     self.turn_peak_curv = max(self.turn_peak_curv, self.current_curv)
     committed = self.a_required_far >= COMMIT_FRAC * self.limits.a_budget  # a further bend that needs braking
-    keep = (self.limits.op_long and self.v_ego < _IN_TURN_V_MAX and self.lat_ahead < _EXIT_LAT_AHEAD and not committed)
+    keep = (self.limits.op_long and self.v_ego < _IN_TURN_V_MAX and self.lat_pull <= _EXIT_LAT_PULL and not committed)
     if self.turn_exit:
       self.turn_exit = keep and self.model_accel >= 0.
     else:
+      unwound = (self.current_curv <= _EXIT_UNWIND * self.turn_peak_curv or
+                 self.k_ahead <= _EXIT_UNWIND * self.k_here)
       opening = (self.turn_peak_lat >= _IN_TURN_LAT_ACC and self.current_lat_acc <= self.turn_peak_lat - _EXIT_DROP and
-                 self.current_curv <= _EXIT_UNWIND * self.turn_peak_curv)
+                 unwound)
       self.turn_exit = keep and opening and self.model_accel > _EXIT_MODEL_A
 
   @property

@@ -101,6 +101,17 @@ class TestTurnExit(VisionCase):
       assert not scc.turn_exit
 
   @SIDES
+  def test_slowing_in_a_steady_curve_with_a_small_ask_is_not_an_opening_turn(self, side):
+    # the same 25 m curve slowed 8.3 -> 7.7 m/s, the model at +0.15: the near path at its ask stays under _EXIT_LAT_PULL,
+    # so only the opening test keeps the hold
+    scc = SmartCruiseControlVision(make_cp())
+    for v in np.linspace(8.3, 7.7, 30):
+      sm = self.make_sm(float(v), corner(0.04, 0.04, side), side * 0.04)
+      sm['modelV2'].action.desiredAcceleration = 0.15
+      scc.update(sm, True, False, float(v), 0., V_CRUISE)
+      assert not scc.turn_exit
+
+  @SIDES
   def test_once_handed_back_a_noisy_model_does_not_flip_it(self, side):
     scc = self.exit_turn(side)
     assert scc.turn_exit
@@ -120,3 +131,66 @@ class TestTurnExit(VisionCase):
     scc = self.exit_turn(side, v=7.0, k_leaving=TIGHT)
     assert scc.a_required > scc.a_required_far
     assert scc.turn_exit and not scc._controlling
+
+  def full_lock_exit(self, side, k_after, model_a=0.8):
+    """Route 00000023 t=122-127: a 90-degree signal turn held at full lock to the end, the car slowed 7.0 -> 6.3 m/s
+    in it, the model asking +0.8; past the first 4 m the road is k_after. Returns the controller."""
+    scc = SmartCruiseControlVision(make_cp())
+    tight = self.make_sm(7.0, corner(TIGHT, TIGHT, side), side * TIGHT)
+    tight['modelV2'].action.desiredAcceleration = model_a
+    for _ in range(20):
+      scc.update(tight, True, False, 7.0, 0., V_CRUISE)
+    assert scc._controlling
+    leaving = self.make_sm(6.3, corner(TIGHT, k_after, side), side * TIGHT)
+    leaving['modelV2'].action.desiredAcceleration = model_a
+    for _ in range(20):
+      scc.update(leaving, True, False, 6.3, 0., V_CRUISE)
+    return scc
+
+  @SIDES
+  def test_a_turn_held_at_full_lock_is_handed_back_once_the_road_ahead_is_straight(self, side):
+    scc = self.full_lock_exit(side, 0.)
+    assert scc.current_curv >= scc.turn_peak_curv * 0.99  # the wheel never unwound
+    assert scc.turn_exit and not scc._controlling
+
+  @SIDES
+  def test_a_turn_held_at_full_lock_with_the_curve_going_on_keeps_the_hold(self, side):
+    assert not self.full_lock_exit(side, TIGHT).turn_exit
+
+  @SIDES
+  def test_a_road_ahead_barely_straighter_is_not_an_opening_turn(self, side):
+    # review: k 0.065 past the lead (above _EXIT_UNWIND of 0.07) at a small ask that keeps the pull under _EXIT_LAT_PULL
+    scc = self.full_lock_exit(side, 0.065, model_a=0.15)
+    assert scc.lat_pull <= 3.2
+    assert not scc.turn_exit
+
+  @SIDES
+  def test_measured_steering_above_the_model_path_in_a_steady_curve_is_not_an_opening_turn(self, side):
+    # review: controlsState curvature 15% above the model's own path in a steady 25 m curve, the car slowing under the
+    # hold: the opening test compares the model path with itself
+    scc = SmartCruiseControlVision(make_cp())
+    for v in np.linspace(8.3, 7.7, 30):
+      sm = self.make_sm(float(v), corner(0.04, 0.04, side), side * 0.046)
+      sm['modelV2'].action.desiredAcceleration = 0.15
+      scc.update(sm, True, False, float(v), 0., V_CRUISE)
+      assert not scc.turn_exit
+
+  @SIDES
+  def test_accelerating_after_the_hand_back_toward_a_bend_takes_it_back(self, side):
+    # review: handed back, the car now at +1.5 with the model at 0 toward a k 0.06 bend: 2.5 m/s2 at 6.5 m/s, 3.8 at
+    # the speed a second on; the pull projects the car's own acceleration as the lateral lookahead does
+    scc = self.exit_turn(side)
+    assert scc.turn_exit
+    bend = self.make_sm(6.5, corner(0.06, 0.06, side), side * 0.03)
+    bend['modelV2'].action.desiredAcceleration = 0.
+    scc.update(bend, True, False, 6.5, 1.5, V_CRUISE)
+    assert not scc.turn_exit
+
+  @SIDES
+  def test_standing_still_in_a_turn_runs(self, side):
+    # the actuation lead is 0 at a stop: every point is past it and the bend under the car is the point at 0
+    scc = SmartCruiseControlVision(make_cp())
+    sm = self.make_sm(0., corner(TIGHT, TIGHT, side), side * TIGHT)
+    for _ in range(3):
+      scc.update(sm, True, False, 0., 0., V_CRUISE)
+    assert np.isfinite(scc.k_here) and np.isfinite(scc.lat_pull)
