@@ -224,9 +224,10 @@ class SpeedLimitResolver:
 
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
-      self.policy = self.params.get("SpeedLimitPolicy", return_default=True)
+      # sanitized as at start: an out-of-range value made Policy()/the offset raise in plannerd (review 2026-11-30)
+      self.policy = get_sanitize_int_param("SpeedLimitPolicy", Policy.min().value, Policy.max().value, self.params)
       self.is_metric = self.params.get_bool("IsMetric")
-      self.offset_type = self.params.get("SpeedLimitOffsetType", return_default=True)
+      self.offset_type = get_sanitize_int_param("SpeedLimitOffsetType", OffsetType.min().value, OffsetType.max().value, self.params)
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
       self.tier_offsets = self._read_tier_offsets()
 
@@ -306,7 +307,7 @@ class SpeedLimitResolver:
     if self._gps_fix_age(sm) is None:
       self._reset_ahead_raise()
       self._reset_ahead_take()
-      self._reset_adapt_latch()
+      self._miss_adapt_latch()
       return
 
     # plannerd ignores liveMapDataSP liveness: a mapd that stopped publishing leaves its last limit in the SubMaster
@@ -314,7 +315,7 @@ class SpeedLimitResolver:
     if map_data_age is None:
       self._reset_ahead_raise()
       self._reset_ahead_take()
-      self._reset_adapt_latch()
+      self._miss_adapt_latch()
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -442,6 +443,17 @@ class SpeedLimitResolver:
     agreeing (a message that disagrees starts the track over with no far credit)."""
     _, first, last, _, first_d = track
     return (last - first) * 1e-9 >= AHEAD_TRACK_S or first_d >= AHEAD_FAR_M
+
+  def _miss_adapt_latch(self) -> None:
+    """No fix or no mapd: a dropout as short as a mapd gap (AHEAD_VANISH_S) keeps the swap to the sign. Review
+    2026-11-30: one frame without a fix 60 m before a 25, the car already slowed under the 30 target, put the 30 back
+    for the rest of the approach ("+ for 36" before the 25); 26 fix drops in 13 of 68 drives."""
+    if self._adapt_latch <= 0.:
+      return
+    self._adapt_latch_miss += 1
+    self._adapt_latch_left -= self.v_ego * DT_MDL
+    if self._adapt_latch_miss >= int(AHEAD_VANISH_S / DT_MDL) or self._adapt_latch_left <= 0.:
+      self._reset_adapt_latch()
 
   def _reset_adapt_latch(self) -> None:
     self._adapt_latch, self._adapt_latch_left, self._adapt_latch_miss, self._adapt_latch_own = 0., 0., 0, 0.

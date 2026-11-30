@@ -110,6 +110,7 @@ class TestBannerText:
     assert t('limit', False, 0., 0., False) == 'SLA'
     assert t('limit', False, 0., 0.3, False) == 'SLA'  # 0.7 mph
     assert t('limit', False, 0., float('nan'), False) == 'SLA'
+    assert t('limit', False, 0., 255., False) == 'SLA'  # the assist cap unset
 
   def test_other_labels(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner

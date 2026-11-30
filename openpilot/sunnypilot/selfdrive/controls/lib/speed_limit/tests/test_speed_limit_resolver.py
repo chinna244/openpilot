@@ -104,6 +104,19 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     assert resolver.speed_limit == source_speed_limit
     assert resolver.source == ALL_SOURCES[function_key]
 
+  def test_update_params_sanitizes_out_of_range_values(self, resolver_class, mocker):
+    # review 2026-11-30: start sanitized these, the periodic re-read did not, and Policy(99) raised in plannerd
+    resolver = resolver_class()
+    real_get = resolver.params.get
+    bad = {"SpeedLimitPolicy": 99, "SpeedLimitOffsetType": 99}  # a params file written outside Params.put's checks
+    mocker.patch.object(resolver.params, "get", side_effect=lambda k, *a, **kw: bad[k] if k in bad else real_get(k, *a, **kw))
+    mocker.patch.object(resolver.params, "put")
+    resolver.frame = 0
+    resolver.update_params()
+    assert Policy.min().value <= resolver.policy <= Policy.max().value
+    assert OffsetType.min().value <= resolver.offset_type <= OffsetType.max().value
+    resolver.update(10., setup_sm_mock(mocker))  # no exception
+
   def test_resolver_combined(self, resolver_class, mocker):
     resolver = resolver_class()
     resolver.policy = Policy.combined
@@ -1240,6 +1253,32 @@ class TestSpeedLimitResolverAheadOffset:
     assert self._msg(resolver, 30, own=35) == 25  # mapd missed the ahead value once
     assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=55.) == 25
 
+  def test_a_taken_limit_ahead_holds_through_a_gps_fix_blip(self, mocker):
+    # review 2026-11-30: one frame without a fix 60 m out, the car already at the 30 target, put the 30 back
+    for frames in (1, 10):
+      resolver, limit = self._approach(mocker, 5, 36, 100.)
+      assert limit == 25
+      assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=70.) == 25
+      for _ in range(frames):
+        resolver.update(30 * MPH, gps_sm(mocker, 0., 35 * MPH, has_fix=False, ahead_limit=25 * MPH, ahead_distance=60.))
+      for d in (55., 40., 20.):
+        assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=d) == 25, frames
+
+  def test_a_taken_limit_ahead_ends_after_a_long_gps_dropout(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    for _ in range(int(AHEAD_VANISH_S / DT_MDL) + 1):
+      resolver.update(30 * MPH, gps_sm(mocker, 0., 35 * MPH, has_fix=False, ahead_limit=25 * MPH, ahead_distance=60.))
+    assert resolver._adapt_latch == 0.
+
+  def test_a_taken_limit_ahead_ends_when_a_dropout_drives_past_its_sign(self, mocker):
+    resolver, limit = self._approach(mocker, 5, 36, 100.)
+    assert limit == 25
+    assert self._msg(resolver, 30, own=35, ahead=25, ahead_m=10.) == 25
+    for _ in range(int(1. / DT_MDL)):  # 1 s without a fix at 30 mph: ~13 m, past the sign 10 m on
+      resolver.update(30 * MPH, gps_sm(mocker, 0., 35 * MPH, has_fix=False, ahead_limit=25 * MPH, ahead_distance=10.))
+    assert resolver._adapt_latch == 0.
+
   def test_a_taken_limit_ahead_ends_when_the_ahead_stays_missing(self, mocker):
     resolver, limit = self._approach(mocker, 5, 36, 100.)
     assert limit == 25
@@ -1257,12 +1296,6 @@ class TestSpeedLimitResolverAheadOffset:
     resolver, limit = self._approach(mocker, 5, 36, 100.)
     assert limit == 25
     assert self._msg(resolver, 30, own=25) == 25
-    assert resolver._adapt_latch == 0.
-
-  def test_a_gps_loss_clears_a_taken_limit_ahead(self, mocker):
-    resolver, limit = self._approach(mocker, 5, 36, 100.)
-    assert limit == 25
-    resolver.update(36 * MPH, gps_sm(mocker, 0., 35 * MPH, has_fix=False))
     assert resolver._adapt_latch == 0.
 
   def test_a_taken_limit_ahead_holds_through_an_own_limit_blank_while_stopped(self, mocker):

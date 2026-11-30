@@ -370,8 +370,9 @@ class CruiseArbiter:
       self._activate(from_prompt=True)
       return v_cruise_kph
 
-    if self.state != SessionState.preActive:
-      # Treat an in-flight press as normal if another event resolved the prompt.
+    if self.state != SessionState.preActive or self._limit_changed:
+      # Treat an in-flight press as normal if another event resolved the prompt. A press resolving in the frame a new
+      # limit lands answers neither (review 2026-11-30: a + released as a 50 replaced "- for 30" confirmed the 50)
       press.cls = _PRESS_NORMAL
       return v_cruise_kph
 
@@ -489,9 +490,14 @@ class CruiseArbiter:
       elif self.state == SessionState.preActive:
         # a press resolves the prompt (above); the ICBM servo may walk the dash through the
         # limit for a curve meanwhile, which confirms nothing
-        if self._limit_changed and not self._press:
+        if self._limit_changed:
           # a new limit while asking is a new question: its own full window (the alert re-sounds, assist_mirror), not the
-          # old one's remainder. Route 0000001a t=3023 "Press - for 20" became "Press + for 70" with 2.7 s left
+          # old one's remainder. Route 0000001a t=3023 "Press - for 20" became "Press + for 70" with 2.7 s left.
+          # A press still held answers neither: it stays the driver's own +/-1 (review 2026-11-30: a + declining
+          # "- for 30" held as a 50 landed confirmed 50, a 10 mph raise nobody asked for)
+          for p in self._press.values():
+            if p.cls == _PRESS_PROMPT and not p.resolved:
+              p.cls = _PRESS_NORMAL
           self._enter_prompt()
         elif self.pre_active_timer <= 0 and any(p.cls == _PRESS_PROMPT and not p.released and self._toward_target(b, 1)
                                                 for b, p in self._press.items()):

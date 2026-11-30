@@ -788,6 +788,34 @@ class TestCruiseArbiterNonPcm:
     assert self.arb.last_intent != cruise_arbiter.CruiseIntent.confirm
     assert not self.arb.press_owned(ButtonType.decelCruise)
 
+  @pytest.mark.parametrize("button", [ButtonType.accelCruise, ButtonType.decelCruise], ids=["plus_declining", "minus_confirming"])
+  def test_a_press_held_into_a_new_limit_answers_neither_prompt(self, button):
+    # review 2026-11-30: "- for 30" at set 40, a + held while a 50 landed confirmed 50 (40 -> 50 unasked); a - held
+    # the same way declined, and the 50 never got its own prompt
+    self.v_cruise_kph = 40 * CV.MPH_TO_KPH
+    self.go_pre_active(40, 30)
+    self.frame(40, 30, events=[car_struct.CarState.ButtonEvent(type=button, pressed=True)], v_mph=40.)
+    for _ in range(10):
+      self.frame(40, 50, v_mph=40.)  # a new limit lands while the button is held
+    self.frame(40, 50, events=[car_struct.CarState.ButtonEvent(type=button, pressed=False)], v_mph=40.)
+    assert self.arb.state == SpeedLimitAssistState.preActive  # the 50 asks for itself
+    assert not self.arb.press_owned(button)  # the driver's own step
+    assert round(self.v_cruise_kph * CV.KPH_TO_MPH) != 50
+
+  @pytest.mark.parametrize("hold_frames", [5, cruise_arbiter.LONG_PRESS_FRAMES - 1], ids=["released", "long_press_tick"])
+  def test_a_press_resolving_as_a_new_limit_lands_answers_neither_prompt(self, hold_frames):
+    # review 2026-11-30: the release (or the long-press tick) in the very frame a 50 replaced "- for 30" confirmed 50
+    self.v_cruise_kph = 40 * CV.MPH_TO_KPH
+    self.go_pre_active(40, 30)
+    self.frame(40, 30, events=[car_struct.CarState.ButtonEvent(type=ButtonType.accelCruise, pressed=True)], v_mph=40.)
+    for _ in range(hold_frames - 1):
+      self.frame(40, 30, v_mph=40.)
+    release = hold_frames < cruise_arbiter.LONG_PRESS_FRAMES - 1
+    self.frame(40, 50, events=[car_struct.CarState.ButtonEvent(type=ButtonType.accelCruise, pressed=False)] if release else None, v_mph=40.)
+    assert self.arb.state == SpeedLimitAssistState.preActive  # the 50 asks for itself
+    assert not self.arb.press_owned(ButtonType.accelCruise)
+    assert round(self.v_cruise_kph * CV.KPH_TO_MPH) != 50
+
   def test_no_reprompt_without_a_dash_speed(self):
     self.ignored_prompt(cluster_mph=19, limit_mph=35, v_mph=18.)
     self.run(REPROMPT_COOLDOWN + 2 * REPROMPT_HOLD, 0, 35, 3.)

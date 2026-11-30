@@ -117,7 +117,7 @@ class SlowBanner(Widget):
       return f'{system} {round(d_rel)} m' if metric else f'{system} {round(d_rel * CV.METER_TO_FOOT / 10) * 10} ft'
     if reason == 'limit':
       limit = speed_limit * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH)
-      return f'SLA {round(limit)}' if limit > 1 else 'SLA'
+      return f'SLA {round(limit)}' if 1 < limit < 200 else 'SLA'  # the cap unset (255 m/s) names no number
     return {'model': 'Model', 'stop': 'Model: stop/turn', 'turn': 'Model: turning', 'curve': 'SCC-V curve', 'map': 'SCC-M map curve',
             'cruise': 'Set speed'}[reason]
 
@@ -137,8 +137,9 @@ class SlowBanner(Widget):
     if self._filter.update(rl.get_time(), active, cc.actuators.accel < ACCEL_ON, reason) is not None:
       # the MPC's second lead is radard's leadTwo
       shown = sm['radarState'].leadTwo if sm['longitudinalPlan'].longitudinalPlanSource == PlanSource.lead1 else lead
+      # SLA names the cap it holds (limit + offset), as its alert does: the resolver's raw limit read "SLA 25" holding 30
       self._text = self._text_for(self._filter.reason, shown.present, shown.dRel,
-                                  sm['longitudinalPlanSP'].speedLimit.resolver.speedLimit, ui_state.is_metric)
+                                  sm['longitudinalPlanSP'].speedLimit.assist.vTarget, ui_state.is_metric)
 
   def _render(self, rect: rl.Rectangle) -> None:
     top = self._top(ui_state.sm['selfdriveState'].alertSize, rect, self._alert_bottom)
