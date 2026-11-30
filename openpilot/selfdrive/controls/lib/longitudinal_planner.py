@@ -44,6 +44,13 @@ ENGAGE_SETTLE_TIME = 5.0  # s
 GAS_COAST_BAND = 0.5  # m/s over the set speed
 GAS_COAST_ACCEL = -0.3  # m/s^2
 GAS_COAST_JERK = 0.3  # m/s^3
+# Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
+# the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
+RESUME_LAUNCH_ACCEL = 0.8  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
+RESUME_LAUNCH_MAX_V = 2.7  # m/s (6 mph): past this a launch the model has not taken over fades instead
+RESUME_LAUNCH_FADE_JERK = 1.0  # m/s^3
+RESUME_LAUNCH_MODEL_BRAKE = -1.0  # m/s^2: the model braking this hard is a new hazard, not its hold at the line
+RESUME_LAUNCH_MAX_T = 6.0  # s: a launch the model has not taken over by then fades too
 ACCEL_BOOST = {  # m/s^2
   log.LongitudinalPersonality.relaxed: 0.0,
   log.LongitudinalPersonality.standard: 0.05,
@@ -71,6 +78,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.firm_stop = FirmStop()
     self.vision_force_stop = VisionForceStop(params)
     self.force_stop_plan = StopPlan()
+    self.resume_launch_floor: float | None = None  # the RES launch's e2e floor while one runs
+    self.resume_launch_t = 0.  # s since it started
+    self.resume_launch_used_ns = 0  # the RES (force stop's sign_resume_ns) the last launch ran for: one launch per press
     self.force_stop_logged = (False, False)  # (STOP sign confirmed, forcing) last logged
     self.drive_id = time.monotonic_ns()
     self.curve_speed = CurveSpeed(dt)
@@ -264,6 +274,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                    committed_stop=self.force_stop_plan.forcing)
     output_a_target_e2e = min(output_a_target_e2e, a_firm)
     output_should_stop_e2e = output_should_stop_e2e or self.firm_stop.should_stop
+    output_a_target_e2e, output_should_stop_e2e = self.resume_launch(sm, v_ego, reset_state, output_a_target_e2e,
+                                                                     output_should_stop_e2e)
 
     # while the gas is held only the published plan is lifted: the MPC and the filter restart from the plain one
     lift_published = reset_state and a_cruise > self.a_cruise
@@ -284,6 +296,32 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_target_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
+    """RES at a stop-sign hold (Vision Force Stop sign_resume_ns): the model's own stop at the line no longer holds the car
+    and the e2e candidate is at least RESUME_LAUNCH_ACCEL. Once per RES press: ends for good on a hazard; handed back once the
+    model asks as much; past RESUME_LAUNCH_MAX_V or RESUME_LAUNCH_MAX_T it fades down to the model's ask."""
+    model_accel = float(sm['modelV2'].action.desiredAcceleration)
+    leads = any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))
+    hazard = (reset_state or self.fcw or leads or sm['carState'].brakePressed or self.force_stop_plan.forcing or
+              model_accel <= RESUME_LAUNCH_MODEL_BRAKE)
+    press = self.force_stop_plan.sign_resume_ns
+    if self.resume_launch_floor is None and press and hazard:
+      self.resume_launch_used_ns = press  # a hazard while the press waits uses it up: no launch once it clears, RES again
+    if self.resume_launch_floor is None and press and press != self.resume_launch_used_ns and not hazard:
+      self.resume_launch_floor, self.resume_launch_t, self.resume_launch_used_ns = RESUME_LAUNCH_ACCEL, 0., press
+    if self.resume_launch_floor is None:
+      return a_e2e, stop_e2e
+    self.resume_launch_t += self.dt
+    fading = (v_ego >= RESUME_LAUNCH_MAX_V or self.resume_launch_t >= RESUME_LAUNCH_MAX_T or
+              self.resume_launch_floor < RESUME_LAUNCH_ACCEL)
+    if fading:
+      self.resume_launch_floor -= RESUME_LAUNCH_FADE_JERK * self.dt
+    # a fade ends at the model's ask even while it still says stop: the override never outlives the fade
+    if hazard or (a_e2e >= self.resume_launch_floor and (fading or not stop_e2e)):
+      self.resume_launch_floor = None
+      return a_e2e, stop_e2e
+    return max(a_e2e, self.resume_launch_floor), False
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

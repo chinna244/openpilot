@@ -135,6 +135,7 @@ class ForceStopTests(unittest.TestCase):
     self.assertFalse(released.should_stop)
     self.assertFalse(released.forcing)
     self.assertTrue(released.resume_override)
+    self.assertEqual(released.sign_resume_ns, 0)  # an unclassified hold: no planner RES launch (could be a red light)
     self.assertEqual(self.owner.override_until_ns, held.model_ns + TICK + 10_000_000_000)
 
   def test_light_release_requires_half_second_continuously_clear(self):
@@ -281,6 +282,8 @@ class ForceStopTests(unittest.TestCase):
                                          **{action: True}), self.tune)
         self.assertFalse(released.manual_hold)
         self.assertFalse(released.sign_hold)
+        # RES at the sign opens the planner's RES launch for that press; the gas does not need one
+        self.assertEqual(released.sign_resume_ns > 0, action == 'resume_requested')
         self.assertFalse(released.forcing)
         for tick in range(416, 600):
           plan = self.owner.step(frame(tick, speed_mps=0., horizon_m=190., light=False, standstill=True), self.tune)

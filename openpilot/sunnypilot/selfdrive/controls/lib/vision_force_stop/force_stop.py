@@ -107,6 +107,9 @@ class StopPlan:
   resume_override: bool = False
   # display only: the manual hold is a confirmed stop sign's, which waits for the gas or RES (banner)
   sign_hold: bool = False
+  # while resume_override was opened by RES at a stop-sign hold (not an unclassified one): that RES's window end, which
+  # names it, so the planner's RES launch runs once per press; 0 otherwise
+  sign_resume_ns: int = 0
 
 
 class ForceStop:
@@ -123,6 +126,7 @@ class ForceStop:
     self.queue_clear_ns = 0
     self.override_until_ns = 0
     self.resume_until_ns = 0
+    self.resume_sign = False  # the RES that opened resume_override ended a stop-sign hold
     self.entry_speed = None
     self.activation_gate = False
     self.stop_seen_ns = 0
@@ -282,6 +286,7 @@ class ForceStop:
       self.standstill_clear_ns > 0 and now - self.standstill_clear_ns >= STANDSTILL_CLEAR_NS)
     if held_before and frame.standstill and frame.resume_requested:
       self.resume_until_ns = now + 6_000_000_000
+      self.resume_sign = self.standstill_reason == 'sign'
     if abs(speed) >= 2.0 or frame.lead_present or frame.tracking_lead:
       self.resume_until_ns = 0
     driver_release = frame.pedal_override or frame.resume_requested
@@ -393,4 +398,5 @@ class ForceStop:
                     self.distance if self.forcing else 0.0, approach,
                     tune.jerk_scale if self.forcing or approach > 0 else 1.0, bool(held and self.forcing and not overridden),
                     resume_override=now < self.resume_until_ns,
+                    sign_resume_ns=self.resume_until_ns if now < self.resume_until_ns and self.resume_sign else 0,
                     sign_hold=bool(held and self.forcing and not overridden and self.standstill_reason == 'sign'))
