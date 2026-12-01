@@ -388,6 +388,59 @@ class ForceStopTests(unittest.TestCase):
     self.assertFalse(plan.forcing)
     self.assertFalse(self.owner.sign_confirmed)
 
+  def _slowing(self, tick, **changes):
+    # route 2d t=146: 17 mph, braking -1.4, camera range 16 m to the STOP, model path 52-61 m (past 50 m but short of
+    # holding speed), Mazda actuator delay 0.5 s: stopping at the sign takes ~2.6 m/s2
+    base = {'speed_mps': 7.6, 'horizon_m': 60., 'light': False, 'sign': True, 'vision_distance_m': 15.9,
+            'acceleration_mps2': -1.44, 'actuator_delay_s': .5}
+    base.update(changes)
+    return frame(tick, **base)
+
+  def test_slowing_car_commits_a_ranged_sign_over_long_path(self):
+    for tick in range(15):
+      plan = self.owner.step(self._slowing(tick), self.tune)
+    self.assertTrue(plan.forcing)
+    self.assertTrue(self.owner.sign_confirmed)
+
+  def test_long_path_ranged_sign_needs_slowing_and_a_firm_but_normal_stop(self):
+    for changes in ({'acceleration_mps2': 0.}, {'acceleration_mps2': -.4}, {'acceleration_mps2': None},
+                    {'vision_distance_m': None}, {'actuator_delay_s': None}, {'actuator_delay_s': 2.},
+                    {'vision_distance_m': 12.},  # ~3.9 m/s2 after the delay: too hard
+                    {'horizon_m': 80.},  # the model's path is as long as holding speed: the model is not slowing
+                    {'speed_mps': 18.},  # 40 mph
+                    {'vision_distance_m': -1., 'speed_mps': 2.}):  # already past the sign
+      with self.subTest(changes=changes):
+        self.owner.reset()
+        for tick in range(15):
+          plan = self.owner.step(self._slowing(tick, **changes), self.tune)
+          self.assertFalse(plan.forcing)
+          self.assertFalse(self.owner.sign_confirmed)
+
+  def test_long_path_ranged_sign_keeps_lead_curve_and_override_vetoes(self):
+    for changes in ({'lead_present': True, 'lead_distance_m': 10., 'lead_speed_mps': 4.}, {'tracking_lead': True},
+                    {'driving_in_curve': True}, {'override': True}):
+      with self.subTest(changes=changes):
+        self.owner.reset()
+        if changes.pop('override', False):
+          self.owner.override_until_ns = BASE + 100 * TICK  # 10 s after the driver released a hold with gas or RES
+        for tick in range(15):
+          plan = self.owner.step(self._slowing(tick, **changes), self.tune)
+          self.assertFalse(plan.forcing)
+
+  def test_long_path_ranged_sign_stop_holds_until_the_driver_after_the_sign_drops(self):
+    for tick in range(15):
+      plan = self.owner.step(self._slowing(tick), self.tune)
+    self.assertTrue(plan.forcing)
+    for tick in range(15, 30):  # sign out of view, the car still rolling toward it
+      plan = self.owner.step(frame(tick, speed_mps=3., horizon_m=60., light=False), self.tune)
+      self.assertTrue(plan.forcing)
+    for tick in range(30, 100):  # stopped: held past the 2 s unclassified hold
+      plan = self.owner.step(frame(tick, speed_mps=0., horizon_m=60., light=False, standstill=True), self.tune)
+      self.assertTrue(plan.should_stop)
+    self.assertEqual(self.owner.standstill_reason, 'sign')
+    plan = self.owner.step(frame(100, speed_mps=0., horizon_m=60., light=False, standstill=True, pedal_override=True), self.tune)
+    self.assertFalse(plan.forcing)
+
   def test_vision_distance_replaces_assumed_sign_distance(self):
     for tick in range(15):
       plan = self.owner.step(frame(tick, horizon_m=60.), self.tune)

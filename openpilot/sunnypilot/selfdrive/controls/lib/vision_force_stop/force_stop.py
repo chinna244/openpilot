@@ -31,6 +31,10 @@ SIGN_SEED_M = 27.0
 SIGN_ESTIMATE_HOLD_NS = 2_000_000_000
 # Over a long model path a sign is only believed if stopping at its estimate would be a normal stop.
 SIGN_LONG_PATH_MAX_DECEL = 2.5
+# fork: a ranged sign commits over a long model path while the car is slowing at least this hard, the model's path is
+# shorter than holding speed and stopping at the sign takes no more than SIGN_SLOWING_MAX_DECEL after the actuator delay
+SIGN_SLOWING_ACCEL = -.5
+SIGN_SLOWING_MAX_DECEL = 3.0
 SIGN_APPROACH_DECEL = 1.0
 MODEL_APPROACH_DECEL = .65
 # Stopped behind a car at a sign: the line is assumed one car length past that car's rear.
@@ -242,8 +246,16 @@ class ForceStop:
                    0 <= frame.actuator_delay_s <= 2 - DT_MDL and
                    distance_target(speed, frame.acceleration_mps2, current_range, frame.actuator_delay_s + DT_MDL) >=
                    max(-SIGN_LONG_PATH_MAX_DECEL, frame.acceleration_mps2))
+    # fork: the car and the model are both slowing and the sign's fresh camera range can be stopped for, though the
+    # model's own path runs past 50 m (route 2d t=146 and route 26 t=169: the model eased off near 8 mph and would
+    # have rolled the STOP; the driver braked at -3.6)
+    slowing_ranged = (current_range is not None and frame.acceleration_mps2 is not None and
+                      frame.acceleration_mps2 <= SIGN_SLOWING_ACCEL and horizon < 10. * speed and
+                      frame.actuator_delay_s is not None and 0 <= frame.actuator_delay_s <= 2 - DT_MDL and
+                      distance_target(speed, frame.acceleration_mps2, current_range, frame.actuator_delay_s + DT_MDL) >=
+                      -SIGN_SLOWING_MAX_DECEL)
     sign_path = (frame.sign and spatial_permitted and (permitted or ranged_sign) and speed < SIGN_MAX_SPEED_MPS and
-                 (horizon < SIGN_MODEL_AGREE_M or self.forcing and plausible))
+                 (horizon < SIGN_MODEL_AGREE_M or self.forcing and plausible or slowing_ranged))
     line_blocked = (self.queue_line is not None and frame.lead_present and
                     frame.lead_distance_m < self.queue_line + QUEUE_CLEAR_M)
     # fork: the queue line needs the model to agree, as the sign path does (route 19 t=424/478: a false STOP before a
