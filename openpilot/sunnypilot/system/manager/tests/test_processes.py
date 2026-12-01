@@ -7,9 +7,9 @@ See the LICENSE.md file in the root directory for more details.
 from types import SimpleNamespace
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.system.manager.process import PythonProcess
+from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.system.manager.process_config import always_run, managed_processes
-from openpilot.sunnypilot.system.manager.processes import AudioProcess, RestartingPythonProcess
+from openpilot.sunnypilot.system.manager.processes import AudioProcess, EncoderdProcess, RestartingPythonProcess
 
 
 class FakeClock:
@@ -24,6 +24,10 @@ class FakeClock:
 
 
 class FakeRestarting(FakeClock, RestartingPythonProcess):
+  pass
+
+
+class FakeEncoderd(FakeClock, EncoderdProcess):
   pass
 
 
@@ -48,6 +52,8 @@ class TestRestartingProcess(OpenpilotTestCase):
     monkeypatch = self._fixture("monkeypatch")
     monkeypatch.setattr(PythonProcess, "start", fake_start)
     monkeypatch.setattr(PythonProcess, "stop", fake_stop)
+    monkeypatch.setattr(NativeProcess, "start", fake_start)
+    monkeypatch.setattr(NativeProcess, "stop", fake_stop)
 
   def test_backoff_doubles_then_resets_after_a_long_run(self):
     p = FakeRestarting("fake", "openpilot.fake", always_run)
@@ -107,3 +113,33 @@ class TestRestartingProcess(OpenpilotTestCase):
     p.start()
     p.stop(block=False)
     assert not p.get_process_state_msg().shouldBeRunning
+
+  def test_encoderd_restarts_after_a_hang(self):
+    assert isinstance(managed_processes["encoderd"], EncoderdProcess)
+    assert not isinstance(managed_processes["stream_encoderd"], EncoderdProcess)
+    p = FakeEncoderd("fake", ".", ["true"], always_run)
+    p.start()
+    p.t = 120.  # hung after a long run
+    p.die()
+    assert not p.get_process_state_msg().shouldBeRunning  # dead, not yet reaped: no processNotRunning
+    p.start()
+    assert p.starts == 2 and p.proc.exitcode is None
+
+  def test_encoderd_quick_death_waits_unreported(self):
+    p = FakeEncoderd("fake", ".", ["true"], always_run)
+    p.start()
+    p.t = 1.
+    p.die()
+    p.start()
+    state = p.get_process_state_msg()
+    assert p.proc is None and not state.shouldBeRunning
+    p.t = p.next_start - 0.1
+    p.start()
+    assert p.proc is None
+    p.t = p.next_start
+    p.start()
+    assert p.starts == 2 and p.get_process_state_msg().shouldBeRunning
+    p.t += 8.  # hangs again soon after the restart: the wait doubles
+    p.die()
+    p.start()
+    assert p.proc is None and p.backoff == 2 * p.BACKOFF

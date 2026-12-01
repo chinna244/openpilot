@@ -95,6 +95,49 @@ class AudioProcess(RestartingPythonProcess):
     return state
 
 
+class EncoderdProcess(NativeProcess):
+  """encoderd exits when the hardware video encoder hangs (it never recovers
+  in-process), so manager starts it again: on the next loop after a long run,
+  or after BACKOFF, doubling to BACKOFF_MAX, when it died within QUICK_DEATH of
+  its start. A dead or waiting encoderd is reported as not wanted, so lost video
+  never raises processNotRunning; before this, a hang left encoderd alive and
+  silent for the whole drive."""
+  QUICK_DEATH = 60.0
+  BACKOFF = 10.0
+  BACKOFF_MAX = 300.0
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.started_at = 0.0
+    self.backoff = 0.0
+    self.next_start = 0.0
+
+  def now(self) -> float:
+    return time.monotonic()
+
+  def start(self) -> None:
+    now = self.now()
+    if self.proc is not None and self.proc.exitcode is not None and not self.shutting_down:
+      if now - self.started_at < self.QUICK_DEATH:
+        self.backoff = min(self.BACKOFF_MAX, 2 * self.backoff or self.BACKOFF)
+        self.next_start = now + self.backoff
+      else:
+        self.backoff = 0.0
+      cloudlog.error(f"{self.name} exited with {self.proc.exitcode} {now - self.started_at:.1f} s after it started, starting it again")
+      self.stop()  # reaps it and clears proc
+    if self.proc is None:
+      if now < self.next_start:
+        return
+      self.started_at = now
+    super().start()
+
+  def get_process_state_msg(self):
+    state = super().get_process_state_msg()
+    if self.proc is not None and self.proc.exitcode is not None:
+      state.shouldBeRunning = False
+    return state
+
+
 def use_github_runner(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and not PC and params.get_bool("EnableGithubRunner") and (
     not params.get_bool("NetworkMetered") and not params.get_bool("GithubRunnerSufficientVoltage"))
@@ -104,6 +147,8 @@ def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
   """process_config's list with micd and soundd as AudioProcess, jetlinkd beside
   the model manager, and the GitHub runner at the end."""
   procs = [AudioProcess(p.name, p.module, p.should_run, enabled=p.enabled) if p.name in AUDIO_PROCESSES else p
+           for p in procs]
+  procs = [EncoderdProcess(p.name, p.cwd, p.cmdline, p.should_run, enabled=p.enabled) if p.name == "encoderd" else p
            for p in procs]
 
   # runs onroad too: jetlinkd holds the USB gadget open for as long as the link
