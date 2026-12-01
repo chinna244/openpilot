@@ -6,9 +6,11 @@ import pytest
 from openpilot.cereal import custom, log, messaging
 from opendbc.car import structs
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, A_CRUISE_MIN, GAS_COAST_ACCEL
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, A_CRUISE_MIN, GAS_COAST_ACCEL, \
+  HILL_COAST_BAND, HILL_COAST_DRIFT, HILL_COAST_EXIT_JERK
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import SCC_SOURCES, LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
 
 V_EGO = 6.0  # m/s
 FAST = V_EGO * 3.6 + 30.  # kph: a permissive cruise target
@@ -25,11 +27,11 @@ class MockSubMaster(dict):
 
 
 def build_sm(v_cruise_kph=FAST, a_ego=-0.6, gas=False, brake=False, enabled=True, override=False, model_a=0.2, lead=None,
-             force_decel=False):
+             force_decel=False, v_ego=V_EGO):
   services = {s: getattr(messaging.new_message(s), s) for s in ("vehicleParameters", "carStateSP", "liveMapDataSP",
                                                                 "gpsLocationExternal", "gpsLocation", "customReserved11")}
   cs = messaging.new_message('carState')
-  cs.carState.vEgo, cs.carState.aEgo, cs.carState.vCruise, cs.carState.vCruiseCluster = V_EGO, a_ego, v_cruise_kph, v_cruise_kph
+  cs.carState.vEgo, cs.carState.aEgo, cs.carState.vCruise, cs.carState.vCruiseCluster = v_ego, a_ego, v_cruise_kph, v_cruise_kph
   cs.carState.gasPressed, cs.carState.brakePressed = gas, brake
   services['carState'] = cs.carState.as_reader()
   ctl = messaging.new_message('controlsState')
@@ -684,3 +686,236 @@ def test_gas_held_through_res_well_over_coasts_down(over):
     p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.1))
     assert sent(p) >= GAS_COAST_ACCEL - 1e-6
   assert p.gas_coast
+
+
+class NoHillPlanner(LongitudinalPlanner):
+  """The planner with the hill coast never armed: the behaviour before it."""
+  hill_coast = property(lambda self: False, lambda self, v: None)
+
+
+def roll_over(p, over, n=60, start=-0.3, **kwargs):
+  """Engaged under the set speed, then rolling up to `over` m/s over it with no gas; returns the set speed in kph."""
+  kph = V_EGO * 3.6
+  for _ in range(n):
+    p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + start, **kwargs))
+  steps = 40
+  for i in range(1, steps + 1):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + over * i / steps, **kwargs))
+  return kph
+
+
+@pytest.mark.parametrize("over", [0.5, 1.0, 1.7])
+def test_rolling_over_the_set_speed_downhill_does_not_brake(over):
+  # route 00000020 seg 12 t=9: 1.1 mph over on -2%, the cruise candidate braked -0.24..-0.33 back to the set speed
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, over)
+  assert p.hill_coast
+  for _ in range(int(3.0 / p.dt)):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + over))
+    assert sent(p) >= HILL_COAST_DRIFT - 1e-6
+  assert sent(ref) < -0.3  # what it did before
+
+
+def test_past_the_band_it_brakes_back_to_the_band():
+  p = planner()
+  kph = roll_over(p, HILL_COAST_BAND + 0.4)
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + HILL_COAST_BAND + 0.4))
+  assert p.hill_coast and sent(p) == pytest.approx(-0.4, abs=1e-3)
+
+
+def test_the_hill_coast_eases_in_and_out_without_a_step():
+  p = planner()
+  kph = roll_over(p, HILL_COAST_BAND + 0.4)
+  prev = sent(p)
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + HILL_COAST_BAND + 0.4))
+    assert abs(sent(p) - prev) <= np.interp(V_EGO + HILL_COAST_BAND + 0.4, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+  for _ in range(int(3.0 / p.dt)):  # back at the set speed
+    p.update(build_sm(a_ego=-0.3, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.05))
+    assert abs(sent(p) - prev) <= np.interp(V_EGO - 0.05, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+  assert not p.hill_coast
+
+
+def test_the_hill_coast_leaves_the_cruise_state_alone():
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, 1.0)
+  for _ in range(40):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  assert p.a_cruise == pytest.approx(ref.a_cruise, abs=1e-6)
+
+
+def test_a_lowered_set_speed_brakes_as_before_never_hill_coasts():
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, 1.0)
+  for _ in range(60):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.0, v_cruise_kph=kph - 8., model_a=0.5, v_ego=V_EGO + 1.0))
+  assert not p.hill_coast and sent(p) <= A_CRUISE_MIN + 1e-6
+
+
+def test_lowering_the_set_speed_under_the_car_never_starts_one():
+  # over the set speed because it was lowered, not because the car rolled over it: brakes as before
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    for _ in range(60):
+      q.update(build_sm(a_ego=0.0, v_cruise_kph=V_EGO * 3.6 + 2., model_a=0.5))
+    for _ in range(60):
+      q.update(build_sm(a_ego=0.0, v_cruise_kph=V_EGO * 3.6 - 4., model_a=0.5))
+      assert not p.hill_coast
+  assert sent(p) == pytest.approx(sent(ref), abs=1e-6)
+
+
+def test_a_close_lead_and_a_model_stop_still_win_while_hill_coasting():
+  p = planner()
+  kph = roll_over(p, 1.0)
+  for _ in range(5):
+    p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=-1.5, v_ego=V_EGO + 1.0))
+  assert sent(p) <= -1.0
+  q = planner()
+  kph = roll_over(q, 1.0)
+  for _ in range(20):
+    q.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, lead=8., v_ego=V_EGO + 1.0))
+  assert sent(q) < -1.0
+
+
+def test_a_curve_target_while_hill_coasting_brakes_from_the_cruise_state_at_once(monkeypatch):
+  orig = LongitudinalPlannerSP.update_targets
+  scc = {'on': False}
+
+  def maybe_scc(self, *args):
+    out = orig(self, *args)
+    if scc['on']:
+      self.source = SCC_SOURCES[0]
+    return out
+  monkeypatch.setattr(LongitudinalPlannerSP, 'update_targets', maybe_scc)
+  p = planner()
+  kph = roll_over(p, 1.0)
+  for _ in range(40):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  scc['on'] = True
+  prev = sent(p)
+  for _ in range(20):  # review: it stepped -0.05 -> -0.5 in one frame; now down at HILL_COAST_EXIT_JERK
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+    assert not p.hill_coast
+    assert prev - sent(p) <= HILL_COAST_EXIT_JERK * p.dt + 1e-6
+    prev = sent(p)
+  assert p.a_hill_exit is None and sent(p) == pytest.approx(p.a_cruise, abs=1e-6)
+
+
+def test_a_forced_decel_ends_the_hill_coast_at_once():
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, 1.0)
+  for _ in range(10):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  ref.a_cruise = p.a_cruise
+  for _ in range(20):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0, force_decel=True))
+    assert not p.hill_coast and p.a_settle is None and sent(p) == pytest.approx(p.a_cruise, abs=1e-6)
+
+
+def test_the_gas_ends_the_hill_coast():
+  p = planner()
+  kph = roll_over(p, 1.0)
+  press(p, n=2, gas=True, v_cruise_kph=kph, v_ego=V_EGO + 1.0)
+  assert not p.hill_coast
+
+
+def test_a_set_speed_lowered_as_the_car_passes_it_never_starts_one():
+  p = planner()
+  kph = V_EGO * 3.6 + 2.
+  for _ in range(60):
+    p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.1))
+  p.update(build_sm(a_ego=0.0, v_cruise_kph=V_EGO * 3.6 - 0.1, model_a=0.5, v_ego=V_EGO + 0.1))
+  assert not p.hill_coast
+
+
+def test_a_speed_jump_past_the_band_brakes_in_at_the_jerk_limit():
+  p = planner()
+  kph = roll_over(p, 1.0)
+  prev = sent(p)
+  for _ in range(40):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + HILL_COAST_BAND + 0.4))
+    assert prev - sent(p) <= np.interp(V_EGO + HILL_COAST_BAND + 0.4, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+
+
+def test_on_a_flat_road_it_still_drifts_back_to_the_set_speed():
+  # a car that keeps its speed with 0 asked (Mazda's accel is net of drag) is still pulled back
+  p = planner()
+  kph = roll_over(p, 0.5)
+  for _ in range(int(2.0 / p.dt)):
+    p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 0.5))
+  assert sent(p) == pytest.approx(HILL_COAST_DRIFT, abs=1e-6)
+
+
+def test_just_over_the_set_speed_is_unchanged():
+  # within HILL_COAST_DRIFT of it the set speed asks less than the drift: exactly as before
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, 0.03)
+  for _ in range(40):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 0.03))
+    assert sent(p) == pytest.approx(sent(ref), abs=1e-6)
+
+
+def test_arming_while_an_ease_runs_starts_from_it_never_below():
+  # review: a gas coast easing out, then rolling back over the set speed, armed from the raw state: -0.020 -> -0.148
+  p, ref = planner(), planner(NoHillPlanner)
+  kph = V_EGO * 3.6
+  for q in (p, ref):
+    for _ in range(20):
+      q.update(build_sm(a_ego=0., v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.3))
+    press(q, n=10, gas=True, a_ego=0.5, v_cruise_kph=kph, v_ego=V_EGO + 1.5, model_a=0.5)
+  steps = [V_EGO + 1.5 - 0.05 * i for i in range(1, 30)] + [V_EGO - 0.05] * 6 + [V_EGO + 0.02 * i for i in range(1, 15)]
+  armed, prev = False, None
+  for v in steps:
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0., v_cruise_kph=kph, model_a=0.5, v_ego=v))
+    armed = armed or p.hill_coast
+    assert sent(p) >= sent(ref) - 1e-6
+    if prev is not None:
+      assert prev - sent(p) <= 1.6 * p.dt + 1e-6
+    prev = sent(p)
+  assert armed
+
+
+def test_never_toward_a_force_stop_ceiling(monkeypatch):
+  # review: a held stop's ceiling 0.0 stays equal, so creeping off it armed a coast to 4 mph past the stop
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    monkeypatch.setattr(q.vision_force_stop, 'sample', lambda *a, **k: StopPlan(model_ns=0, speed_ceiling_mps=0.0, forcing=True))
+  for v in [0.0] * 30 + [0.05 * i for i in range(1, 30)]:
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.1, v_cruise_kph=50., model_a=0.5, v_ego=v))
+    assert not p.hill_coast and sent(p) == pytest.approx(sent(ref), abs=1e-6)
+
+
+def test_a_force_stop_ceiling_mid_coast_ends_it_at_once(monkeypatch):
+  p = planner()
+  kph = roll_over(p, 1.0)
+  monkeypatch.setattr(p.vision_force_stop, 'sample', lambda *a, **k: StopPlan(model_ns=0, speed_ceiling_mps=V_EGO + 10., forcing=True))  # over the set speed
+  p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  assert not p.hill_coast and p.a_settle is None and p.a_hill_exit is None
+
+
+def test_a_gas_release_under_the_set_speed_does_not_start_one_while_handing_over():
+  # review: released just under, carried over by momentum: brakes back as before while the handover runs
+  p = planner()
+  kph = V_EGO * 3.6
+  for _ in range(20):
+    p.update(build_sm(a_ego=0., v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.3))
+  press(p, n=10, gas=True, a_ego=-0.6, v_cruise_kph=kph, v_ego=V_EGO - 0.05, model_a=0.5)
+  for i in range(1, 12):
+    p.update(build_sm(a_ego=-0.6, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.05 + 0.03 * i))
+    assert p.gas_return and not p.hill_coast

@@ -45,6 +45,16 @@ ENGAGE_SETTLE_TIME = 5.0  # s
 GAS_COAST_BAND = 0.5  # m/s over the set speed
 GAS_COAST_ACCEL = -0.3  # m/s^2
 GAS_COAST_JERK = 0.3  # m/s^3
+# Rolling over the set speed on its own (downhill), the cruise candidate braked from 0.5 mph over back to it, and the
+# climb after the dip sagged under it: 51 -> 49 -> 51 on hills (route 00000020 seg 12-13, set 66, -1.6..+1.0 mph;
+# 54 hills in routes 16-23, -1..-6%). Crossing the set speed from below with it unchanged, the candidate lets the hill
+# carry the car up to HILL_COAST_BAND over (only HILL_COAST_DRIFT, so a flat road still drifts back), braking past it
+# as the set speed would; back at the set speed it eases out like the gas coast. Only the candidate is lifted: leads,
+# the model, curves, limits and a lowered set speed brake as before (a curve or limit taking over mid-coast is reached at
+# HILL_COAST_EXIT_JERK instead of a step down to the cruise state). Never toward a Vision Force Stop ceiling.
+HILL_COAST_BAND = 4. * CV.MPH_TO_MS  # m/s over the set speed
+HILL_COAST_DRIFT = -0.05  # m/s^2
+HILL_COAST_EXIT_JERK = 2.0  # m/s^3
 # Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
 # the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
 RESUME_LAUNCH_ACCEL = 0.8  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
@@ -96,6 +106,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.gas_coast_v_cruise = 0.  # the set speed the coast started on: lowering it ends the coast
     self.gas_v_cruise = 0.  # the set speed while the gas was held: one lowered at the release is braked to as before
     self.a_coast = 0.  # the coast's own ramp, lifted onto the candidate while above it
+    self.hill_coast = False  # rolling over the set speed on a hill, up to HILL_COAST_BAND, with no gas
+    self.hill_coast_v_cruise = 0.  # the set speed the hill coast started on: lowering it ends the coast
+    self.hill_prev = None  # (v_ego, v_cruise) last engaged cycle, to see the car cross the set speed from below
+    self.a_hill_exit = None  # the coast's candidate ramping down to an SCC or SLA target that took over mid-coast
     self.a_target_published = init_a  # the plan sent: the internal one, lifted while a gas override is held
     self.source_published = LongitudinalPlanSource.cruise
     self.output_a_target = init_a
@@ -162,6 +176,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.engage_settle_frames = 0
       self.a_settle = None
       self.gas_coast = False
+      self.hill_coast, self.hill_prev, self.a_hill_exit = False, None, None
     elif self.gas_override or self.disengaged:
       if self.disengaged:
         self.engage_settle_frames = int(ENGAGE_SETTLE_TIME / self.dt)
@@ -243,6 +258,22 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       # back at the set speed: ease on from where the coast is; a forced decel takes the state at once
       self.gas_coast = False
       self.a_settle = None if sm['controlsState'].forceDecel else self.a_coast
+    force_stop_ceiling = self.force_stop_plan.speed_ceiling_mps is not None
+    if self.hill_coast and (self.source != LongitudinalPlanSource.cruise or v_ego <= v_cruise or v_cruise < self.hill_coast_v_cruise or
+                            sm['controlsState'].forceDecel or force_stop_ceiling):
+      # a curve or limit target ramps down from the coast; a forced decel or a stop takes the state at once
+      self.hill_coast = False
+      hard = sm['controlsState'].forceDecel or force_stop_ceiling
+      self.a_hill_exit = self.a_coast if self.source != LongitudinalPlanSource.cruise and not hard else None
+      self.a_settle = None if hard or self.a_hill_exit is not None else self.a_coast
+    elif (not reset_state and not self.hill_coast and not self.gas_coast and not self.gas_return and self.engage_settle_frames == 0 and
+          self.hill_prev is not None and self.hill_prev[0] <= self.hill_prev[1] == v_cruise < v_ego and
+          self.source == LongitudinalPlanSource.cruise and not sm['controlsState'].forceDecel and not force_stop_ceiling):
+      # crossed the set speed from below with it unchanged: the car is rolling over it on its own; it starts from the
+      # candidate as sent (an ease still running included), never below it
+      self.hill_coast, self.hill_coast_v_cruise = True, v_cruise
+      self.a_coast = min(self.a_settle if self.a_settle is not None else a_cruise, 0.)
+    self.hill_prev = None if reset_state else (v_ego, v_cruise)
     settle = None
     if self.source != LongitudinalPlanSource.cruise:
       # SCC and SLA targets brake as they ask, from the cruise state
@@ -252,6 +283,13 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     elif self.gas_coast:
       j = float(np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)) * self.dt
       self.a_coast = float(np.clip(GAS_COAST_ACCEL, self.a_coast - GAS_COAST_JERK * self.dt, self.a_coast + j))
+      settle = self.a_coast
+    elif self.hill_coast:
+      # what the set speed asks, held to the drift, until past the band, then what the band asks; at the cruise jerk limit
+      j = float(np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)) * self.dt
+      ask = min(max(get_cruise_accel(v_cruise, v_ego, 0., 0., 1e3), HILL_COAST_DRIFT),
+                get_cruise_accel(v_cruise + HILL_COAST_BAND, v_ego, 0., 0., 1e3), 0.)
+      self.a_coast = float(np.clip(ask, self.a_coast - j, self.a_coast + j))
       settle = self.a_coast
     elif self.a_settle is not None:
       # toward what the set speed asks now (never above 0) at the cruise jerk limit: down while still over it, up once
@@ -263,6 +301,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_settle = a_cruise
     else:
       self.a_settle = None
+    if self.a_hill_exit is not None:
+      self.a_hill_exit -= HILL_COAST_EXIT_JERK * self.dt
+      if sm['controlsState'].forceDecel or force_stop_ceiling or self.a_hill_exit <= a_cruise:
+        self.a_hill_exit = None
+      else:
+        a_cruise = self.a_hill_exit
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     # the model's planned stop, finished steadily instead of tapered: only ever lower than the e2e candidate
