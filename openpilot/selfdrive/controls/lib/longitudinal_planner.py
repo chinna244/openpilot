@@ -55,6 +55,23 @@ GAS_COAST_JERK = 0.3  # m/s^3
 HILL_COAST_BAND = 4. * CV.MPH_TO_MS  # m/s over the set speed
 HILL_COAST_DRIFT = -0.05  # m/s^2
 HILL_COAST_EXIT_JERK = 2.0  # m/s^3
+# Following a lead on the highway that is not braking, the lead MPC braked where lifting off would do: its desired gap adds
+# (v_ego^2 - v_lead^2) / 5, so at 60 mph 4 mph of closing reads 1.8 s as too close (routes 19-21: 30 brake-light episodes
+# in 3.0 h, median gap 1.79 s, closing 3.9 mph, -0.69 sent; engine braking alone is about -0.3). While coasting at
+# FOLLOW_COAST_ACCEL still matches each radar lead's speed FOLLOW_COAST_T or more behind it (the leads holding their speed),
+# the lead candidate is held there; into the hold at FOLLOW_COAST_JERK and out at FOLLOW_COAST_EXIT_JERK, but at once when
+# a lead brakes hard, a gap is short, the MPC asks hard braking, a force-stop line, an FCW or a forced decel. The gap may
+# close to FOLLOW_COAST_T, under the personality's follow time. Only the lead candidate is lifted: the model, cruise,
+# curves and limits brake as before.
+FOLLOW_COAST_ACCEL = -0.3  # m/s^2
+FOLLOW_COAST_MIN_V = 20.  # m/s (45 mph)
+FOLLOW_COAST_T = 1.2  # s behind the lead, at least, at the end of the coast
+FOLLOW_COAST_LEAD_A = -0.5  # m/s^2: a lead slowing harder than this is braked for as before
+FOLLOW_COAST_JERK = 1.0  # m/s^3, into the hold
+FOLLOW_COAST_EXIT_JERK = 2.0  # m/s^3, out of it when a check fails
+FOLLOW_COAST_HARD_LEAD_A = -1.0  # m/s^2: a lead braking this hard ends the hold at once
+FOLLOW_COAST_HARD_T = 1.0  # s: closer than this ends the hold at once
+FOLLOW_COAST_HARD_A = -1.0  # m/s^2: the MPC asking this much (a cut-in) ends the hold at once
 # Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
 # the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
 RESUME_LAUNCH_ACCEL = 0.8  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
@@ -110,6 +127,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.hill_coast_v_cruise = 0.  # the set speed the hill coast started on: lowering it ends the coast
     self.hill_prev = None  # (v_ego, v_cruise) last engaged cycle, to see the car cross the set speed from below
     self.a_hill_exit = None  # the coast's candidate ramping down to an SCC or SLA target that took over mid-coast
+    self.a_follow_coast = None  # the lead candidate the follow coast holds (ramping in or out), while it holds one
     self.a_target_published = init_a  # the plan sent: the internal one, lifted while a gas override is held
     self.source_published = LongitudinalPlanSource.cruise
     self.output_a_target = init_a
@@ -225,6 +243,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
+    output_a_target_mpc = self.follow_coast(output_a_target_mpc, v_ego, (sm['radarState'].leadOne, sm['radarState'].leadTwo),
+                                            reset_state or sm['controlsState'].forceDecel or self.force_stop_plan.obstacle_m is not None)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, v_ego)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
@@ -344,6 +364,30 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_target_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def follow_coast(self, a_mpc, v_ego, leads, stop):
+    """the lead candidate, held at FOLLOW_COAST_ACCEL while coasting there keeps FOLLOW_COAST_T behind every radar lead and
+    none is braking; only ever raises it, into the hold at FOLLOW_COAST_JERK and out at FOLLOW_COAST_EXIT_JERK except on the
+    hard exits. leads: (leadOne, leadTwo); stop: reset, forced decel or a force-stop line the MPC brakes for."""
+    present = [lead for lead in leads if lead.present]
+    hard = (stop or self.fcw or not self.CP.openpilotLongitudinalControl or not leads[0].present or a_mpc <= FOLLOW_COAST_HARD_A or
+            any(lead.aLeadK <= FOLLOW_COAST_HARD_LEAD_A or lead.dRel < FOLLOW_COAST_HARD_T * v_ego for lead in present))
+    ok = not hard and self.mpc.source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1) and v_ego >= FOLLOW_COAST_MIN_V
+    for lead in present if ok else ():
+      room, closing = lead.dRel - FOLLOW_COAST_T * lead.vLead, v_ego - lead.vLead
+      ok = ok and lead.aLeadK > FOLLOW_COAST_LEAD_A and room > 0. and (closing <= 0. or closing ** 2 / (2. * room) <= -FOLLOW_COAST_ACCEL)
+    if hard:
+      self.a_follow_coast = None
+    elif self.a_follow_coast is not None:
+      if ok:
+        self.a_follow_coast = min(self.a_follow_coast + FOLLOW_COAST_JERK * self.dt, FOLLOW_COAST_ACCEL)
+      else:
+        self.a_follow_coast -= FOLLOW_COAST_EXIT_JERK * self.dt
+      if self.a_follow_coast <= a_mpc:  # the MPC asks no more than the hold: it has the plan back
+        self.a_follow_coast = None
+    elif ok and a_mpc < FOLLOW_COAST_ACCEL:
+      self.a_follow_coast = a_mpc  # starts from the MPC's own ask, then rises to the coast
+    return a_mpc if self.a_follow_coast is None else max(a_mpc, self.a_follow_coast)
 
   def update_pre_turn(self, sm):
     """the pre-turn slowdown's accel cap (pre_turn.py), or None; only ever lowers the plan. On openpilot long only. An error
