@@ -35,6 +35,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TailscaleEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TailscaleLogout", {CLEAR_ON_MANAGER_START, BOOL}},
     {"TailscaleState", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"TailscaleSummary", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, STRING}},
     {"ControlsReady", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"CurrentBootlog", {PERSISTENT, STRING}},
     {"CurrentRoute", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, STRING}},

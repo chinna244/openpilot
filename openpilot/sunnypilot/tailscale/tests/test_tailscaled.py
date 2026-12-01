@@ -432,3 +432,18 @@ def test_restarts_from_a_newly_installed_version(root, monkeypatch):
   fake_install(root, "99.0.0")
   t.step(2.0)
   assert len(started) == 2 and "99.0.0" in started[1]
+
+
+def test_summary_for_sunnylink_never_has_the_login_url():
+  t = ts.Tailscale(FakeParams())
+  t.publish(status="log in needed", auth_url="https://login.tailscale.com/a/secret")
+  assert t.params.values["TailscaleSummary"] == "log in needed"
+  t.publish(status="connected", ip="100.1.2.3", name="comma-x.ts.net")
+  assert t.params.values["TailscaleSummary"] == "connected · 100.1.2.3 · comma-x.ts.net"
+  t.stop()
+  assert "TailscaleSummary" not in t.params.values and "TailscaleState" not in t.params.values
+
+
+def test_sunnylink_cannot_write_tailscale_params():
+  from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import BLOCKED_PARAMS
+  assert {"TailscaleEnabled", "TailscaleLogout", "TailscaleState", "TailscaleSummary"} <= BLOCKED_PARAMS

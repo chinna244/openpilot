@@ -2,7 +2,8 @@
 """
 Keeps tailscaled installed and running while parked and reports its state to the UI.
 
-Writes TailscaleState (JSON: status, ip, name, auth_url, expiry) when it changes, and
+Writes TailscaleState (JSON: status, ip, name, auth_url, expiry) when it changes, plus
+TailscaleSummary (status, address and name, never the login URL) for sunnylink, and
 logs out when the UI sets TailscaleLogout. The pinned VERSION is the floor; once a day on
 unmetered Wi-Fi a newer stable release is installed, checked against the sha256 Tailscale
 publishes beside it, and rolled back if it will not stay up. manager stops this process when the car
@@ -176,6 +177,10 @@ def parse_status(raw: str) -> dict:
   }
 
 
+def summary(state: dict) -> str:
+  return " · ".join(v for v in (state["status"], state["ip"], state["name"]) if v)
+
+
 class Tailscale:
   def __init__(self, params: Params):
     self.params = params
@@ -200,6 +205,7 @@ class Tailscale:
     if state != self.state:
       self.state = state
       self.params.put("TailscaleState", state, block=True)  # never lands after stop()'s remove
+      self.params.put("TailscaleSummary", summary(state), block=True)
 
   def ensure_installed(self, now: float) -> bool:
     """The pinned VERSION is the floor: installed when nothing is, or when only older ones are
@@ -329,6 +335,7 @@ class Tailscale:
       self.log.close()
       self.log = None
     self.params.remove("TailscaleState")
+    self.params.remove("TailscaleSummary")
 
 
 class Stop(BaseException):

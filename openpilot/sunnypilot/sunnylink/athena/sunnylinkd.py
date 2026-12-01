@@ -62,6 +62,10 @@ BLOCKED_PARAMS = {
   "KonikCurrentUpload",
   "KonikConnectionStatus",
   "KonikLastAthenaPingTime",
+  "TailscaleEnabled",  # remote access: turned on and logged in on the device only
+  "TailscaleLogout",
+  "TailscaleState",    # holds the login URL
+  "TailscaleSummary",
   "CompletedSunnylinkConsentVersion",
   "CompletedTrainingVersion",
   "GithubUsername",  # Could grant SSH access
