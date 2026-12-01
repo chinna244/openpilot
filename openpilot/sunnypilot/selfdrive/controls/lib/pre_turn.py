@@ -4,7 +4,8 @@ speed up to V_MAX, and never for a lane change. Only ever lowers the plan.
 The 2026-11-30 study's rule v3b + the TOO_CLOSE_S fix (~/scratch/preturn3b/preturn.py), unchanged: replayed over 22.65 engaged h
 it capped 39 of 127 turns that needed slowing before entry, picked the right junction on 57%, and braked for no lane change.
 Blinker intent: armed after ARM_S of continuous blinker (93% of lane-change blinks are under 2.2 s), or ARM_FAST_S on the right
-when there is no lane to change into. Brake law: constant decel to reach the turn speed at the junction, at most A_MAX.
+when there is no lane to change into. Brake law: constant decel to reach the turn speed at the stop line (STOP_LINE_M before the
+junction node by the road crossed, 2026-12-01), at most A_MAX; from the stop line to the junction the turn speed is held.
 
 PreTurn(map_iface).update(inputs) -> (accel_cap or None, debug)
   The caller applies final = min(plan aTarget, cap). Output only ever lowers the plan.
@@ -67,6 +68,13 @@ GAS_ENGAGED_ONLY = True  # rule 16 counts gas presses only while engaged (an ove
 D_MIN = 5.0  # m, distance floor in the cap law (numerical guard; no braking once d <= 0)
 TOO_CLOSE_S = 1.5  # s, a NEW target must be at least this far ahead (a side street we are already at is not the turn being signalled)
 KEEP_NEAR_M = 30.0  # m, keep a target that left the map list while it is this close (pass detection)
+# E. stop line (2026-12-01, route 2b t=338: 31 mph 72 m out, aimed at the junction node): the turn speed is reached at the stop
+# line, set back from the node by the size of the road crossed (highest class among the junction's cross branches). Closest
+# stops at 116 turn junctions in the logs: secondary p25 16.0 m (n 97), tertiary 15.2 m, residential 8.4 m. A slip lane has none.
+STOP_LINE_M = {'tertiary': 12.0, 'tertiaryLink': 12.0, 'secondary': 15.0, 'secondaryLink': 15.0, 'primary': 15.0, 'primaryLink': 15.0,
+               'trunk': 15.0, 'trunkLink': 15.0, 'motorway': 15.0, 'motorwayLink': 15.0}
+STOP_LINE_MIN_M = 8.0  # m, residential / unclassified / untagged cross roads
+CROSS_ANG_MIN = 45.0  # deg, a branch this far off the travel direction is part of the road crossed
 
 
 def wrap(a):
@@ -75,6 +83,11 @@ def wrap(a):
 
 def dist_m(a, b):
   return math.hypot((a[0] - b[0]) * 111195.0, (a[1] - b[1]) * 111195.0 * math.cos(math.radians(a[0])))
+
+
+def stop_line_m(branches):
+  """m from the junction node back to the stop line, from the largest road crossed there"""
+  return max([STOP_LINE_M.get(str(b['hw']), STOP_LINE_MIN_M) for b in branches if abs(b['angle']) >= CROSS_ANG_MIN] or [STOP_LINE_MIN_M])
 
 
 def median(x):
@@ -316,7 +329,8 @@ class PreTurn:
           else:
             bad = True
         if good:
-          cands.append({'pos': j['pos'], 'd': d, 'vt': V_SLIP if all(good) else V_TURN})
+          slip = all(good)
+          cands.append({'pos': j['pos'], 'd': d, 'vt': V_SLIP if slip else V_TURN, 'sl': 0.0 if slip else stop_line_m(j['branches'])})
         elif bad and not any(dist_m(j['pos'], p) < SAME_M for p in ep.oneway_seen):
           ep.oneway_seen.append(j['pos'])
           ev.append('oneway_ignored')
@@ -375,7 +389,9 @@ class PreTurn:
       if keep:
         pass  # target just left the map list (we are at/inside it): keep it until passed
       elif tg is None or dist_m(c0['pos'], tg['pos']) >= SAME_M:
-        ep.tgt = tg = {'pos': c0['pos'], 'd': c0['d'], 'vt': c0['vt'], 'since': t}
+        # a stop line found less than TOO_CLOSE_S ahead is not aimed at: the node as v3b, never firmer (review 2026-12-01)
+        sl = c0['sl'] if c0['d'] - c0['sl'] >= max(D_MIN, TOO_CLOSE_S * v) else 0.0
+        ep.tgt = tg = {'pos': c0['pos'], 'd': c0['d'], 'vt': c0['vt'], 'sl': sl, 'since': t}
         ep.braked_tgt = False
       elif tg['since'] is None:
         tg['since'] = t
@@ -408,12 +424,19 @@ class PreTurn:
       return self.out, dbg
 
     # ---- D17 cap
-    d = max(tg['d'], D_MIN)
+    d_line = tg['d'] - tg['sl']  # to the stop line
+    past_line = d_line < D_MIN
+    d = max(d_line, D_MIN)
     vt = tg['vt']
     dbg['vt'] = vt
     va = math.sqrt(vt * vt + 2 * A_TURN * d)
     raw = None
-    if ep.stopped:
+    if past_line:
+      if v >= STOP_V:
+        # from the stop line to the junction: hold the turn speed, continuously (below it only the climb is limited), so there
+        # is no release-and-rebrake around it
+        raw = max((vt - v) / PULL_T, -A_MAX)
+    elif ep.stopped:
       if v >= STOP_V:
         raw = (va - v) / PULL_T if v <= va else -min((v * v - vt * vt) / (2 * d), A_MAX)  # v3b: pull-away limit, may brake if it overshoots
     elif v > va and v > vt:

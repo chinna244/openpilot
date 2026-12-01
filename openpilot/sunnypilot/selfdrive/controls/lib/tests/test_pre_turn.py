@@ -384,7 +384,7 @@ def test_r17_cap_law_jerk_and_never_raises():
   assert worst(tr) >= -P.A_MAX - 1e-6
   f = b[5]
   raw = f['dbg']['raw']
-  d = max(f['dbg']['tgt_d'], P.D_MIN)
+  d = max(f['dbg']['tgt_d'] - P.STOP_LINE_MIN_M, P.D_MIN)  # to the stop line (residential cross road)
   assert abs(raw - -min((f['v'] ** 2 - P.V_TURN**2) / (2 * d), P.A_MAX)) < 1e-6
   ent = at_s(tr, 120)
   assert ent['v'] < 17 * MPH
@@ -497,9 +497,63 @@ def test_s_red_light_then_green():
   assert all(f['cap'] is None or f['cap'] >= 0 for f in st)
   assert any(f['final'] < f['plan'] - 0.05 for f in tr if f['t'] > 8)  # pull-away limited
   free = math.sqrt(2 * 1.5 * 45)
-  ent = at_s(tr, 45)['v']
+  ent = at_s(tr, 45 - P.STOP_LINE_MIN_M)['v']  # at the stop line
   print('RED_LIGHT entry mph', round(ent / MPH, 1), 'unlimited', round(free / MPH, 1))
   assert ent < 16 * MPH  # v3b: may brake after the pull-away so the turn is entered near 15 mph
+
+
+def test_s_stop_line_15mph_secondary_cross_road():
+  """route 2b t=338: 35 mph toward a left turn onto a secondary road, blinker held; the turn speed is reached at the stop line
+  (15 m before the node), held to the junction, and braking starts earlier than the node target would"""
+  v0 = 35 * MPH
+  rd = single_lane([(200, [br(-90, hw='secondary', lanes=3), br(90, hw='secondary', lanes=3)])])
+  mp = SynthMap([rd])
+  tr = drive(mp, rd, 0, v0, 20, blink=[('L', 0, 20)])
+  line = at_s(tr, 200 - 15)['v']
+  assert line < 16 * MPH, line / MPH  # 15 mph target, jerk-limited
+  assert all(f['v'] < 16 * MPH for f in tr if 200 - 15 <= f['s'] <= 200)  # held to the junction
+  assert worst(tr) >= -P.A_MAX - 1e-6
+  first = binds(tr)[0]['s']
+  assert 200 - first > (v0 ** 2 - P.V_TURN ** 2) / (2 * P.A_TURN)  # starts further out than the node target needs
+
+
+def test_stop_line_found_too_late_aims_at_the_node():
+  """review 2026-12-01: armed at 18 mph ~20 m from a secondary cross road; its stop line is then under 1.5 s ahead, so the node is
+  the target as in v3b (its law, never firmer) instead of the stop-line hold past the line"""
+  v0 = 18 * MPH
+  s_j = v0 * P.ARM_S + 20
+  rd = single_lane([(s_j, [br(-90, hw='secondary'), br(90, hw='secondary')])])
+  mp = SynthMap([rd])
+  tr = drive(mp, rd, 0, v0, 10, blink=[('L', 0, 10)], plan=lambda t, v: 0.0)  # left: armed after ARM_S (no fast arm)
+  assert 'arm' in events(tr) and binds(tr)
+  for f in binds(tr):
+    if f['dbg']['raw'] is not None and f['dbg']['tgt_d'] >= P.D_MIN:  # the last D_MIN m: the hold
+      assert abs(f['dbg']['raw'] - -min((f['v'] ** 2 - P.V_TURN ** 2) / (2 * max(f['dbg']['tgt_d'], P.D_MIN)), P.A_MAX)) < 1e-6
+
+
+def test_pull_away_from_the_stop_line_held_without_cycling():
+  """stopped at the stop line (red), then the plan pulls away hard: the climb is limited toward 15 mph through the junction,
+  continuously (no release-and-rebrake)"""
+  rd = single_lane([(15, [br(-90, hw='secondary'), br(90, hw='secondary')])])
+  mp = SynthMap([rd])
+
+  def plan(t, v):
+    return 0.0 if t < 6 else 2.0
+
+  tr = drive(mp, rd, 0, 0.0, 14, blink=[('L', 0, 14)], plan=plan, mdl=model(0.5, 0.5))
+  inside = [f for f in tr if f['t'] > 6 and f['s'] <= 15]
+  assert inside and max(f['v'] for f in inside) < 16 * MPH
+  assert slowdowns(tr) == 0
+  on = [f['cap'] is not None for f in inside if f['v'] > 0.3]
+  assert all(on)  # held the whole way, no release in between
+
+
+def test_stop_line_setback_by_cross_road():
+  assert P.stop_line_m([br(90, hw='secondary'), br(0, hw='primary')]) == 15.0  # straight-on branch is not crossed
+  assert P.stop_line_m([br(-90, hw='tertiary'), br(90, hw='residential')]) == 12.0
+  assert P.stop_line_m([br(90)]) == P.STOP_LINE_MIN_M
+  assert P.stop_line_m([br(90), br(5, hw='secondary')]) == P.STOP_LINE_MIN_M  # the road ahead is not crossed
+  assert P.stop_line_m([]) == P.STOP_LINE_MIN_M
 
 
 def test_s_slip_lane_20mph():
@@ -509,6 +563,8 @@ def test_s_slip_lane_20mph():
   b = binds(tr)
   assert b and abs(b[0]['dbg']['vt'] - P.V_SLIP) < 1e-6
   assert abs(at_s(tr, 160)['v'] - P.V_SLIP) < 2.5 * MPH
+  f = b[5]  # a slip lane has no stop line: the law aims at the node
+  assert abs(f['dbg']['raw'] - -min((f['v'] ** 2 - P.V_SLIP ** 2) / (2 * max(f['dbg']['tgt_d'], P.D_MIN)), P.A_MAX)) < 1e-6
 
 
 def test_s_side_street_already_at_is_skipped():
