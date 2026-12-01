@@ -17,6 +17,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.manager.process import ManagerProcess, NativeProcess, PythonProcess
 
 from openpilot.sunnypilot import jetlink_adapter
+from openpilot.sunnypilot import tailscale
 
 AUDIO_PROCESSES = ("micd", "soundd")
 
@@ -111,6 +112,9 @@ def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
   jetlinkd = RestartingPythonProcess(jetlink_adapter.OWNER, jetlink_adapter.__name__, jetlink_adapter.should_run)
   at = next((i + 1 for i, p in enumerate(procs) if p.name == "models_manager"), len(procs))
   procs.insert(at, jetlinkd)
+
+  # parked only, restarted if it dies; it stops tailscaled when it is stopped
+  procs.append(RestartingPythonProcess("tailscaled", "openpilot.sunnypilot.tailscale.tailscaled", tailscale.should_run))
 
   if os.path.exists("../../../release/ci/github_runner.sh"):
     procs.append(NativeProcess("github_runner_start", "release/ci", ["./github_runner.sh", "start"], use_github_runner))
