@@ -269,5 +269,13 @@ class LongitudinalPlannerSP:
     # banner only: the host planner's Vision Force Stop holds at a confirmed stop sign until the gas or RES
     force_stop_plan = getattr(self, 'force_stop_plan', None)
     zoompilot.stopSignHold = bool(force_stop_plan is not None and force_stop_plan.sign_hold and sm['carState'].standstill)
+    # the pre-turn slowdown (host planner's pre_turn, pre_turn.py)
+    pre_turn = getattr(self, 'pre_turn', None)
+    if pre_turn is not None:
+      dbg = pre_turn.dbg
+      zoompilot.preTurnActive = pre_turn.cap is not None
+      zoompilot.preTurnAccel = float(pre_turn.cap) if pre_turn.cap is not None else 0.
+      zoompilot.preTurnState = str(dbg.get('state', 'idle')) + (f":{dbg['reason']}" if dbg.get('reason') else '')
+      zoompilot.preTurnDistance = float(dbg['tgt_d']) if dbg.get('tgt_d') is not None else -1.
 
     pm.send('longitudinalPlanSP', plan_sp_send)

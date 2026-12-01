@@ -22,6 +22,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import VisionForceStop
+from openpilot.sunnypilot.selfdrive.controls.lib.pre_turn import PreTurnPlanner
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -73,6 +74,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.firm_stop = FirmStop()
     self.vision_force_stop = VisionForceStop(params)
     self.force_stop_plan = StopPlan()
+    self.pre_turn = PreTurnPlanner()
+    self.pre_turn_error_logged = False
     self.resume_launch_floor: float | None = None  # the RES launch's e2e floor while one runs
     self.resume_launch_t = 0.  # s since it started
     self.resume_launch_used_ns = 0  # the RES (force stop's sign_resume_ns) the last launch ran for: one launch per press
@@ -285,13 +288,35 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FIRM_STOP_PLAN_V)
     self.output_should_stop = force_should_stop or any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    a_pre_turn = self.update_pre_turn(sm)
+    if a_pre_turn is not None:
+      self.output_a_target = np.clip(min(self.output_a_target, a_pre_turn), ACCEL_MIN, ACCEL_MAX)
     self.a_target_published, self.source_published = float(self.output_a_target), self.mpc.source
     if lift_published:
       published = [candidates[0], (a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)] + candidates[2:]
       a_published, self.source_published, _ = min(published, key=lambda c: c[0])
+      if a_pre_turn is not None:
+        a_published = min(a_published, a_pre_turn)
       self.a_target_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def update_pre_turn(self, sm):
+    """the pre-turn slowdown's accel cap (pre_turn.py), or None; only ever lowers the plan. On openpilot long only. An error
+    disables only it, for the rest of the drive."""
+    if not self.CP.openpilotLongitudinalControl or self.pre_turn is None:
+      return None
+    try:
+      cap = self.pre_turn.update(sm, float(self.output_a_target))
+      if cap is not None and not math.isfinite(cap):
+        self.pre_turn.cap = cap = None  # dropped, and not logged as applied
+      return None if cap is None else float(cap)
+    except Exception:
+      if not self.pre_turn_error_logged:
+        self.pre_turn_error_logged = True
+        cloudlog.exception("pre_turn: disabled after an error")
+      self.pre_turn = None
+      return None
 
   def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
     """RES at a stop-sign hold (Vision Force Stop sign_resume_ns): the model's own stop at the line no longer holds the car

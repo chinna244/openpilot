@@ -532,7 +532,37 @@ struct CustomReserved11 @0xc2243c65e0340384 {
   rampAdvisoryMonoTimeDEPRECATED @18 :UInt64;
 }
 
+# zoompilot: the pre-turn map (sunnypilot/mapd/live_map_data/turn_map.py, a 10 Hz thread in mapd_manager). Per raw GPS
+# fix, the road it matched in the offline OSM tiles and the junctions ahead along it, for the planner's pre-turn
+# slowdown (sunnypilot/selfdrive/controls/lib/pre_turn.py). The service is customReserved12.
 struct CustomReserved12 @0x9ccdc8676701b412 {
+  fixMonoTime @0 :UInt64;          # ns, logMonoTime of the GPS fix this match is for
+  latitude @1 :Float64;
+  longitude @2 :Float64;
+  bearingDeg @3 :Float32;
+  speed @4 :Float32;               # m/s, the fix's
+  horizontalAccuracy @5 :Float32;  # m; 0 when the receiver gave none
+  matched @6 :Bool;                # a road within 15 m along the bearing
+  ambiguous @7 :Bool;              # another unconnected road matched as well
+  roadClass @8 :Text;              # offline.capnp HighwayClass name of the matched road
+  roadOneWay @9 :Bool;
+  roadLanes @10 :UInt8;            # 0 = untagged
+  junctions @11 :List(Junction);   # along the matched road, nearest first, up to 300 m
+
+  struct Junction {
+    distance @0 :Float32;          # m from the fix along the road
+    latitude @1 :Float64;
+    longitude @2 :Float64;
+    branches @3 :List(Branch);
+  }
+
+  struct Branch {
+    angle @0 :Float32;             # deg relative to the travel direction, + = right
+    roadClass @1 :Text;
+    enter @2 :Bool;                # false: a one-way pointing toward the junction (cannot be entered)
+    lanes @3 :UInt8;
+    oneWay @4 :Bool;
+  }
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {
@@ -765,6 +795,11 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   sccVAheadMin @3 :Float32;
   # stopped and held at a confirmed stop sign until the gas or RES (Vision Force Stop); banner only
   stopSignHold @4 :Bool;
+  # pre-turn slowdown (sunnypilot/selfdrive/controls/lib/pre_turn.py): its accel cap this frame and why it is or is not braking
+  preTurnActive @5 :Bool;       # a cap is applied (the plan is min(plan, preTurnAccel))
+  preTurnAccel @6 :Float32;     # m/s^2, the cap; 0 when none
+  preTurnState @7 :Text;        # idle, waiting, armed, dead:<why>; with the reason when armed and not braking
+  preTurnDistance @8 :Float32;  # m to the target junction; -1 when none
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.
