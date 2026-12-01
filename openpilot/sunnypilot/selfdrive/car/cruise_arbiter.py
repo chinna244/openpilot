@@ -74,8 +74,9 @@ TURN_MAP_SETTLE = 1.  # s
 LIMIT_SETTLE = 2.  # s
 DRIVER_DIAL_PERIOD = 1.  # s after a wheel press edge in which a cluster match counts as the driver's dial
 # A press this soon after a prompt opens was not aimed at it: the driver was still dialing
-# (route 0000011c t=1677.3: a + tap 0.25 s after onset confirmed 36 -> 44 mid-dial)
-CONFIRM_REACTION_TIME = 1.  # s
+# (route 0000011c t=1677.3: a + tap 0.25 s after onset confirmed 36 -> 44 mid-dial).
+# Fork: 0.3 s, not upstream's 1 s, so a deliberate answer is not swallowed.
+CONFIRM_REACTION_TIME = 0.3  # s
 CONFIRM_REACTION_FRAMES = int(CONFIRM_REACTION_TIME / DT_CTRL)
 DRIVER_DIAL_FRAMES = int(DRIVER_DIAL_PERIOD / DT_CTRL)
 PRE_ACTIVE_GUARD_FRAMES = int(PRE_ACTIVE_GUARD_PERIOD / DT_CTRL)

@@ -47,7 +47,7 @@ same frame as the button events and the setpoint writer. It reuses the upstream
   Nor is it opened under a driver who is dialing (a press held, or a press edge within
   `DRIVER_DIAL_PERIOD`): the engage path waits, a limit change sets `_prompt_deferred`
   and prompts once the dial settles. A press that starts within `CONFIRM_REACTION_TIME`
-  (1 s) of the prompt opening is a plain press, not an answer; the prompt stays open. The
+  (0.3 s) of the prompt opening is a plain press, not an answer; the prompt stays open. The
   dash reaching the limit resolves nothing here: on ICBM cars the servo moves it.
 - `active`: a limit change prompts when it raises the target above the held cap, or when
   `confirm_needed_for_change` says so (below the confirm speed threshold every change prompts;
