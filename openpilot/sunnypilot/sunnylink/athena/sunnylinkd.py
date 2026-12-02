@@ -41,6 +41,9 @@ SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnyli
 
 # upstream's rpc dispatcher rejects any param without a validator (#39190)
 PARAM_KEY = regex(r'[A-Za-z0-9_]+')
+# values are base64, except PLAIN_TEXT_PARAMS: a strict base64 rule rejected the whole map download
+# request. No control characters.
+PARAM_VALUE = regex(r'[^\x00-\x1f\x7f]*')
 BASE64 = regex(r'[A-Za-z0-9+/]*={0,2}')
 # startLocalProxy sends the sunnylink token to this uri: only sunnypilot/sunnylink hosts (ssh.sunnypilot.ai)
 SUNNYLINK_PROXY_URI = regex(r'wss://([a-z0-9-]+\.)*(sunnypilot|sunnylink)\.ai(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?')
@@ -73,9 +76,28 @@ BLOCKED_PARAMS = {
   "HasAcceptedTerms",
   "HasAcceptedTermsSP",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
-  "AlphaLongitudinalEnabled",  # Flips longitudinal mode via an onroad cycle; local UI only
-  "OffroadMode",               # Applied by hardwared alone; remote writes go through OffroadModeRequested
   "ParamsVersion",         # Device-managed version counter
+}
+
+# Written by the device alone: a remote write of the key goes to the request it stands for
+REDIRECTED_PARAMS = {
+  "OffroadMode": "OffroadModeRequested",  # hardwared applies it, after any stock ECU hand-back
+}
+
+# Sent by the sunnylink frontend as plain text, not base64 ("United States"; "Peru" would also
+# decode as base64, so the key decides, not the value)
+PLAIN_TEXT_PARAMS = {"OsmLocationTitle"}
+
+# Read at fingerprint or process start (settings_ui.json needs_onroad_cycle): applied as the
+# device's own toggles do, never while engaged, and onroad a change cycles the onroad state
+ONROAD_CYCLE_PARAMS = {
+  "AlphaLongitudinalEnabled",
+  "OpenpilotEnabledToggle",
+  "RecordAudio",
+  "RecordFront",
+  "ToyotaEnforceStockLongitudinal",
+  "ToyotaStopAndGoHack",
+  "ToyotaTSS2Smooth",
 }
 
 
@@ -255,13 +277,16 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
     raise
 
 
-@dispatcher.add_method(params_to_update=dict_of(PARAM_KEY, lambda v: isinstance(v, str)), compression=boolean)
+@dispatcher.add_method(params_to_update=dict_of(PARAM_KEY, PARAM_VALUE), compression=boolean)
 def saveParams(params_to_update: dict[str, str], compression: bool = False) -> None:
   for key, value in params_to_update.items():
     # disallow modifications to blocked parameters
     if key in BLOCKED_PARAMS:
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
       continue
+    key = REDIRECTED_PARAMS.get(key, key)
+    if key in PLAIN_TEXT_PARAMS:
+      value = base64.b64encode(value.encode()).decode()
 
     # skip a value that is not base64 (sunnylink sends OsmLocationTitle as plain text) instead of rejecting the whole call
     if not BASE64(value):
@@ -269,7 +294,10 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       continue
 
     try:
-      save_param_from_base64_encoded_string(key, value, compression)
+      if key in ONROAD_CYCLE_PARAMS:
+        save_onroad_cycle_param(key, value, compression)
+      else:
+        save_param_from_base64_encoded_string(key, value, compression)
     except Exception as e:
       cloudlog.error(f"sunnylinkd.saveParams.exception {e}")
 
@@ -279,6 +307,18 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     params.put("ParamsVersion", str(current + 1), block=True)
   except Exception:
     pass
+
+
+def save_onroad_cycle_param(key: str, value: str, compression: bool) -> None:
+  """An ONROAD_CYCLE_PARAMS write. hardwared holds the cycle for any stock ECU hand-back first."""
+  params = Params()
+  if params.get_bool("IsEngaged"):
+    cloudlog.warning(f"sunnylinkd.saveParams.blocked: {key} while engaged")
+    return
+  before = params.get(key)
+  save_param_from_base64_encoded_string(key, value, compression)
+  if not params.get_bool("IsOffroad") and params.get(key) != before:
+    params.put_bool("OnroadCycleRequested", True, block=True)
 
 
 def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local_port: int) -> dict[str, int]:
