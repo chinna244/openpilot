@@ -92,8 +92,8 @@ class DummyCarState:
 def set_lane_turn_params():
   lane_turn_desire.WAIT_FOR_TURN = False  # these cases cover the immediate turn desire
   params = Params()
-  params.put("LaneTurnDesire", True)
-  params.put("LaneTurnValue", 20.0)
+  params.put("LaneTurnDesire", True, block=True)
+  params.put("LaneTurnValue", 20.0, block=True)
 
 
 class TestDesireHelperIntegration(OpenpilotTestCase):
@@ -298,9 +298,9 @@ class TestWaitForTurn(OpenpilotTestCase):
 class TestWaitForTurnDesireHelper(OpenpilotTestCase):
   def test_model_prediction_releases_turn(self):
     params = Params()
-    params.put("LaneTurnDesire", True)
+    params.put("LaneTurnDesire", True, block=True)
     lane_turn_desire.WAIT_FOR_TURN = True
-    params.put("LaneTurnValue", 20.0)
+    params.put("LaneTurnValue", 20.0, block=True)
     dh = DesireHelper()
     carstate = DummyCarState(vEgo=5, leftBlinker=True)
     pred = [0.] * (DESIRE_PRED_WIDTH * 4)
