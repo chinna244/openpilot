@@ -154,7 +154,8 @@ class SpeedLimitResolver:
       Policy.map_data_only: [SpeedLimitSource.map],
       Policy.car_state_priority: [SpeedLimitSource.car, SpeedLimitSource.map],
       Policy.map_data_priority: [SpeedLimitSource.map, SpeedLimitSource.car],
-      Policy.combined: [SpeedLimitSource.vision, SpeedLimitSource.map, SpeedLimitSource.car],
+      # user 2026-12-01: map, then car, then camera when no two agree (replay of 11 routes: same limits and prompts)
+      Policy.combined: [SpeedLimitSource.map, SpeedLimitSource.car, SpeedLimitSource.vision],
       Policy.vision_priority: [SpeedLimitSource.vision, SpeedLimitSource.car, SpeedLimitSource.map],
     }
     self.source = SpeedLimitSource.none
@@ -671,7 +672,11 @@ class SpeedLimitResolver:
     # against the map's settled limit, or after a long map blank cleared it (DROPOUT_HOLD_MAX_M) the limit settled since:
     # route 0000001a t=2714 the map came back after 92 s blank on the Tri-State with "I 294 EXPR" 15 at 50 mph, car 55
     ref = self._map_settled if self._map_settled > 0. else (self._out_settled if self._map_cleared else 0.)
-    if (self._cross is None and source == SpeedLimitSource.map and self._out_settled > 0. and 0. < own < ref - VOTE_TOLERANCE and
+    # a camera reading backing the map's own limit is evidence: no wait (map -> car -> camera now names the map there)
+    vision = self.limit_solutions[SpeedLimitSource.vision]
+    vision_backs = vision > 0. and abs(vision - own) <= VOTE_TOLERANCE and not (SpeedLimitSource.vision in self._read and
+                                                                                 self._left_road(SpeedLimitSource.vision))
+    if (self._cross is None and source == SpeedLimitSource.map and not vision_backs and self._out_settled > 0. and 0. < own < ref - VOTE_TOLERANCE and
         own < self.v_ego - CROSS_MATCH_GAP and abs(car_now - ref) <= VOTE_TOLERANCE):
       self._cross = (self.frame, own, self._out_settled)
     if self._cross is not None:

@@ -406,7 +406,7 @@ class TestSpeedLimitResolverGpsFix(OpenpilotTestCase):
 
 
 class TestSpeedLimitResolverVision(OpenpilotTestCase):
-  """A camera-read sign comes first in combined and vision_priority, and only there."""
+  """A camera-read sign comes first in vision_priority; in combined it votes and comes last on order (user 2026-12-01)."""
 
   def _sm(self, mocker, car, map_limit, vision, vision_age=0.):
     sm_mock = setup_sm_mock(mocker)
@@ -437,9 +437,13 @@ class TestSpeedLimitResolverVision(OpenpilotTestCase):
       assert resolver.source == SpeedLimitSource.map
       assert resolver.speed_limit == 20.
 
-  def test_combined_an_unbacked_camera_still_wins_without_a_map_limit(self, mocker):
+  def test_combined_without_a_map_limit_the_car_beats_an_unbacked_camera(self, mocker):
     resolver = self._resolve(mocker, Policy.combined, 15., 0., 25.)
-    assert resolver.source == SpeedLimitSource.vision
+    assert resolver.source == SpeedLimitSource.car and resolver.speed_limit == 15.
+
+  def test_combined_a_camera_alone_still_counts(self, mocker):
+    resolver = self._resolve(mocker, Policy.combined, 0., 0., 25.)
+    assert resolver.source == SpeedLimitSource.vision and resolver.speed_limit == 25.
 
   def test_combined_map_and_car_outvote_the_camera(self, mocker):
     # routes 45/48: the camera read 40 on the highway while map and car both said 55
@@ -449,10 +453,11 @@ class TestSpeedLimitResolverVision(OpenpilotTestCase):
     assert resolver.source == SpeedLimitSource.map
 
   def test_combined_camera_with_one_agreeing_source_wins(self, mocker):
+    # the agreeing pair's limit wins; with map -> car -> camera the first of the pair names the source
     resolver = self._resolve(mocker, Policy.combined, 30 * MPH, 45 * MPH, 30 * MPH)
-    assert resolver.source == SpeedLimitSource.vision and resolver.speed_limit == 30 * MPH
+    assert resolver.source == SpeedLimitSource.car and resolver.speed_limit == 30 * MPH
     resolver = self._resolve(mocker, Policy.combined, 0., 45 * MPH, 45 * MPH)
-    assert resolver.source == SpeedLimitSource.vision
+    assert resolver.source == SpeedLimitSource.map and resolver.speed_limit == 45 * MPH
 
   def test_vision_priority_has_no_vote(self, mocker):
     resolver = self._resolve(mocker, Policy.vision_priority, 55 * MPH, 55 * MPH, 40 * MPH)
@@ -707,6 +712,13 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     v = 67 * MPH
     resolver = self._settled_map(mocker, 55 * MPH, map_limit=55 * MPH, v=v)
     self._feed(resolver, mocker, .1, v=v, car_limit=30 * MPH, map_limit=30 * MPH)
+    assert resolver.speed_limit == 30 * MPH
+
+  def test_a_cross_match_the_camera_agrees_with_is_taken_at_once(self, mocker):
+    # review 2026-12-01: with map -> car -> camera the vote names the map; the camera backing it still ends the wait
+    v = 67 * MPH
+    resolver = self._settled_map(mocker, 55 * MPH, map_limit=55 * MPH, v=v)
+    self._feed(resolver, mocker, .1, v=v, car_limit=55 * MPH, map_limit=30 * MPH, vision=30 * MPH)
     assert resolver.speed_limit == 30 * MPH
 
   def test_a_lower_limit_ahead_is_not_a_cross_match(self, mocker):
@@ -1167,7 +1179,8 @@ class TestSpeedLimitResolverAheadTrack:
     self._feed(resolver, NEW_MAP_WAIT_S + 4., 30, car=25, own=25)
     self._feed(resolver, 2., 30, car=25, own=25, vision=20)
     assert self._feed(resolver, 2., 30, car=20, own=25, vision=20) == 20
-    assert self._feed(resolver, NEW_MAP_WAIT_S + 1., 30, car=25, own=30, vision=20) == 20
+    # user 2026-12-01 chose map -> car -> camera knowing this: with no two agreeing, the map's 30 now beats the confirmed 20
+    assert self._feed(resolver, NEW_MAP_WAIT_S + 1., 30, car=25, own=30, vision=20) == 30
 
   def test_an_outvoted_camera_reading_still_counts_when_a_source_agrees(self, mocker):
     self.mocker = mocker
