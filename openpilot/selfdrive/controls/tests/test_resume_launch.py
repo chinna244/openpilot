@@ -43,7 +43,7 @@ def test_res_at_a_sign_hold_overrides_the_model_stop():
 
 def test_a_hazard_or_handback_ends_it_for_that_press():
   # review: with the press still open, a hazard (or a handback, or the gas) must not let it start again next cycle
-  for end in ({'model_accel': -1.2}, {'a_e2e': 0.9, 'stop': False, 'v': 1.0}, {'reset': True}):
+  for end in ({'model_accel': -1.2}, {'a_e2e': RESUME_LAUNCH_ACCEL + 0.1, 'stop': False, 'v': 1.0}, {'reset': True}):
     o = owner()
     step(o, override=True)
     step(o, override=True, **end)
@@ -92,7 +92,7 @@ def test_hazards_end_the_launch_at_once():
 def test_handed_back_once_the_model_asks_as_much():
   o = owner()
   step(o, override=True)
-  assert step(o, v=1.0, a_e2e=0.9, stop=False) == (0.9, False)
+  assert step(o, v=1.0, a_e2e=RESUME_LAUNCH_ACCEL + 0.1, stop=False) == (RESUME_LAUNCH_ACCEL + 0.1, False)
   assert o.resume_launch_floor is None
 
 

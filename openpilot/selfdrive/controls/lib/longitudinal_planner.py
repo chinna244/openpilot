@@ -74,7 +74,7 @@ FOLLOW_COAST_HARD_T = 1.0  # s: closer than this ends the hold at once
 FOLLOW_COAST_HARD_A = -1.0  # m/s^2: the MPC asking this much (a cut-in) ends the hold at once
 # Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
 # the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
-RESUME_LAUNCH_ACCEL = 0.8  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
+RESUME_LAUNCH_ACCEL = 1.2  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
 RESUME_LAUNCH_MAX_V = 2.7  # m/s (6 mph): past this a launch the model has not taken over fades instead
 RESUME_LAUNCH_FADE_JERK = 1.0  # m/s^3
 RESUME_LAUNCH_MODEL_BRAKE = -1.0  # m/s^2: the model braking this hard is a new hazard, not its hold at the line
