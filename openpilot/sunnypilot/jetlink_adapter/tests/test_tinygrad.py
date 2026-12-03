@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from tinygrad import Tensor
@@ -203,6 +204,37 @@ found.update(device=Device.DEFAULT, reads=reads, sent=len(client.sent), bytes=le
              resets=[s[2] for s in client.sent], asks=[s[3] for s in client.sent], parsed=sorted(out), events=events)
 print(json.dumps(found))
 '''
+
+
+class TestQcomMemory(OpenpilotTestCase):
+  """jetlink moves the warp's output to coherent memory with QCOMDevice
+  methods this tinygrad moved to its interface; the PC has no QCOM device, so
+  this runs jetlink's make_coherent on the real class over a fake interface."""
+
+  def test_make_coherent_reaches_the_kgsl_interface(self):
+    from jetlink.openpilot.warp import COHERENT_WRITEBACK, make_coherent
+    from tinygrad.device import Device
+    from tinygrad.runtime.ops_qcom import KGSLIface, QCOMDevice
+
+    for keep, refused in ((~0, False), (~(1 << 31), True)):
+      with self.subTest(refused=refused):
+        iface = mock.create_autospec(KGSLIface, instance=True)
+        iface.alloc.side_effect = lambda size, flags=0, keep=keep: SimpleNamespace(meta=(SimpleNamespace(flags=flags & keep), True))
+        dev = object.__new__(QCOMDevice)
+        dev.iface = iface
+        out = mock.Mock(device='QCOM', nbytes=64)
+        self.assertIsNone(jetlink_adapter.adapter().model_warp(None, *CAM, *MODEL))  # jetlink's own warp
+        with mock.patch.object(type(Device), '__getitem__', return_value=dev):
+          if refused:
+            with self.assertRaisesRegex(RuntimeError, 'IO-coherent'):
+              make_coherent(out)
+            iface.free.assert_called_once()
+            out.allocate.assert_not_called()
+          else:
+            make_coherent(out)
+            iface.alloc.assert_called_once_with(64, flags=COHERENT_WRITEBACK)
+            out.deallocate.assert_called_once()
+            out.allocate.assert_called_once()
 
 
 class TestTheFramePath(OpenpilotTestCase):

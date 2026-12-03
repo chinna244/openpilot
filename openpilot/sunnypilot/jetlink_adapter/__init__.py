@@ -141,6 +141,16 @@ def _adapter_class():
       # steers again on its own
       return bool(sm['carControl'].enabled or sm['carControlSP'].mads.enabled)
 
+    def model_warp(self, small, cam_w, cam_h, model_w, model_h):
+      # None: jetlink's own warp. Asked just before that warp's make_coherent,
+      # which calls QCOMDevice._gpu_alloc and _gpu_free: this tinygrad moved both
+      # to the device's interface. Drop this once jetlink calls them there
+      from tinygrad.runtime.ops_qcom import QCOMDevice
+      if not hasattr(QCOMDevice, '_gpu_alloc'):
+        QCOMDevice._gpu_alloc = lambda dev, *args, **kwargs: dev.iface.alloc(*args, **kwargs)
+        QCOMDevice._gpu_free = lambda dev, mem: dev.iface.free(mem)
+      return None
+
     def camera_clients(self):
       # jetlink's own VisionIPC clients for the cameras the model reads, (main, extra)
       # as modeld pairs them: with them it warps a frame as soon as the rows its crop
