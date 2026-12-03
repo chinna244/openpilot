@@ -53,6 +53,9 @@ def build_sm(v_cruise_kph=FAST, a_ego=-0.6, gas=False, brake=False, enabled=True
     rs.radarState.leadOne.vRel, rs.radarState.leadOne.modelProb = -V_EGO, 1.
   services['radarState'] = rs.radarState.as_reader()
   md = messaging.new_message('modelV2')
+  md.modelV2.init('leadsV3', 3)  # modeld always fills three; upstream's MPC reads the first two
+  for model_lead in md.modelV2.leadsV3:
+    model_lead.a = [0.] * 6
   md.modelV2.orientationRate.z = [0.01] * 33  # nonzero: a straight path divides by zero in SCC vision
   md.modelV2.velocity.x = [V_EGO] * 33
   md.modelV2.position.x = [V_EGO * i * 0.3 for i in range(33)]

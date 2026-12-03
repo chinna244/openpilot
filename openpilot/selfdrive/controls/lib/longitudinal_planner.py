@@ -224,9 +224,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                          stop_jerk_scale=self.force_stop_plan.jerk_scale)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
+      self.mpc.update(sm['modelV2'], sm['radarState'], personality=sm['selfdriveState'].personality, stop_line_m=self.force_stop_plan.obstacle_m)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-    self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality, stop_line_m=self.force_stop_plan.obstacle_m)
+      self.mpc.update(None, sm['radarState'], personality=sm['selfdriveState'].personality, stop_line_m=self.force_stop_plan.obstacle_m)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -446,7 +447,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     longitudinalPlan.accels = self.a_desired_trajectory.tolist()
     longitudinalPlan.jerks = self.j_desired_trajectory.tolist()
 
-    longitudinalPlan.hasLead = sm['radarState'].leadOne.present
+    longitudinalPlan.hasLead = sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present
     longitudinalPlan.longitudinalPlanSource = self.source_published
     longitudinalPlan.fcw = self.fcw
 

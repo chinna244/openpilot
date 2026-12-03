@@ -181,6 +181,7 @@ class E2ESetSpeedController:
     self.depart_ease = False  # a window that ran out, its lift easing off
     self.reengage_jerk = REENGAGE_JERK
     self.fade_jerk = FADE_JERK
+    self._refreshed = False
     self._reset(Inhibit.disabled)
 
   def _reset(self, reason) -> None:
@@ -229,7 +230,12 @@ class E2ESetSpeedController:
     self.gas_prev = cs.gasPressed
     self.prev_reset = reset_state
 
-  def _update_params(self) -> None:
+  def refresh(self) -> None:
+    """Advance one planner frame and re-read the toggle on its period. The planner calls this before
+    its boost gate reads `enabled`, so a switch reaches the gate and update() on the same frame;
+    update() refreshes itself when nothing did."""
+    self.frame += 1
+    self._refreshed = True
     if self.frame % self.params_frames == 0:
       self.enabled = self.params.get_bool(PARAM)
 
@@ -248,8 +254,9 @@ class E2ESetSpeedController:
     a_chill: chill mode's acceleration, the lower of the planner's lead MPC and cruise candidates.
     steer_lat_accel: lateral acceleration from the measured steering angle.
     v_cruise: this frame's cruise target after SCC and SLA, which the floor approaches over TAU."""
-    self.frame += 1
-    self._update_params()
+    if not self._refreshed:
+      self.refresh()
+    self._refreshed = False
     self._update_departure(sm, reset_state)
 
     # switched off with a lift on: it goes out at LIFT_FALL below, then the controller idles; so does a

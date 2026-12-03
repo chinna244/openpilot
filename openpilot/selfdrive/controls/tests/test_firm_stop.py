@@ -181,6 +181,9 @@ def low_speed_sm(v, vel, pos, gas=False, model_a=0., lead=None):
   cs.carState.gasPressed = gas
   sm['carState'] = cs.carState.as_reader()
   md = messaging.new_message('modelV2')
+  md.modelV2.init('leadsV3', 3)  # modeld always fills three; upstream's MPC reads the first two
+  for model_lead in md.modelV2.leadsV3:
+    model_lead.a = [0.] * 6
   md.modelV2.orientationRate.z = [0.01] * 33
   md.modelV2.velocity.x, md.modelV2.position.x = [float(x) for x in vel], [float(x) for x in pos]
   md.modelV2.position.t = [float(t) for t in T_IDXS[:len(pos)]]  # the accel boost reads the plan's average speed off it

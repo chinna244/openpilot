@@ -65,6 +65,7 @@ def run(blink: bool, secs: float = 20., v0: float = 30 * MPH, junction_y: float 
     engaged = y >= engage_y
     cs.cruiseState.enabled = engaged
     model = log.ModelDataV2()
+    model.init('leadsV3', 3)  # modeld always fills three; upstream's MPC reads the first two
     model.action.desiredAcceleration = 0.
     sm = SM({'radarState': log.RadarState(), 'modelV2': model, 'carState': cs,
              'controlsState': log.ControlsState(longControlState=LongCtrlState.pid),

@@ -8,7 +8,7 @@ def solve(stop_line_m, v_ego=10.):
   radar = messaging.new_message('radarState').radarState
   for _ in range(20):
     mpc.set_cur_state(v_ego, 0.)
-    mpc.update(radar, stop_line_m=stop_line_m)
+    mpc.update(None, radar, stop_line_m=stop_line_m)
   return mpc
 
 

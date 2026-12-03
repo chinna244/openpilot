@@ -148,6 +148,7 @@ def test_planner_cruise_candidate_holds_the_cap_with_actuator_lag():
     cs.vEgo, cs.aEgo, cs.vCruise, cs.vCruiseCluster = v, a, 72., 72.
     sm['carState'] = cs.as_reader()
     model = model_for_road(v, lambda s: kappa).modelV2
+    model.init('leadsV3', 3)  # modeld always fills three; upstream's MPC reads the first two
     model.action.desiredAcceleration = 0.
     sm['modelV2'] = model
     p.update(sm)
