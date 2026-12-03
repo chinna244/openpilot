@@ -48,6 +48,7 @@ CAPABILITY_FIELDS = (
   "hyundai_alpha_long_available",
   "toyota_tss2",
   "custom_model_active",
+  "mazda_cx5_2022",
 )
 
 CAPABILITY_LABELS: dict[str, str] = {
@@ -72,6 +73,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "subaru_has_sng": "Subaru Stop-and-Go available",
   "hyundai_alpha_long_available": "Hyundai Alpha Longitudinal available",
   "toyota_tss2": "Toyota TSS2 platform",
+  "mazda_cx5_2022": "Mazda CX-5 2022",
   "custom_model_active": "Non-Default model selected",
 }
 
@@ -93,6 +95,7 @@ CAR_CAPABILITY_FIELDS = (
   "subaru_has_sng",
   "hyundai_alpha_long_available",
   "toyota_tss2",
+  "mazda_cx5_2022",
 )
 
 # Explicit defaults for non-boolean capability fields
@@ -147,6 +150,11 @@ def _resolve_brand_capabilities(caps: dict, bundle_platform: str, CP) -> None:
         cloudlog.exception(f"capabilities: unknown toyota platform {bundle_platform!r}")
     elif CP is not None:
       caps["toyota_tss2"] = bool(CP.flags & ToyotaFlags.TSS2)
+
+  elif brand == "mazda":
+    # Auto Hold at Every Start and the Smart CAN Filter are CX-5 2022 only, as on the device (ui_state_zp.py).
+    platform = bundle_platform or (str(CP.carFingerprint) if CP is not None else "")
+    caps["mazda_cx5_2022"] = platform == "MAZDA_CX5_2022"
 
 
 def generate_capabilities(params: Params | None = None) -> dict:

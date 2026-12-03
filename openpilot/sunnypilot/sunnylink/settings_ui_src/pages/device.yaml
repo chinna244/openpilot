@@ -88,6 +88,27 @@ sections:
       label: 12.7V
     - value: 12.8
       label: 12.8V
+  - key: EnableSunnylinkUploader
+    widget: toggle
+    title: Enable sunnylink uploader (infrastructure test)
+    description: Enable sunnylink uploader to allow zoompilot to upload your driving data to sunnylink servers. (Only for highest
+      tiers, and does NOT bring ANY benefit to you yet. We are just testing data volume.)
+- id: network
+  title: Network
+  description: Cellular data
+  items:
+  - key: GsmMetered
+    widget: toggle
+    title: Cellular Metered
+    description: Prevent large uploads over the cellular connection.
+    visibility:
+    - {type: capability, field: device_type, equals: mici}
+  - key: GsmRoaming
+    widget: toggle
+    title: Enable Roaming
+    description: Allow cellular data roaming.
+    visibility:
+    - {type: capability, field: device_type, equals: mici}
 - id: language
   title: Language
   items:

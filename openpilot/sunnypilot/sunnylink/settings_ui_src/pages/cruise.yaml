@@ -32,6 +32,39 @@ sections:
     - $ref: '#/macros/longitudinal'
     enablement:
     - $ref: '#/macros/longitudinal'
+- id: mazda
+  title: Mazda
+  description: ''
+  items:
+  - key: MazdaCanFilter
+    widget: toggle
+    title: Smart CAN Filter (Experimental)
+    description: Keeps the factory radar online under alpha longitudinal, through a Smart CAN Filter fitted at the radar. Turn
+      on only with the board installed. Takes effect at the next drive initialization.
+    visibility:
+    - type: capability
+      field: mazda_cx5_2022
+      equals: true
+    - type: capability
+      field: alpha_long_available
+      equals: true
+    - type: param
+      key: AlphaLongitudinalEnabled
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: MazdaAutoHold
+    widget: toggle
+    title: Auto Hold at Every Start (Experimental)
+    description: Turns the car's Auto Hold on once per ignition, when you are belted and the doors are closed, and tries again
+      if the car refuses. While Auto Hold holds the car, turning the ignition off sets the parking brake. Auto Hold also holds
+      the car at every stop. Takes effect at the next drive initialization.
+    visibility:
+    - type: capability
+      field: mazda_cx5_2022
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: core_cruise_features
   title: ''
   description: ''
@@ -55,6 +88,22 @@ sections:
       label: Relaxed
     enablement:
     - $ref: '#/macros/longitudinal'
+  - key: InitialCruiseSpeedKph
+    widget: option
+    title: Initial Max Speed
+    description: Max speed when engaging. If you are already driving faster, your current speed is used. Resume restores the
+      previous max speed. Changes apply the next time you engage. Set in km/h (25 mph = 40 km/h, 45 mph = 72 km/h).
+    min: 40
+    max: 145
+    step: 1
+    unit: km/h
+    visibility:
+    - type: capability
+      field: has_longitudinal_control
+      equals: true
+    - type: capability
+      field: pcm_cruise
+      equals: false
 - id: custom_acc_increments
   title: Custom ACC Speed Intervals
   description: ''
