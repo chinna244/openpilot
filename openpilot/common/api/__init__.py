@@ -5,7 +5,6 @@ __all__ = ["API_HOST", "Api", "api_get", "get_key_pair"]
 
 class Api:
   def __init__(self, dongle_id):
-    self.dongle_id = dongle_id
     self.service = CommaConnectApi(dongle_id)
 
   @property
