@@ -80,6 +80,15 @@ class CruiseLayout(Widget):
       enabled=ui_state.is_offroad)
     self.can_filter_toggle.set_visible(ui_state.mazda_can_filter_available)
 
+    self.auto_hold_toggle = toggle_item_sp(
+      title=tr("Auto Hold at Every Start (Experimental)"),
+      description=tr("Turns the car's Auto Hold on once per ignition, when you are belted and the doors are closed, and tries again if the car refuses. " +
+                     "While Auto Hold holds the car, turning the ignition off sets the parking brake. " +
+                     "Auto Hold also holds the car at every stop. Takes effect at the next drive initialization."),
+      param="MazdaAutoHold",
+      enabled=ui_state.is_offroad)
+    self.auto_hold_toggle.set_visible(ui_state.mazda_auto_hold_available)
+
     self.sla_settings_button = simple_button_item_sp(
       button_text=lambda: tr("Speed Limit"),
       button_width=800,
@@ -89,6 +98,7 @@ class CruiseLayout(Widget):
     items = [
       *self._alpha_long.items,
       self.can_filter_toggle,
+      self.auto_hold_toggle,
       self.scc_v_toggle,
       self.scc_m_toggle,
       self.curve_speed.item,

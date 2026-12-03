@@ -103,6 +103,13 @@ class CruiseLayoutMici(NavScroller):
                                                                "Takes effect at the next drive initialization."))
     self._can_filter_toggle.set_enabled(ui_state.is_offroad)
     self._can_filter_toggle.set_visible(ui_state.mazda_can_filter_available)
+    self._auto_hold_toggle = BigParamControlSP(tr("auto hold at every start (experimental)"), "MazdaAutoHold",
+                                               description=tr("Turns the car's Auto Hold on once per ignition, belted with doors closed.\n" +
+                                                              "While it holds the car, ignition off sets the parking brake.\n" +
+                                                              "Auto Hold also holds the car at every stop.\n" +
+                                                              "Takes effect at the next drive initialization."))
+    self._auto_hold_toggle.set_enabled(ui_state.is_offroad)
+    self._auto_hold_toggle.set_visible(ui_state.mazda_auto_hold_available)
     # stored value is the index into curve_speed_profile.SCALES
     self._curve_speed = BigMultiParamToggleSP(tr("curve speed"), "CurveSpeedProfile", [tr("gentle"), tr("normal"), tr("sporty")],
                                               description=tr("How fast slow for curves takes turns.\n" +
@@ -122,7 +129,7 @@ class CruiseLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       *self._alpha_long.items,
-      self._can_filter_toggle,
+      self._can_filter_toggle, self._auto_hold_toggle,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
       self._vision_signs, self._vision_force_stop,
       self._speed_limit_btn, self._custom_acc_btn,
@@ -189,6 +196,7 @@ class CruiseLayoutMici(NavScroller):
     self._scc_v_toggle.refresh()
     self._scc_m_toggle.refresh()
     self._can_filter_toggle.refresh()
+    self._auto_hold_toggle.refresh()
     self._curve_speed.refresh()
     self._vision_signs.refresh()
     self._vision_force_stop.refresh()

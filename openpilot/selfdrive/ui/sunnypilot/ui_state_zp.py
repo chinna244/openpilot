@@ -180,16 +180,21 @@ class UIStateZP:
     return brand
 
   def mazda_can_filter_available(self) -> bool:
-    """The Smart CAN Filter setting: a CX-5 2022 (the manual platform selection while offroad, CarParams
-    otherwise) with alpha long on. The car side checks both again at the next drive initialization."""
+    """The Smart CAN Filter setting: a CX-5 2022 with alpha long on. The car side checks both again at the
+    next drive initialization."""
+    alpha_long_available = self.CP is None or self.CP.alphaLongitudinalAvailable
+    return self.mazda_auto_hold_available() and alpha_long_available and self.params.get_bool("AlphaLongitudinalEnabled")
+
+  def mazda_auto_hold_available(self) -> bool:
+    """The Auto Hold setting: a CX-5 2022 (the manual platform selection while offroad, CarParams otherwise),
+    with or without alpha long. The car side checks it again at the next drive initialization."""
     platform = ""
     if self.is_offroad():
       bundle = self.params.get("CarPlatformBundle")
       platform = bundle.get("platform", "") if isinstance(bundle, dict) else ""
     if not platform and self.CP is not None:
       platform = self.CP.carFingerprint
-    alpha_long_available = self.CP is None or self.CP.alphaLongitudinalAvailable
-    return platform == "MAZDA_CX5_2022" and alpha_long_available and self.params.get_bool("AlphaLongitudinalEnabled")
+    return platform == "MAZDA_CX5_2022"
 
   def _enforce_usb_port(self) -> None:
     """ADB and Jetlink both need the comma's USB port: the link
