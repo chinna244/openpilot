@@ -41,6 +41,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import model_plan_stops
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
 
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
@@ -392,9 +393,6 @@ def main(demo=False):
   jetson_gps = JetsonGps()
 
   DH = DesireHelper()
-  desire_frames = [q.shape[0] for m in (model, small_model) if m is not None for name, q in m.adapter.input_queues.items() if 'desire' in name]
-  if desire_frames:
-    DH.turn_repulse = min(desire_frames) - 2
   meta_constants = load_meta_constants()
   RELC = RoadEdgeLaneChangeController()
 
@@ -432,6 +430,8 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
+    turn_inputs_ready = DH.turn_inputs_ready(sm, time.monotonic())
+    model_desire = DH.desire_for_model(sm['carState'], sm['carControl'].latActive, turn_inputs_ready=turn_inputs_ready)
     desire = DH.desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
@@ -455,8 +455,8 @@ def main(demo=False):
     traffic_convention[int(is_rhd)] = 1
 
     vec_desire = np.zeros(model.constants.DESIRE_LEN, dtype=np.float32)
-    if desire >= 0 and desire < model.constants.DESIRE_LEN:
-      vec_desire[desire] = 1
+    if model_desire >= 0 and model_desire < model.constants.DESIRE_LEN:
+      vec_desire[model_desire] = 1
 
     # tracked dropped frames
     vipc_dropped_frames = max(0, meta_main.frame_id - last_vipc_frame_id - 1)
@@ -509,8 +509,12 @@ def main(demo=False):
       model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
-    if jetlink_adapter.handed_over(model):
+    model_handed_over = jetlink_adapter.handed_over(model)
+    if model_handed_over:
       run_count, frame_drop_ratio = 0, 0.
+    if model_output is None or model_handed_over:
+      DH.abort_model_turn()
+      desire = DH.desire
 
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
@@ -540,7 +544,9 @@ def main(demo=False):
       plan_v = modelv2_send.modelV2.velocity.x
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge,
                 desire_prediction=modelv2_send.modelV2.meta.desirePrediction,
-                plan_end_speed=plan_v[len(plan_v) - 1] if len(plan_v) else float('inf'))
+                plan_end_speed=plan_v[len(plan_v) - 1] if len(plan_v) else float('nan'),
+                plan_should_stop=modelv2_send.modelV2.action.shouldStop or model_plan_stops(modelv2_send.modelV2.velocity),
+                turn_inputs_ready=turn_inputs_ready and modelv2_send.valid and not model_handed_over)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
