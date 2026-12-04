@@ -567,6 +567,32 @@ def test_s_slip_lane_20mph():
   assert abs(f['dbg']['raw'] - -min((f['v'] ** 2 - P.V_SLIP ** 2) / (2 * max(f['dbg']['tgt_d'], P.D_MIN)), P.A_MAX)) < 1e-6
 
 
+def _first_vt(junction, side):
+  rd = Road(lanes=2, oneway=False, hw='secondary', junctions=[(200, junction)])
+  tr = drive(SynthMap([rd]), rd, 0, 38 * MPH, 16, blink=[(side, 0, 16)])
+  b = binds(tr)
+  assert b
+  return b[0]['dbg']['vt'], tr
+
+
+def test_s_shallow_right_20mph():
+  vt, tr = _first_vt([br(60)], 'R')
+  assert abs(vt - P.V_SHALLOW) < 1e-6
+  assert worst(tr) >= -P.A_MAX - 1e-6
+  _, tr90 = _first_vt([br(90)], 'R')
+  # starts later; the peak is the same ~A_TURN law (a later, jerk-limited entry overshoots it by < 0.01 m/s^2)
+  assert worst(tr) >= worst(tr90) - 0.05 and binds(tr)[0]['s'] > binds(tr90)[0]['s']
+  assert at_s(tr, 200 - P.STOP_LINE_MIN_M)['v'] > at_s(tr90, 200 - P.STOP_LINE_MIN_M)['v'] + 3 * MPH
+  assert abs(_first_vt([br(60), br(100, enter=False, oneway=True)], 'R')[0] - P.V_SHALLOW) < 1e-6  # a branch you cannot enter
+
+
+def test_shallow_only_right_and_every_branch_shallow():
+  assert abs(_first_vt([br(-60)], 'L')[0] - P.V_TURN) < 1e-6  # shallow left stays at the turn speed
+  assert abs(_first_vt([br(60), br(100)], 'R')[0] - P.V_TURN) < 1e-6  # a sharper branch to the same side: the slower speed
+  assert abs(_first_vt([br(90)], 'R')[0] - P.V_TURN) < 1e-6
+  assert abs(_first_vt([br(69.9)], 'R')[0] - P.V_SHALLOW) < 1e-6 and abs(_first_vt([br(70)], 'R')[0] - P.V_TURN) < 1e-6
+
+
 def test_s_side_street_already_at_is_skipped():
   # route 00000017 t=1158: armed 10 m before a side street it was passing at 35 mph -> passed -> 'forgotten' -> real turn missed
   rd = single_lane([(22, [br(90)]), (170, [br(90)])])

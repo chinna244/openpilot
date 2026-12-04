@@ -45,6 +45,10 @@ PULL_T = 1.0  # s, pull-away limit time constant (never negative)
 # B. target
 V_TURN = 15 * MPH
 V_SLIP = 20 * MPH
+# 2026-12-03 (~/scratch/turnspeed): driver's slowest speed in shallow right turns (< 70 deg, n 24) p75 18 / p90 20 mph vs 10 / 13
+# in other turns; replayed 15 -> 20 on 2212 episodes: only shallow rights changed, no new brakes outside turns
+V_SHALLOW = 20 * MPH  # right turn where every enterable branch is under SHALLOW_ANG
+SHALLOW_ANG = 70.0
 ANG_MIN, ANG_MAX, SLIP_ANG_MIN = 45.0, 135.0, 15.0
 UNCERTAIN_M = 40.0
 V_MAX = 45 * MPH
@@ -325,12 +329,14 @@ class PreTurn:
           if not a_ok:
             continue
           if br.get('enter', True):
-            good.append(link)
+            good.append((link, sg * br['angle']))
           else:
             bad = True
         if good:
-          slip = all(good)
-          cands.append({'pos': j['pos'], 'd': d, 'vt': V_SLIP if slip else V_TURN, 'sl': 0.0 if slip else stop_line_m(j['branches'])})
+          slip = all(lk for lk, _ in good)
+          shallow = sg > 0 and max(a for _, a in good) < SHALLOW_ANG
+          vt = V_SLIP if slip else (V_SHALLOW if shallow else V_TURN)
+          cands.append({'pos': j['pos'], 'd': d, 'vt': vt, 'sl': 0.0 if slip else stop_line_m(j['branches'])})
         elif bad and not any(dist_m(j['pos'], p) < SAME_M for p in ep.oneway_seen):
           ep.oneway_seen.append(j['pos'])
           ev.append('oneway_ignored')
