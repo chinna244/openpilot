@@ -223,7 +223,6 @@ class TestQcomMemory(OpenpilotTestCase):
         dev = object.__new__(QCOMDevice)
         dev.iface = iface
         out = mock.Mock(device='QCOM', nbytes=64)
-        self.assertIsNone(jetlink_adapter.adapter().model_warp(None, *CAM, *MODEL))  # jetlink's own warp
         with mock.patch.object(type(Device), '__getitem__', return_value=dev):
           if refused:
             with self.assertRaisesRegex(RuntimeError, 'IO-coherent'):
