@@ -42,8 +42,8 @@ class ModelOptions:
     self.lane_turn = _option(tr("lane turn desires"), "LaneTurnValue", lambda v: str(round(v / 100 * _per_mph())), speed_unit,
                              min_value=500, max_value=2000, value_change_step=lambda: round(100 / _per_mph()),
                              switch=Switch("LaneTurnDesire", False, tr("off")),
-                             description=tr("With the blinker on below this speed, plans the turn that way.\n" +
-                                            "Stops the car picking the wrong turn at a red light."))
+                             description=tr("Below this speed, the turn signal can cue the model before you steer.\n" +
+                                            "The car must be moving and the speed plan must allow it to continue."))
 
     self.big_smoothing = BigParamControlSP(tr("smooth big model"), "BigModelSmoothing",
                                            description=tr("Gives big models the small models' steering smoothing.\n" +

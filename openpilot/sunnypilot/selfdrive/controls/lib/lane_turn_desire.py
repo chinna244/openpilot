@@ -6,50 +6,39 @@ See the LICENSE.md file in the root directory for more details.
 """
 import math
 
-from openpilot.cereal import custom
+from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
+TURN_DIRECTIONS = {log.Desire.turnLeft: TurnDirection.turnLeft, log.Desire.turnRight: TurnDirection.turnRight}
 
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
-TURN_STOPPED_SPEED = 0.5  # m/s
-MIN_PLAN_END_SPEED = 3.5 * CV.MPH_TO_MS
-TURN_START_ANGLE_DEGREES = (45.0, 20.0)  # weak and strong model agreement
-TURN_CONFIDENCE_RANGE = (0.35, 0.70)
-MODEL_TURN_HORIZONS = 2  # use the closest desirePrediction horizons
-DESIRE_PRED_WIDTH = 8
-TURN_START_ANGLE_MAX = 60.0  # do not start assistance deep into a turn
-TURN_START_ANGLE_STEP = 0.5  # degrees farther into the turn since the previous model update
-TURN_END_ANGLE = 6.0  # degrees from center while unwinding
+TURN_MIN_SPEED = 0.5
+TURN_MIN_PLAN_END_SPEED = 3.5 * CV.MPH_TO_MS
+TURN_PLAN_MAX_AGE_NS = 150_000_000
+TURN_INPUT_MAX_AGE_NS = {
+  'carState': 100_000_000,
+  'carControl': 100_000_000,
+  'longitudinalPlan': TURN_PLAN_MAX_AGE_NS,
+  'deviceState': 2_000_000_000,
+}
 
 
-def model_turn_probs(desire_prediction) -> tuple[float, float]:
-  """Highest predicted (turnLeft, turnRight) probability over the soonest horizons of modelV2.meta.desirePrediction."""
-  if desire_prediction is None or len(desire_prediction) < DESIRE_PRED_WIDTH * MODEL_TURN_HORIZONS:
-    return 0., 0.
-  left = [desire_prediction[h * DESIRE_PRED_WIDTH + 1] for h in range(MODEL_TURN_HORIZONS)]
-  right = [desire_prediction[h * DESIRE_PRED_WIDTH + 2] for h in range(MODEL_TURN_HORIZONS)]
-  if not all(0. <= probability <= 1. for probability in left + right):
-    return 0., 0.
-  return max(left), max(right)
-
-
-def model_plan_stops(velocity) -> bool:
-  # The terminal speed is 10 s out and can be high even if the model plans to stop first.
-  if len(velocity.t) != len(velocity.x):
-    return True
-  near_speeds = [speed for t, speed in zip(velocity.t, velocity.x, strict=True) if 0.5 <= t <= 3.]
-  return not near_speeds or any(not math.isfinite(speed) or speed <= TURN_STOPPED_SPEED for speed in near_speeds)
+def turn_drives_on(v_ego, plan_end_speed) -> bool:
+  return bool(math.isfinite(v_ego) and v_ego >= TURN_MIN_SPEED and plan_end_speed is not None and
+              math.isfinite(plan_end_speed) and plan_end_speed >= TURN_MIN_PLAN_END_SPEED)
 
 
 class LaneTurnController:
+  """Signal-only admission from StarPilot navigation/intent.py (547354bdb)."""
+
   def __init__(self):
-    self.previous_angle: float | None = None
-    self.pulsed_direction = TurnDirection.none
-    self.reset()
     self.params = Params()
     self.param_read_counter = 0
+    self.enabled = self.applied = False
+    self.signal_desire = self.delivered_turn = self.interrupted_turn = log.Desire.none
+    self.reset_stop()
     self.read_params()
 
   def read_params(self):
@@ -57,81 +46,73 @@ class LaneTurnController:
     value = float(self.params.get("LaneTurnValue", return_default=True)) * CV.MPH_TO_MS
     self.lane_turn_value = min(float(LANE_CHANGE_SPEED_MIN), value)
 
-  def update_params(self) -> None:
+  def update_params(self):
     if self.param_read_counter % 50 == 0:
       self.read_params()
     self.param_read_counter += 1
 
-  def reset(self) -> None:
-    self.turn_direction = TurnDirection.none
-    self.armed_direction = TurnDirection.none
-    self.previous_angle = None
+  def reset_stop(self):
+    self.signal_stop_hold = self.signal_stop_completed = False
 
-  def observe_maneuver(self, carstate) -> None:
-    if self.pulsed_direction == TurnDirection.none:
-      return
-    left = self.pulsed_direction == TurnDirection.turnLeft
-    same_signal = (carstate.leftBlinker and not carstate.rightBlinker) if left else (carstate.rightBlinker and not carstate.leftBlinker)
-    angle = carstate.steeringAngleDeg if left else -carstate.steeringAngleDeg
-    if not same_signal or (math.isfinite(angle) and angle <= TURN_END_ANGLE):
-      self.pulsed_direction = TurnDirection.none
+  def record_model_result(self, desire, *, valid, interrupted=False):
+    if valid and desire in TURN_DIRECTIONS:
+      self.delivered_turn = desire
+    if interrupted or not valid:
+      self.interrupted_turn = self.delivered_turn
 
-  def can_send_turn(self, carstate) -> bool:
-    sign = 1 if self.turn_direction == TurnDirection.turnLeft else -1
-    angle = sign * carstate.steeringAngleDeg
-    return (self.previous_angle is not None and self.previous_angle <= angle < TURN_START_ANGLE_MAX and
-            carstate.steeringPressed and sign * carstate.steeringTorque > 0.)
+  @staticmethod
+  def input_is_fresh(sm, service, now_ns, started_ns):
+    stamp = sm.logMonoTime[service]
+    return (sm.valid[service] and sm.alive[service] and
+            0 < started_ns <= stamp <= now_ns <= stamp + TURN_INPUT_MAX_AGE_NS[service])
 
-  def requested_direction(self, carstate, lateral_active: bool):
-    if not (self.enabled and lateral_active and not carstate.brakePressed and
-            TURN_STOPPED_SPEED < carstate.vEgo < self.lane_turn_value):
-      return TurnDirection.none
-    if not math.isfinite(carstate.steeringAngleDeg) or not math.isfinite(carstate.steeringTorque):
-      return TurnDirection.none
+  def select(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported=True):
+    self.update_params()
+    cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
+    if not cs.canValid or cs.canTimeout or not self.input_is_fresh(sm, 'carState', now_ns, device.startedMonoTime):
+      return current_desire
+    signal_desire = log.Desire.none
+    if cs.leftBlinker != cs.rightBlinker:
+      signal_desire = log.Desire.turnLeft if cs.leftBlinker else log.Desire.turnRight
+    if self.signal_desire != signal_desire:
+      self.signal_desire = signal_desire
+      self.reset_stop()
+      self.delivered_turn = self.interrupted_turn = log.Desire.none
+    if cs.standstill:
+      self.delivered_turn = self.interrupted_turn = log.Desire.none
+      self.signal_stop_hold = False
+      self.signal_stop_completed = signal_desire != log.Desire.none
 
-    left = carstate.leftBlinker and not carstate.rightBlinker and not carstate.leftBlindspot
-    right = carstate.rightBlinker and not carstate.leftBlinker and not carstate.rightBlindspot
-    if left and not (carstate.steeringPressed and carstate.steeringTorque < 0.):
-      return TurnDirection.turnLeft
-    if right and not (carstate.steeringPressed and carstate.steeringTorque > 0.):
-      return TurnDirection.turnRight
-    return TurnDirection.none
+    signaling = cs.leftBlinker or cs.rightBlinker
+    if not self.enabled:
+      self.applied = False
+    elif not signaling and current_desire == log.Desire.none:
+      self.applied = True
 
-  def cancel_invalid_turn(self, carstate, lateral_active: bool) -> None:
-    requested = self.requested_direction(carstate, lateral_active)
-    sign = 1 if self.turn_direction == TurnDirection.turnLeft else -1
-    if (requested != self.armed_direction or
-        (self.turn_direction != TurnDirection.none and sign * carstate.steeringAngleDeg <= TURN_END_ANGLE)):
-      self.reset()
+    if not self.applied or not supported:
+      self.reset_stop()
+      return current_desire
+    if (current_desire != log.Desire.none or not cc.latActive or cs.standstill or
+        str(cs.gearShifter) != 'drive' or not math.isfinite(cs.vEgo) or cs.vEgo >= self.lane_turn_value or not device.started):
+      return current_desire
+    if not all(self.input_is_fresh(sm, service, now_ns, device.startedMonoTime) for service in TURN_INPUT_MAX_AGE_NS):
+      return current_desire
+    if not device.startedMonoTime <= plan.modelMonoTime <= sm.logMonoTime['longitudinalPlan']:
+      return current_desire
 
-  def update_lane_turn(self, carstate, lateral_active: bool, plan_end_speed: float,
-                       turn_probs: tuple[float, float] = (0., 0.)) -> None:
-    requested = self.requested_direction(carstate, lateral_active)
-    if requested == TurnDirection.none or (self.turn_direction == TurnDirection.none and requested == self.pulsed_direction):
-      self.reset()
-      return
-    if requested != self.armed_direction:
-      self.reset()
-      self.armed_direction = requested
+    # StarPilot clears the approach latch after a completed stop or when the signal is canceled.
+    if not signaling:
+      self.reset_stop()
+    elif model_stop or plan.shouldStop:
+      self.signal_stop_hold = True
+    elif self.signal_stop_completed:
+      self.reset_stop()
 
-    sign = 1 if requested == TurnDirection.turnLeft else -1
-    angle = sign * carstate.steeringAngleDeg
-    torque = sign * carstate.steeringTorque
-
-    if self.turn_direction != TurnDirection.none:
-      if angle <= TURN_END_ANGLE:
-        self.turn_direction = TurnDirection.none
-    elif (self.previous_angle is not None and carstate.steeringPressed and torque > 0 and
-          angle < TURN_START_ANGLE_MAX and angle - self.previous_angle >= TURN_START_ANGLE_STEP and
-          math.isfinite(plan_end_speed) and plan_end_speed >= MIN_PLAN_END_SPEED):
-      matching, opposite = turn_probs if sign > 0 else turn_probs[::-1]
-      confidence = matching if 0. <= opposite < matching <= 1. else 0.
-      low, high = TURN_CONFIDENCE_RANGE
-      progress = max(0., min(1., (confidence - low) / (high - low)))
-      conservative_angle, assisted_angle = TURN_START_ANGLE_DEGREES
-      entry_angle = conservative_angle + progress * (assisted_angle - conservative_angle)
-      # Model agreement can lower the entry angle. Movement driven by the driver is still required.
-      if angle >= entry_angle:
-        self.turn_direction = requested
-
-    self.previous_angle = angle
+    if (self.signal_stop_hold or signal_desire == self.interrupted_turn or
+        not turn_drives_on(cs.vEgo, plan_end_speed)):
+      return current_desire
+    if cs.leftBlinker and not cs.leftBlindspot:
+      return log.Desire.turnLeft
+    if cs.rightBlinker and not cs.rightBlindspot:
+      return log.Desire.turnRight
+    return current_desire

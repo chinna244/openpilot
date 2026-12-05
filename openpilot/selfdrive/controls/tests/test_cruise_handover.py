@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import custom, log, messaging
+import openpilot.selfdrive.controls.lib.longitudinal_planner as LP
 from opendbc.car import structs
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, A_CRUISE_MIN, GAS_COAST_ACCEL, \
-  HILL_COAST_BAND, HILL_COAST_DRIFT, HILL_COAST_EXIT_JERK
+  HILL_COAST_BAND, HILL_COAST_DRIFT, HILL_COAST_EXIT_JERK, HILL_COAST_SLA_MATCH, SLA_SOURCE
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import SCC_SOURCES, LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
@@ -922,3 +923,167 @@ def test_a_gas_release_under_the_set_speed_does_not_start_one_while_handing_over
   for i in range(1, 12):
     p.update(build_sm(a_ego=-0.6, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.05 + 0.03 * i))
     assert p.gas_return and not p.hill_coast
+
+
+@pytest.fixture
+def sla(monkeypatch):
+  """SLA owning the plan `under` m/s under the set speed (None: off)."""
+  orig = LongitudinalPlannerSP.update_targets
+  state = {'under': None}
+
+  def with_sla(self, sm, v_ego, a_target, v_cruise):
+    out = orig(self, sm, v_ego, a_target, v_cruise)
+    if state['under'] is None:
+      return out
+    self.source = SLA_SOURCE
+    return v_cruise - state['under'], out[1]
+  monkeypatch.setattr(LongitudinalPlannerSP, 'update_targets', with_sla)
+  return state
+
+
+@pytest.mark.parametrize("under", [0.003, 0.006, HILL_COAST_SLA_MATCH - 0.01])  # a tie goes to cruise
+def test_sla_asking_the_set_speed_hill_coasts_like_cruise(sla, under):
+  # route 00000045 seg 3: SLA 30.00 mph (25 limit + 5) vs set 30.01 mph owned the plan; -0.19 held 30.0-30.5 downhill
+  sla['under'] = under
+  p = planner()
+  kph = roll_over(p, 1.0)
+  assert p.hill_coast
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+    assert p.hill_coast and sent(p) >= HILL_COAST_DRIFT - 1e-6
+
+
+def test_sla_under_the_set_speed_brakes_as_before_never_hill_coasts(sla):
+  sla['under'] = HILL_COAST_SLA_MATCH + 0.01  # a real lower limit
+  p, ref = planner(), planner(NoHillPlanner)
+  for q in (p, ref):
+    kph = roll_over(q, 1.0)
+  for _ in range(int(3.0 / p.dt)):
+    for q in (p, ref):
+      q.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+    assert not p.hill_coast and sent(p) == pytest.approx(sent(ref), abs=1e-6)
+
+
+def test_a_lower_limit_mid_coast_ends_it_down_the_exit_ramp(sla):
+  sla['under'] = 0.006
+  p = planner()
+  kph = roll_over(p, 1.0)
+  for _ in range(40):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  assert p.hill_coast
+  sla['under'] = 3.0  # the limit drops 25 -> 20 under the car
+  prev = sent(p)
+  for _ in range(30):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+    assert not p.hill_coast
+    assert prev - sent(p) <= HILL_COAST_EXIT_JERK * p.dt + 1e-6
+    prev = sent(p)
+  assert p.a_hill_exit is None and sent(p) == pytest.approx(p.a_cruise, abs=1e-6)
+
+
+def test_sla_at_the_set_speed_eases_out_without_a_step(sla):
+  sla['under'] = 0.006
+  p = planner()
+  kph = roll_over(p, HILL_COAST_BAND + 0.4)
+  prev = sent(p)
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + HILL_COAST_BAND + 0.4))
+    assert abs(sent(p) - prev) <= np.interp(V_EGO + HILL_COAST_BAND + 0.4, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+  for _ in range(int(3.0 / p.dt)):  # back at the set speed
+    p.update(build_sm(a_ego=-0.3, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO - 0.05))
+    assert abs(sent(p) - prev) <= np.interp(V_EGO - 0.05, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+  assert not p.hill_coast
+
+
+def test_sla_at_the_set_speed_eases_out_of_a_drift_without_a_step(sla):
+  sla['under'] = 0.006
+  p = planner()
+  kph = roll_over(p, 1.0)
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+  assert p.hill_coast
+  prev = sent(p)
+  for i in range(int(3.0 / p.dt)):  # rolls back under the set speed
+    v = max(V_EGO + 1.0 - 0.1 * (i + 1), V_EGO - 0.3)
+    p.update(build_sm(a_ego=-0.3, v_cruise_kph=kph, model_a=0.5, v_ego=v))
+    assert abs(sent(p) - prev) <= np.interp(v, [0., 10.], [1.6, 1.2]) * p.dt + 1e-6
+    prev = sent(p)
+  assert not p.hill_coast
+
+
+def test_a_hill_coast_armed_on_cruise_keeps_going_when_sla_at_the_set_speed_takes_over(sla):
+  # route 00000045: SLA 30.00 mph under a 30.01 mph set speed reads as a lowered set speed unless measured from the set speed
+  p = planner()
+  kph = roll_over(p, 1.0)
+  assert p.hill_coast
+  sla['under'] = 0.006
+  for _ in range(int(3.0 / p.dt)):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 1.0))
+    assert p.hill_coast and sent(p) >= HILL_COAST_DRIFT - 1e-6
+
+
+@pytest.mark.parametrize("v", [6., 13.4, 25., 33.])
+def test_sla_ramping_down_to_a_lower_limit_ends_the_coast_without_a_step(sla, v):
+  # the SLA mirror lowers its plan target at 0.35 m/s^2 toward a lower limit
+  sla['under'] = 0.006
+  p = planner()
+  kph = v * 3.6
+  for _ in range(60):
+    p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=v - 0.3))
+  for i in range(1, 41):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=v + 1.0 * i / 40))
+  for _ in range(40):
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=v + 1.0))
+  assert p.hill_coast
+  prev = sent(p)
+  for i in range(int(6.0 / p.dt)):
+    sla['under'] = min(0.006 + 0.35 * p.dt * (i + 1), 2.2)
+    p.update(build_sm(a_ego=0.2, v_cruise_kph=kph, model_a=0.5, v_ego=v + 1.0))
+    assert prev - sent(p) <= HILL_COAST_EXIT_JERK * p.dt + 1e-6
+    prev = sent(p)
+  assert not p.hill_coast and p.a_settle is None and p.a_hill_exit is None and sent(p) == pytest.approx(p.a_cruise, abs=1e-6)
+
+
+def _old_vs_new(sla, monkeypatch, drive):
+  out = []
+  for old in (False, True):
+    with monkeypatch.context() as m:
+      if old:
+        m.setattr(LP, 'HILL_COAST_SLA_MATCH', -1.)  # never at the set speed: the planner before SLA hill coasting
+      out.append(drive())
+  return out
+
+
+def test_sla_at_the_set_speed_leaves_the_engage_settle_as_before(sla, monkeypatch):
+  # review: the settle branch kept the engage settle running under SLA at the set speed (-0.15 held where it braked)
+  def drive():
+    sla['under'] = None
+    p, kph, out = planner(), V_EGO * 3.6, []
+    for _ in range(10):
+      p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, enabled=False, v_ego=V_EGO + 0.5))
+    for i in range(60):
+      sla['under'] = 0.006 if i >= 10 else None
+      p.update(build_sm(a_ego=-0.4, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 0.5))
+      out.append(sent(p))
+    return out
+  new, old = _old_vs_new(sla, monkeypatch, drive)
+  assert new == pytest.approx(old, abs=1e-9)
+
+
+def test_sla_at_the_set_speed_leaves_the_gas_coast_as_before(sla, monkeypatch):
+  def drive():
+    sla['under'] = None
+    p, kph, out = planner(), V_EGO * 3.6, []
+    for _ in range(40):
+      p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO))
+    for _ in range(20):
+      p.update(build_sm(a_ego=0.3, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 2.0, gas=True, override=True))
+    for i in range(60):
+      sla['under'] = 0.006 if i >= 10 else None
+      p.update(build_sm(a_ego=0.0, v_cruise_kph=kph, model_a=0.5, v_ego=V_EGO + 2.0))
+      out.append(sent(p))
+    return out
+  new, old = _old_vs_new(sla, monkeypatch, drive)
+  assert new == pytest.approx(old, abs=1e-9)
