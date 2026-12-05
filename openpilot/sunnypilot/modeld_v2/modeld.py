@@ -41,7 +41,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import model_plan_stops
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, TURN_DIRECTIONS, TURN_PLAN_MAX_AGE_NS, TurnDirection
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
 
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
@@ -357,7 +357,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP", JETSON_GPS_SERVICE] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+                  "carControl", "controlsState", "lateralDelay", "longitudinalPlan"])
 
   publish_state = PublishState()
   chestnut_state = None
@@ -393,6 +393,10 @@ def main(demo=False):
   jetson_gps = JetsonGps()
 
   DH = DesireHelper()
+  turn = LaneTurnController()
+  prev_turn_plan_end_speed = None
+  prev_turn_model_stop = False
+  prev_turn_model_time_ns = 0
   meta_constants = load_meta_constants()
   RELC = RoadEdgeLaneChangeController()
 
@@ -430,9 +434,14 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    turn_inputs_ready = DH.turn_inputs_ready(sm, time.monotonic())
-    model_desire = DH.desire_for_model(sm['carState'], sm['carControl'].latActive, turn_inputs_ready=turn_inputs_ready)
-    desire = DH.desire
+    turn_now_ns = time.monotonic_ns()
+    turn_model_fresh = 0 < prev_turn_model_time_ns <= turn_now_ns <= prev_turn_model_time_ns + TURN_PLAN_MAX_AGE_NS
+    if not turn_model_fresh:
+      turn.record_model_result(log.Desire.none, valid=False)
+    model_desire = turn.select(sm, turn_now_ns, DH.desire, model_stop=turn_model_fresh and prev_turn_model_stop,
+                               plan_end_speed=prev_turn_plan_end_speed if turn_model_fresh else None,
+                               supported=model.constants.DESIRE_LEN == 8)
+    desire = model_desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -512,8 +521,12 @@ def main(demo=False):
     model_handed_over = jetlink_adapter.handed_over(model)
     if model_handed_over:
       run_count, frame_drop_ratio = 0, 0.
+    if model_output is None:
+      turn.record_model_result(log.Desire.none, valid=False)
     if model_output is None or model_handed_over:
-      DH.abort_model_turn()
+      prev_turn_plan_end_speed = None
+      prev_turn_model_stop = False
+      prev_turn_model_time_ns = 0
       desire = DH.desire
 
     if model_output is not None:
@@ -542,15 +555,16 @@ def main(demo=False):
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
       plan_v = modelv2_send.modelV2.velocity.x
-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge,
-                desire_prediction=modelv2_send.modelV2.meta.desirePrediction,
-                plan_end_speed=plan_v[len(plan_v) - 1] if len(plan_v) else float('nan'),
-                plan_should_stop=modelv2_send.modelV2.action.shouldStop or model_plan_stops(modelv2_send.modelV2.velocity),
-                turn_inputs_ready=turn_inputs_ready and modelv2_send.valid and not model_handed_over)
+      turn_model_valid = modelv2_send.valid and not model_handed_over
+      prev_turn_plan_end_speed = plan_v[len(plan_v) - 1] if len(plan_v) and turn_model_valid else None
+      prev_turn_model_stop = turn_model_valid and modelv2_send.modelV2.action.shouldStop
+      prev_turn_model_time_ns = turn_now_ns if turn_model_valid else 0
+      turn.record_model_result(model_desire, valid=modelv2_send.valid, interrupted=model_handed_over)
+      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
-      mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.laneTurnDirection = TURN_DIRECTIONS.get(model_desire, TurnDirection.none)
       settings.blendful.fill(mdv2sp_send.modelDataV2SP)
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction

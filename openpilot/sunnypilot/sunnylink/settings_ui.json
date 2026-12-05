@@ -2770,7 +2770,7 @@
               "key": "LaneTurnDesire",
               "widget": "toggle",
               "title": "Use Lane Turn Desires",
-              "description": "If you are driving at 20 mph (32 km/h) or below and have your blinker on, the car will plan a turn in that direction at the nearest drivable path. This prevents situations (like at red lights) where the car might plan the wrong turn direction."
+              "description": "Below the selected speed, the turn signal can cue the model before you steer. The car must be moving and the speed plan must allow it to continue."
             },
             {
               "key": "LaneTurnValue",
