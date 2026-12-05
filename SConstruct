@@ -270,6 +270,7 @@ Export('messaging')
 
 
 # Build other submodules
+os.makedirs(Dir("#panda/board/obj").abspath, exist_ok=True)
 SConscript(['panda/SConscript'])
 
 # Build rednose library
