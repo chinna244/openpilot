@@ -35,6 +35,7 @@ ROOT = Path(os.environ.get("SIGN_VISION_DIR", "/data/sign_vision"))
 SITE = ROOT / "site-packages"
 MODELS = ROOT / "models"
 PREV = ROOT / "models.prev"
+KEEP = ROOT / "models.keep"  # never replaced: the set replayed and checked by hand
 STATUS = ROOT / "fetch_status.json"
 
 PROJECT = "StarPilotHQ/starpilot"
@@ -55,6 +56,16 @@ FILES: dict[str, tuple[int, dict[str, tuple[int, ...]]] | None] = {
   "traffic_signs_us_detector.onnx": (256, {"output0": (1, 5, 1344), "stop/output0": (1, 5, 4096)}),
   "traffic_sign_identity.onnx": (64, {"stop_face_logit": (1, 1)}),
   "traffic_sign_identity.LICENSE": None,
+}
+
+# StarPilot blob ids of the set on the C4 2026-12-05 (stable 2026-11-30), replayed on route 18 against the
+# previous set with identical sign and STOP reads. Restoring it by hand: cp models.keep/* models/
+KEEP_BLOBS = {
+  "speed_limit_us_detector.onnx": "fbfaaaa4056eda915bbaab8d61244de8d062b283",
+  "speed_limit_us_value_classifier.onnx": "8ab5b7b722bbe240a6009f8e135abcf734c0d4fe",
+  "traffic_signs_us_detector.onnx": "842e1f0a1c8ee554b8af50f2feb62bfc55904363",
+  "traffic_sign_identity.onnx": "29324f6f115732acfcaf0cdda88636d4ad5889f9",
+  "traffic_sign_identity.LICENSE": "5d731d70054489976f2f7eb9b53b935e5462f990",
 }
 
 FIRST_CHECK = 60.0  # s after start
@@ -156,6 +167,21 @@ def install_set(new: dict[str, bytes]) -> None:
         os.replace(Path(tmp) / name, MODELS / name)
 
 
+def ensure_keep() -> list[str]:
+  """Fill models.keep/ with KEEP_BLOBS (after a reflash, say). Only missing or damaged files are written."""
+  KEEP.mkdir(parents=True, exist_ok=True)
+  written = []
+  for name, blob in KEEP_BLOBS.items():
+    path = KEEP / name
+    if path.is_file() and git_blob_id(path.read_bytes()) == blob:
+      continue
+    tmp = KEEP / f".{name}.tmp"
+    tmp.write_bytes(download(blob))
+    os.replace(tmp, path)
+    written.append(name)
+  return written
+
+
 def check() -> dict:
   """One full pass. Changed files are replaced together or not at all."""
   result: dict = {"ref": MODEL_REF, "at": datetime.now(UTC).isoformat(), "files": {}}
@@ -166,6 +192,11 @@ def check() -> dict:
   if not have_cv2():
     install_opencv()
     result["opencv"] = "installed"
+  try:
+    result["keep"] = ensure_keep() or "complete"
+  except Exception as e:  # the kept set must never block the update
+    result["keep"] = f"incomplete: {e}"
+    cloudlog.exception("sign_vision_fetch: models.keep")
   remote = remote_files()
   changed = {}
   for name in FILES:

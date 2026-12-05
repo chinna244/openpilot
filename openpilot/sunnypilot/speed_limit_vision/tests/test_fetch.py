@@ -32,6 +32,7 @@ def f(tmp_path, monkeypatch):
   mod = importlib.reload(fetch_mod)
   monkeypatch.setattr(mod, "have_cv2", lambda: True)
   monkeypatch.setattr(mod, "check_model", lambda path, size, outputs: None)
+  monkeypatch.setattr(mod, "KEEP_BLOBS", {})  # keep tests set their own
   (tmp_path / "models").mkdir()
   yield mod
   monkeypatch.delenv("SIGN_VISION_DIR")
@@ -211,3 +212,34 @@ def test_reader_files_match_reader_paths():
     pytest.skip("reader needs cv2 (SIGN_VISION_DIR)")
   for path in (slv.US_DETECTOR_MODEL_PATH, slv.US_CLASSIFIER_MODEL_PATH, slv.STOP_DETECTOR_MODEL_PATH, slv.STOP_IDENTITY_MODEL_PATH):
     assert path.name in fetch_mod.FILES
+
+
+def test_keep_set_filled_once_and_never_replaced(f, monkeypatch):
+  keep = {"speed_limit_us_detector.onnx": b"kept det"}
+  monkeypatch.setattr(f, "KEEP_BLOBS", {n: f.git_blob_id(d) for n, d in keep.items()})
+  calls = serve(monkeypatch, f, {"speed_limit_us_detector.onnx": b"newer det"},
+                served={f.git_blob_id(b"kept det"): b"kept det"})
+  res = f.check()
+  assert res["keep"] == ["speed_limit_us_detector.onnx"]
+  assert (f.KEEP / "speed_limit_us_detector.onnx").read_bytes() == b"kept det"
+  assert (f.MODELS / "speed_limit_us_detector.onnx").read_bytes() == b"newer det"
+  calls.clear()
+  assert f.check()["keep"] == "complete"
+  assert not [c for c in calls if "/blobs/" in c]  # nothing downloaded again
+  (f.KEEP / "speed_limit_us_detector.onnx").write_bytes(b"damaged")
+  f.check()
+  assert (f.KEEP / "speed_limit_us_detector.onnx").read_bytes() == b"kept det"
+
+
+def test_keep_failure_does_not_block_update(f, monkeypatch):
+  monkeypatch.setattr(f, "KEEP_BLOBS", {"speed_limit_us_detector.onnx": "0" * 40})
+  serve(monkeypatch, f, {"speed_limit_us_detector.onnx": b"det"}, served={"0" * 40: b"wrong"})
+  res = f.check()
+  assert res["keep"].startswith("incomplete")
+  assert res["files"]["speed_limit_us_detector.onnx"].startswith("updated")
+  assert not (f.KEEP / "speed_limit_us_detector.onnx").exists()
+
+
+def test_keep_blobs_cover_reader_files():
+  real = importlib.reload(fetch_mod)
+  assert set(real.KEEP_BLOBS) == set(real.FILES)
