@@ -1180,8 +1180,8 @@ const swRestarting = () => {
   return swRestart;
 };
 async function swAction(body, okText) {
-  try { const r = await api("/api/software", body); if (body.action === "install" || body.action === "rollback") swSaveRestart({ from: (sw || {}).GitCommit, boot: (sw || {}).boot, at: Date.now(), label: body.action === "install" ? "Installing Update" : "Rolling Back" }); sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
-  catch (e) { if (e.data && e.data.software) { sw = e.data.software; swListeners.forEach((f) => f()); } toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
+  try { const r = await api("/api/software", body); if (body.action === "install" || body.action === "rollback") swSaveRestart({ from: (sw || {}).GitCommit, boot: (sw || {}).boot, at: Date.now(), label: body.action === "install" ? "Installing Update" : "Rolling Back" }); sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); return true; }
+  catch (e) { if (e.data && e.data.software) { sw = e.data.software; swListeners.forEach((f) => f()); } toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); return false; }
 }
 function softwareView(panel) {
   const v = makeView("Software", "Settings");
@@ -1199,6 +1199,8 @@ function softwareView(panel) {
   }
   const msg = h("div", { class: "foot" }); v.append(msg);
   let lastPhase = null, lastSig = "";
+  // "Check for Newer Version" tapped on a downloaded update: once that check ends with nothing newer, say so instead of offering the button again
+  let swCheck = null;
 
   const infoRow = (title, value, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, title)), h("div", { class: "val" }, value), extra || null);
   const navRow = (title, value, onClick, red) => { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: red ? "color:var(--red)" : null }, title)), value ? h("div", { class: "val" }, value) : null, h("span", { class: "chev", html: CHEV })); r.addEventListener("click", onClick); return r; };
@@ -1224,8 +1226,13 @@ function softwareView(panel) {
         b.className = "btn secondary"; b.style.marginTop = "10px"; if (off) b.textContent = "Install Downloaded";
         kids.push(h("div", { class: "hmeta", style: "color:var(--accent)" }, i > 0 ? `Newer version available: ${i} more change${i > 1 ? "s" : ""}` : "Newer version available"), dl, b);
       } else {
-        const chk = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Check for Newer Version"); chk.addEventListener("click", () => swAction({ action: "check" }));
-        kids.push(b, chk);
+        const c = swCheck && nd && swCheck.commit === nd.commit ? swCheck : null;
+        if (c && c.done) kids.push(b, h("div", { class: "hmeta", style: "margin-top:10px" }, `No newer version. This is the latest (checked ${new Date(c.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}).`));
+        else {
+          const chk = h("button", { class: "btn secondary", style: "margin-top:10px", disabled: !!c }, c ? "Checking…" : "Check for Newer Version");
+          chk.addEventListener("click", () => { swCheck = { commit: nd ? nd.commit : "", at: Date.now(), result: x.UpdaterCheckResult, seen: false, done: false }; lastSig = ""; render(); swAction({ action: "check" }).then((ok) => { if (!ok) { swCheck = null; lastSig = ""; render(); return; } if (!swCheck.seen && sw && sw.UpdaterCheckResult === swCheck.result && swPhase(sw) !== "checking") setTimeout(() => { if (swCheck) { swCheck.done = true; lastSig = ""; render(); } }, 20000); }); });
+          kids.push(b, chk);
+        }
       }
     } else if (phase === "available") {
       const b = h("button", { class: "btn", disabled: !x.IsOffroad }, x.IsOffroad ? "Download Update" : "Park to Download"); b.addEventListener("click", () => swAction({ action: "download" }));
@@ -1278,7 +1285,8 @@ function softwareView(panel) {
   function render() {
     const x = sw; const phase = swPhase(x);
     if (!x) { renderHero({}, "loading"); return; }
-    const sig = JSON.stringify([!!swRestarting(), phase, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
+    if (swCheck && !swCheck.done) { if (phase === "checking") swCheck.seen = true; else if (phase === "ready" && (swCheck.seen || x.UpdaterCheckResult !== swCheck.result)) swCheck.done = true; }
+    const sig = JSON.stringify([!!swRestarting(), phase, swCheck && swCheck.done, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.UpdaterFetchAvailable, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
     if (sig === lastSig) return; lastSig = sig;
     if (phase !== lastPhase) { hero.animate([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "ease-out" }); lastPhase = phase; }
     renderHero(x, phase);
