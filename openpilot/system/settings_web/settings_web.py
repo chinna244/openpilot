@@ -457,6 +457,32 @@ class App:
 
 APP: App | None = None
 HISTORY: SettingsHistory | None = None
+# Settings outside the settings list (Network/Cloud/Software pages, C4 screen) the history watches too.
+# key -> (title, None = undo puts the old value back, else where to change it: the param alone doesn't apply it)
+HISTORY_EXTRA = {
+  "SettingsWebHotspotAuto": ("Auto hotspot", None),  # AutoHotspot reads it every 2 s
+  "SettingsWebHotspotOn": ("Hotspot (last switch by hand)", "the Network page"),
+  "KonikUploadsEnabled": ("Konik backups", None),
+  "DisablePowerDown": ("Never power down", None),
+  "SunnylinkEnabled": ("sunnylink", "the C4 screen"),
+  "GsmApn": ("Mobile data APN", "the C4 screen"),
+  "GithubUsername": ("GitHub SSH user", "the C4 screen"),
+  "UpdaterTargetBranch": ("Update branch", "the Software page"),
+  "OsmLocationTitle": ("Offline map region", "the C4 screen"),
+  "MapboxToken": ("Mapbox token", "where you entered it"),
+  "SettingsWebCommaToken": ("comma login", "its Cloud drives page"),
+  "SettingsWebKonikToken": ("Konik login", "its Cloud drives page"),
+  "JetlinkWebPassword": ("Jetlink password", "the Jetlink page"),
+  "AssistNowToken": ("AssistNow token", "where you entered it"),
+}
+HISTORY_HIDDEN = frozenset({"MapboxToken", "SettingsWebCommaToken", "SettingsWebKonikToken", "JetlinkWebPassword", "AssistNowToken"})
+HISTORY_UNSET_OK = HISTORY_HIDDEN | {"GsmApn", "GithubUsername", "OsmLocationTitle"}  # not UpdaterTargetBranch: cleared every start
+HISTORY_BOOLS = ("SettingsWebHotspotAuto", "SettingsWebHotspotOn", "KonikUploadsEnabled", "DisablePowerDown", "SunnylinkEnabled")
+
+
+def history_value(key: str):
+  v = read_value(key)
+  return False if v is None and key in HISTORY_BOOLS else v  # never set = off, so the first switch-on counts
 PUSH: Push | None = None
 NOTIFIER: Notifier | None = None
 
@@ -827,6 +853,8 @@ def cloud_action(body: dict) -> tuple[bool, str, dict]:
     enabled = body.get("enabled")
     if not isinstance(enabled, bool):
       return False, "bad request", {}
+    if HISTORY:
+      HISTORY.mark(["KonikUploadsEnabled"], "phone")
     params.put_bool("KonikUploadsEnabled", enabled, block=True)  # what the C4's own Konik backups switch writes
     return True, f"Konik backups {'on' if enabled else 'off'}", {}
   if action == "token":
@@ -839,6 +867,8 @@ def cloud_action(body: dict) -> tuple[bool, str, dict]:
     token = token.strip().removeprefix("JWT ").strip().strip('"')
     if any(c.isspace() for c in token):
       return False, "That doesn't look like a token", {}
+    if HISTORY:
+      HISTORY.mark([key], "phone")
     if token:
       params.put(key, token, block=True)
     else:
@@ -1037,6 +1067,8 @@ def network_action(body: dict) -> tuple[bool, str]:
   """Hotspot / metered changes go to the C4 UI's WifiManager (selfdrive/ui/mici/.../phone_bridge.py)."""
   op, v = body.get("op"), body.get("value")
   if op == "auto" and isinstance(v, bool):  # read by phone_bridge's AutoHotspot every 2 s; needs no C4 screen request
+    if HISTORY:
+      HISTORY.mark(["SettingsWebHotspotAuto"], "phone")
     params.put_bool("SettingsWebHotspotAuto", v, block=True)
     return True, "Hotspot turns on by itself while driving" if v else "Hotspot stays as you set it"
   ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
@@ -1049,6 +1081,8 @@ def network_action(body: dict) -> tuple[bool, str]:
   with _write_lock:
     queue = [r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)][-4:]
     queue.append({"id": time.monotonic_ns(), "op": op, "value": v})
+    if op == "tethering" and HISTORY:  # the C4 screen saves the hand switch within a few seconds
+      HISTORY.mark(["SettingsWebHotspotOn"], "phone")
     params.put("SettingsWebNetRequest", queue, block=True)
   return True, {"tethering": f"Hotspot turning {'on' if v else 'off'}…", "band": f"Hotspot moving to {'5' if v == 'a' else '2.4'} GHz…",
                 "password": "Hotspot password changed. Rejoin with the new password.", "metered": "Wi-Fi usage updated"}[op]
@@ -1267,6 +1301,8 @@ def software_action(body: dict) -> tuple[bool, str]:
     branches = [b for b in (params.get("UpdaterAvailableBranches") or "").split(",") if b]
     if not isinstance(branch, str) or branch not in branches:
       return False, "Unknown branch"
+    if HISTORY:
+      HISTORY.mark(["UpdaterTargetBranch"], "phone")
     params.put("UpdaterTargetBranch", branch, block=True)
     params.remove("UpdaterTargetCommit")
     _signal_updater("SIGUSR1")
@@ -1685,13 +1721,21 @@ def history_keys() -> list[str]:
       APP.metadata()
     except Exception:
       cloudlog.exception("settings_web.history_keys")
-  return [k for k, e in APP._index.items() if not e["readonly"]] if APP and APP._index else []
+  keys = [k for k, e in APP._index.items() if not e["readonly"]] if APP and APP._index else []
+  return keys + [k for k in HISTORY_EXTRA if k not in keys] if keys else []
 
 
 def history_action(body: dict) -> tuple[bool, str]:
   e = HISTORY.get(body.get("id")) if HISTORY and body.get("action") == "undo" else None
   if not e:
     return False, "That change isn't in the history any more"
+  if e["key"] in HISTORY_EXTRA and e["key"] not in APP._index:
+    title, where = HISTORY_EXTRA[e["key"]]
+    if where:
+      return False, f"Change {title} on {where}"
+    HISTORY.mark([e["key"]], "undo")
+    params.put(e["key"], e["old"], block=True)
+    return True, f"{title}: set back"
   old, entry = e["old"], APP._index.get(e["key"])
   if entry and entry["item"].get("widget") == "toggle" and not isinstance(old, bool) and old in (0, 1):
     old = bool(old)  # toggles stored as INT params (BlinkerPauseLateralControl) are set with on/off
@@ -1865,7 +1909,8 @@ class Handler(BaseHTTPRequestHandler):
           return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})
         return self._json(HTTPStatus.OK, backup_export())
       if path == "/api/history":
-        return self._json(HTTPStatus.OK, {"entries": HISTORY.entries() if HISTORY else []})
+        return self._json(HTTPStatus.OK, {"entries": HISTORY.entries() if HISTORY else [],
+                                          "titles": {k: t for k, (t, _) in HISTORY_EXTRA.items()}})
       if path == "/api/report":
         route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
         from openpilot.system.loggerd import konik_queue
@@ -2046,7 +2091,7 @@ def main():
   APP = App()
   stop = threading.Event()
   from openpilot.common.hardware.hw import Paths
-  HISTORY = SettingsHistory(read_value, history_keys)
+  HISTORY = SettingsHistory(history_value, history_keys, HISTORY_HIDDEN, HISTORY_UNSET_OK)
   PUSH = Push()
   NOTIFIER = Notifier(PUSH)
   threading.Thread(target=HISTORY.loop, args=(stop,), daemon=True, name="history").start()

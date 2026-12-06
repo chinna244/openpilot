@@ -2044,7 +2044,7 @@ function historyView() {
   let data = null, sig = "";
   const load = async () => { try { data = await api("/api/history"); } catch (e) { if (!data) data = { error: errText(e) }; } render(); };
   const row = (e) => {
-    const title = keyTitles[e.key] || e.key;
+    const title = keyTitles[e.key] || data.titles?.[e.key] || e.key;
     const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, title), h("div", { class: "desc" }, `${fmtSetting(e.key, e.old)} → ${fmtSetting(e.key, e.new)}`)),
       h("div", { class: "val", style: "font-size:13px;text-align:right;line-height:1.35" }, new Date(e.t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), h("br"), SRC[e.source] || e.source));
     r.addEventListener("click", () => confirmSheet(`Undo “${title}”?`, `Sets it back to ${fmtSetting(e.key, e.old)}.`, "Undo", async () => {

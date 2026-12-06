@@ -174,6 +174,39 @@ class TestExtras(OpenpilotTestCase):
     assert ok, msg
     assert not self.params.get("BlinkerPauseLateralControl")
 
+  def test_history_extra_settings(self):
+    sw.HISTORY = hist = SettingsHistory(sw.history_value, sw.history_keys, sw.HISTORY_HIDDEN, sw.HISTORY_UNSET_OK)
+    self.params.remove("DisablePowerDown")
+    self.params.remove("JetlinkWebPassword")
+    self.params.put_bool("SettingsWebHotspotAuto", False, block=True)
+    self.params.put("MapboxToken", "pk.secret-one", block=True)
+    self.params.put("UpdaterTargetBranch", "develop", block=True)
+    hist.check()  # baseline
+    assert sw.network_action({"op": "auto", "value": True})[0]  # phone's Network page
+    self.params.put("MapboxToken", "pk.secret-two", block=True)
+    self.params.put("UpdaterTargetBranch", "some-branch", block=True)
+    self.params.put_bool("DisablePowerDown", True, block=True)  # never set before
+    self.params.put("JetlinkWebPassword", "first-pw", block=True)  # first sign-in
+    assert hist.check() == 5
+    es = {e["key"]: e for e in hist.entries()}
+    auto, tok, br = es["SettingsWebHotspotAuto"], es["MapboxToken"], es["UpdaterTargetBranch"]
+    assert (auto["old"], auto["new"], auto["source"]) == (False, True, "phone")
+    assert (tok["old"], tok["new"]) == ("set", "changed") and "secret" not in json.dumps(storage.load_json("history.json", {}))
+    ok, msg = sw.history_action({"action": "undo", "id": auto["id"]})
+    assert ok, msg
+    assert not self.params.get_bool("SettingsWebHotspotAuto")
+    hist.check()
+    assert hist.entries()[0]["key"] == "SettingsWebHotspotAuto" and hist.entries()[0]["source"] == "undo"
+    for e in (tok, br):  # logins and the update branch aren't set back from the history
+      assert not sw.history_action({"action": "undo", "id": e["id"]})[0]
+    assert self.params.get("UpdaterTargetBranch") == "some-branch"
+    assert (es["DisablePowerDown"]["old"], es["DisablePowerDown"]["new"]) == (False, True)
+    assert (es["JetlinkWebPassword"]["old"], es["JetlinkWebPassword"]["new"]) == ("not set", "set")
+    self.params.remove("JetlinkWebPassword")  # sign-out
+    self.params.remove("UpdaterTargetBranch")  # cleared at every start: not a change
+    assert hist.check() == 1 and hist.entries()[0]["new"] == "not set"
+    assert "first-pw" not in json.dumps(storage.load_json("history.json", {}))
+
   def test_history_records_before_the_phone_opens(self):
     app = sw.APP = sw.App()  # fresh start: nothing loaded the settings list yet
     assert app._schema is None

@@ -17,9 +17,11 @@ SKIP_KEYS = {"UpdateRequest"}  # written by the updater itself, not a setting ch
 
 
 class SettingsHistory:
-  def __init__(self, read_value, keys_fn):
+  def __init__(self, read_value, keys_fn, hidden=frozenset(), unset_ok=frozenset()):
     self._read = read_value
     self._keys_fn = keys_fn  # -> list of keys to watch (the app's settings, not status rows)
+    self._hidden = hidden  # logins: the change is recorded, never the value
+    self._unset_ok = unset_ok  # set <-> unset is a change too (sign-in/out, clearing a text setting)
     self._lock = threading.Lock()
     self._marks: dict[str, tuple[float, str]] = {}
     self._snap: dict | None = None
@@ -58,11 +60,14 @@ class SettingsHistory:
         if k not in self._snap:
           continue
         old = self._snap[k]
-        if old == v or old is None or v is None or k in SKIP_KEYS:  # unset <-> default isn't a change anyone made
+        if old == v or ((old is None or v is None) and k not in self._unset_ok) or k in SKIP_KEYS:  # unset <-> default isn't a change anyone made
           continue
         mt, src = self._marks.get(k, (-1e9, ""))
         source = src if now - mt < MARK_S else "c4"
-        self._entries.append({"id": self._next, "t": wall, "key": k, "old": old, "new": v, "source": source})
+        new = v
+        if k in self._hidden:
+          old, new = ("set" if old else "not set"), ("changed" if old and v else "set" if v else "not set")
+        self._entries.append({"id": self._next, "t": wall, "key": k, "old": old, "new": new, "source": source})
         self._next += 1
         added += 1
       self._snap = snap
