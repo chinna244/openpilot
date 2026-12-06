@@ -292,6 +292,26 @@ class TestSettingsWeb(OpenpilotTestCase):
     ok, msg, _ = sw.cloud_action({"action": "pair", "service": "comma"})
     assert not ok and "Already paired" in msg
 
+  def test_pair_unknown_state_checks_first(self, monkeypatch):
+    sw._paired.pop("comma", None)
+    monkeypatch.setattr(sw, "_api", lambda svc, path, user=False: (_ for _ in ()).throw(RuntimeError("offline")))
+    ok, msg, _ = sw.cloud_action({"action": "pair", "service": "comma"})
+    assert not ok and "Can't check" in msg  # unknown: no link handed out
+    monkeypatch.setattr(sw, "_api", lambda svc, path, user=False: {"is_paired": True})
+    ok, msg, _ = sw.cloud_action({"action": "pair", "service": "comma"})
+    assert not ok and "Already paired" in msg and sw._paired["comma"][1] is True
+
+  def test_token_with_jwt_prefix(self):
+    ok, msg, _ = sw.cloud_action({"action": "token", "service": "konik", "token": " JWT eyJhbGciOi.abc.def "})
+    assert ok, msg
+    assert self.params.get("SettingsWebKonikToken") == "eyJhbGciOi.abc.def"
+    assert not sw.cloud_action({"action": "token", "service": "konik", "token": "two words"})[0]
+
+  def test_sensitive_params_not_logged(self):
+    dont_log = set(self.params.all_keys(0x20))  # DONT_LOG (common/params.h); logger.cc copies every other param into initData
+    for k in ("SettingsWebNetRequest", "SettingsWebNetStatus", "SettingsWebKonikToken", "SettingsWebCommaToken", "MapboxToken"):
+      assert k.encode() in dont_log or k in dont_log, k
+
   # ---- network / hotspot ----
   def test_network_action_and_bridge(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
@@ -408,6 +428,23 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert sw.device_action({"action": "reboot"})[0] and self.params.get_bool("DoReboot")
     assert sw.device_action({"action": "poweroff"})[0] and self.params.get_bool("DoShutdown")
 
+  def test_forced_offroad_with_ignition_is_not_parked(self):
+    # offroad mode while driving: IsOffroad is true but the ignition is on
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.app.device_stats = {"t": sw.time.monotonic(), "ignition": True}
+    assert not sw.parked() and self.app.engaged()  # no selfdriveState in offroad mode: fail closed
+    assert not sw.device_action({"action": "reboot"})[0] and not self.params.get_bool("DoReboot")
+    self.params.put_bool("UpdateAvailable", True, block=True)
+    assert not sw.software_action({"action": "install"})[0] and not self.params.get_bool("DoReboot")
+    ok, msg = self.app.set_value("JoystickDebugMode", True)
+    assert not ok and "car off" in msg and not self.params.get_bool("JoystickDebugMode")
+    assert not self.app.set_value("AdbEnabled", True)[0]
+    self.app.device_stats["ignition"] = False
+    assert sw.parked() and not self.app.engaged()
+    assert self.app.set_value("JoystickDebugMode", True)[0]
+    self.app.device_stats["t"] -= sw.IGNITION_STALE_S + 1  # unknown ignition: IsOffroad decides
+    assert sw.parked()
+
   # ---- diagnostics ----
   def test_recent_errors(self, monkeypatch):
     import tempfile
@@ -422,6 +459,16 @@ class TestSettingsWeb(OpenpilotTestCase):
     (tmp_path / "swaglog.0000000002").write_text("\n".join([rec(30, "warn only", 2), rec(40, "same", 3), rec(40, "same", 4), rec(50, "newest", 5)]) + "\n")
     out = sw.recent_errors()
     assert [e["msg"] for e in out] == ["newest", "same", "old"]  # newest first, warnings skipped
+    reads = []
+    real_open = open
+    import builtins
+    monkeypatch.setattr(builtins, "open", lambda f, *a, **k: (reads.append(str(f)), real_open(f, *a, **k))[1])
+    assert [e["msg"] for e in sw.recent_errors()] == ["newest", "same", "old"]
+    assert not any("swaglog" in r for r in reads)  # unchanged files come from the cache
+    with real_open(tmp_path / "swaglog.0000000002", "a") as fh:
+      fh.write(rec(40, "appended", 6) + "\n")
+    assert sw.recent_errors()[0]["msg"] == "appended" and [r for r in reads if "swaglog" in r] == [str(tmp_path / "swaglog.0000000002")]
+    monkeypatch.setattr(builtins, "open", real_open)
     assert out[1]["count"] == 2 and out[0]["exc"].endswith("boom")
     self.app.procs = (sw.time.monotonic(), [{"name": "ui", "running": True, "should": True, "exit": 0},
                                              {"name": "navd", "running": False, "should": True, "exit": 1}])
@@ -542,3 +589,18 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert sw.drive_info("comma", "0123456789abcdef|unknown") is None
     assert sw.maps_action({"token": ""})[0] and sw.mapbox_token() == ""
     assert sw.drive_info("comma", route["fullname"])["places"] is None  # no token: no Mapbox requests
+
+  def test_cached_single_fetch(self):
+    calls, gate = [], threading.Event()
+
+    def slow():
+      calls.append(1)
+      gate.wait(2)
+      return "v"
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(sw._cached(("t", "x"), 60, slow))) for _ in range(4)]
+    [t.start() for t in ts]
+    time.sleep(0.2)
+    gate.set()
+    [t.join() for t in ts]
+    assert out == ["v"] * 4 and len(calls) == 1

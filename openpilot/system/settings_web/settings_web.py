@@ -75,6 +75,8 @@ PHONE_CONFIRM = {
   "EnableGithubRunner": "Lets GitHub run jobs on the C4.",
 }
 ENGAGED_STALE_S = 1.5
+IGNITION_STALE_S = 5.0
+CONTROLS_PERIOD_S = 0.1  # watch_controls wakes at most ~10x/s; carState/selfdriveState arrive at 100 Hz
 # cellular interfaces: never serve them (a carrier 10.x address is "private" too)
 CELLULAR_IFACE_PREFIXES = ("rmnet", "wwan", "ccmni", "rev_rmnet", "qmapmux")
 
@@ -333,6 +335,7 @@ class App:
         sm = messaging.SubMaster(["selfdriveState", "selfdriveStateSP", "carState", "modelManagerSP", "deviceState", "pandaStates", "managerState"])
         while not stop.is_set():
           sm.update(500)
+          stop.wait(CONTROLS_PERIOD_S)
           if sm.updated["deviceState"] or sm.updated["pandaStates"]:
             self.device_stats = self._device_stats(sm["deviceState"], sm["pandaStates"], sm.recv_time["deviceState"])
           if sm.updated["modelManagerSP"]:
@@ -350,9 +353,17 @@ class App:
         cloudlog.exception("settings_web.watch_controls")
         stop.wait(5.0)
 
+  def ignition(self) -> bool | None:
+    """Car ignition from pandaStates; None when unknown (no panda or stale)."""
+    st = self.device_stats
+    if not st or time.monotonic() - st["t"] > IGNITION_STALE_S:
+      return None
+    return st.get("ignition")
+
   def engaged(self) -> bool:
-    """openpilot engaged OR MADS steering OR stock cruise. Car on with no fresh selfdriveState: assume engaged (fail closed)."""
-    if params.get_bool("IsOffroad"):
+    """openpilot engaged OR MADS steering OR stock cruise. Car on with no fresh selfdriveState: assume engaged (fail closed).
+    Forced offroad mode with the ignition on is not parked: selfdriveState is absent, so it fails closed too."""
+    if parked():
       return False
     if time.monotonic() - self._ctl_t > ENGAGED_STALE_S:
       return True
@@ -405,14 +416,15 @@ class App:
     with _write_lock:
       ctx = {"values": {k: read_value(k) for k in self._keys}, "caps": caps}
       ctx["values"]["IsEngaged"] = engaged = self.engaged()
+      busy = "Disengage first" if not ctx["values"].get("IsOffroad") else "Turn the car off first"
       if not all(rules_ok(g, ctx) for g in entry["gates"]):
-        return False, "Disengage first" if engaged else "Not available right now"
+        return False, busy if engaged else "Not available right now"
       if (key in ONROAD_CYCLE_PARAMS or key in PHONE_NOT_ENGAGED) and engaged:
-        return False, "Disengage first"
+        return False, busy
       ok, norm = validate_value(entry["item"], value, ctx)
       if not ok:
         return False, norm
-      if key == "AdbEnabled" and norm and not ctx["values"].get("IsOffroad"):
+      if key == "AdbEnabled" and norm and not parked():
         return False, "Turn the car off first (ADB shares the USB port with Jetlink)"
       if key in EXCLUSIVE_MODES and norm:
         for other in EXCLUSIVE_MODES:
@@ -434,10 +446,17 @@ class App:
 APP: App | None = None
 
 
+def parked() -> bool:
+  """Offroad and the ignition not on. Offroad mode (OffroadModeRequested) sets IsOffroad while driving; ignition catches that.
+  Unknown ignition (panda down) falls back to IsOffroad so a stuck C4 can still be restarted."""
+  return params.get_bool("IsOffroad") and not (APP and APP.ignition())
+
+
 # ---------- cloud: Konik and comma connect ----------
 
 ONLINE_PING_S = 80.0  # athena pings about every minute
 DRIVES_TTL_S = 8.0
+DRIVES_TTL_ONROAD_S = 60.0  # stat + xattr on every file: rarer while driving
 _drives_cache: tuple[float, list] = (-1e9, [])
 
 
@@ -451,7 +470,7 @@ def _ping_age(key: str) -> float | None:
 def scan_drives(limit: int = 60) -> list[dict]:
   """Routes on the C4, newest first, with how much of each reached Konik and comma connect."""
   global _drives_cache
-  if time.monotonic() - _drives_cache[0] < DRIVES_TTL_S:
+  if time.monotonic() - _drives_cache[0] < (DRIVES_TTL_S if params.get_bool("IsOffroad") else DRIVES_TTL_ONROAD_S):
     return _drives_cache[1]
   from openpilot.common.hardware.hw import Paths
   from openpilot.system.loggerd import konik_queue
@@ -512,15 +531,28 @@ _remote_cache: dict = {}
 _remote_lock = threading.Lock()
 
 
+_key_locks: dict = {}
+
+
 def _cached(key, ttl, fn):
+  """TTL cache; concurrent misses on one key share a single fetch."""
+  def hit():
+    with _remote_lock:
+      h = _remote_cache.get(key)
+      return h if h and time.monotonic() - h[0] < ttl else None
+  h = hit()
+  if h:
+    return h[1]
   with _remote_lock:
-    hit = _remote_cache.get(key)
-    if hit and time.monotonic() - hit[0] < ttl:
-      return hit[1]
-  val = fn()
-  with _remote_lock:
-    _remote_cache[key] = (time.monotonic(), val)
-  return val
+    klock = _key_locks.setdefault(key, threading.Lock())
+  with klock:
+    h = hit()  # another request may have fetched it while we waited
+    if h:
+      return h[1]
+    val = fn()
+    with _remote_lock:
+      _remote_cache[key] = (time.monotonic(), val)
+    return val
 
 
 def _api(svc: str, path: str, user: bool = False):
@@ -774,9 +806,11 @@ def cloud_action(body: dict) -> tuple[bool, str, dict]:
     if svc not in ("konik", "comma"):
       return False, "bad request", {}
     key = "SettingsWebKonikToken" if svc == "konik" else "SettingsWebCommaToken"
-    if not isinstance(token, str) or len(token) > 4096 or any(c.isspace() for c in token.strip()):
+    if not isinstance(token, str) or len(token) > 4096:
       return False, "That doesn't look like a token", {}
-    token = token.strip().removeprefix("JWT ").strip('"')
+    token = token.strip().removeprefix("JWT ").strip().strip('"')
+    if any(c.isspace() for c in token):
+      return False, "That doesn't look like a token", {}
     if token:
       params.put(key, token, block=True)
     else:
@@ -787,8 +821,16 @@ def cloud_action(body: dict) -> tuple[bool, str, dict]:
     return True, "Login saved" if token else "Login removed", {}
   if action == "pair":
     service = body.get("service")
-    if service in ("konik", "comma") and _paired.get(service, (0, None))[1] is True:
-      return False, "Already paired", {}
+    if service in ("konik", "comma"):
+      state = _paired.get(service, (0, None))[1]
+      if state is None:  # unknown (offline or just started): check now rather than hand out a link
+        try:
+          state = bool(_api(service, "v1.1/devices/{dongle}").get("is_paired"))
+          _paired[service] = (time.monotonic(), state)
+        except Exception:
+          return False, "Can't check pairing right now. Try again when the C4 is online.", {}
+      if state:
+        return False, "Already paired", {}
     try:
       if service == "konik":
         from openpilot.common.api.konik import pairing_url
@@ -1126,7 +1168,7 @@ def _text(v):
 
 
 def software_state() -> dict:
-  out = {}
+  out = {"boot": _boot_id()}
   for k in SOFTWARE_KEYS:
     try:
       out[k] = _text(params.get(k))
@@ -1148,7 +1190,7 @@ def _signal_updater(sig: str) -> bool:
 
 def software_action(body: dict) -> tuple[bool, str]:
   action = body.get("action")
-  offroad = params.get_bool("IsOffroad")
+  offroad = parked()
   if action in ("check", "download") and params.get_bool("DisableUpdates"):
     return False, "Updates are turned off (Disable Updates)"
   if action == "check":
@@ -1355,7 +1397,7 @@ def device_action(body: dict) -> tuple[bool, str]:
   action = body.get("action")
   if action not in ("reboot", "poweroff"):
     return False, "bad request"
-  if not params.get_bool("IsOffroad"):
+  if not parked():
     return False, "Turn the car off first"
   params.put_bool("DoReboot" if action == "reboot" else "DoShutdown", True, block=True)
   cloudlog.warning(f"settings_web.device {action}")
@@ -1365,6 +1407,7 @@ def device_action(body: dict) -> tuple[bool, str]:
 LOG_MAX_FILES = 60
 LOG_MAX_ERRORS = 80
 LOG_TTL_S = 10.0
+_log_lines: dict = {}  # swaglog file -> ((size, mtime_ns), error lines); only the newest file still changes
 
 
 _SECRET_RE = None
@@ -1405,10 +1448,20 @@ def recent_errors() -> list:
   except OSError:
     return []
   out: list = []
+  for name in [k for k in _log_lines if k not in files]:
+    _log_lines.pop(name, None)
   for f in files:
     try:
-      with open(os.path.join(root, f), errors="replace") as fh:
-        lines = [ln for ln in fh if '"levelnum": 4' in ln or '"levelnum": 5' in ln]
+      path = os.path.join(root, f)
+      st = os.stat(path)
+      sig = (st.st_size, st.st_mtime_ns)
+      hit = _log_lines.get(f)
+      if hit and hit[0] == sig:
+        lines = hit[1]
+      else:
+        with open(path, errors="replace") as fh:
+          lines = [ln for ln in fh if '"levelnum": 4' in ln or '"levelnum": 5' in ln]
+        _log_lines[f] = (sig, lines)
     except OSError:
       continue
     for ln in reversed(lines):

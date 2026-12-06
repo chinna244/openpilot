@@ -129,7 +129,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SettingsWebHotspotOn", {PERSISTENT, BOOL}},  // last hotspot switch (C4 screen or phone), turned back on at boot
     {"SettingsWebCommaToken", {PERSISTENT | DONT_LOG, STRING}},
     {"SettingsWebKonikToken", {PERSISTENT | DONT_LOG, STRING}},
-    {"SettingsWebNetRequest", {CLEAR_ON_MANAGER_START, JSON}},
+    {"SettingsWebNetRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},  // may hold the hotspot password
     {"SettingsWebNetStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Notifications", {PERSISTENT, JSON}},
     {"ShowDebugInfo", {PERSISTENT, BOOL}},

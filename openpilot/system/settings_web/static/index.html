@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -1143,9 +1143,17 @@ function swPhase(x) {
 }
 // after Install / Roll Back the C4 restarts: show that until it comes back on a different version (or 15 min pass)
 let swRestart = null;
-const swRestarting = () => (swRestart && Date.now() - swRestart.at < 900e3 && (!sw || sw.GitCommit === swRestart.from) ? swRestart : null);
+// the C4 came back (new boot id) on the same version: the update didn't go in, so stop showing "Installing"
+const swRestarting = () => {
+  if (!swRestart) return null;
+  if (sw && sw.boot && swRestart.boot && sw.boot !== swRestart.boot) {
+    if (sw.GitCommit === swRestart.from) toast(ICONS.warn, swRestart.label === "Rolling Back" ? "Roll back didn't finish. Still on the same version." : "Update didn't install. Still on the same version.", true);
+    swRestart = null; return null;
+  }
+  return Date.now() - swRestart.at < 900e3 && (!sw || sw.GitCommit === swRestart.from) ? swRestart : null;
+};
 async function swAction(body, okText) {
-  try { const r = await api("/api/software", body); if (body.action === "install" || body.action === "rollback") swRestart = { from: (sw || {}).GitCommit, at: Date.now(), label: body.action === "install" ? "Installing Update" : "Rolling Back" }; sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
+  try { const r = await api("/api/software", body); if (body.action === "install" || body.action === "rollback") swRestart = { from: (sw || {}).GitCommit, boot: (sw || {}).boot, at: Date.now(), label: body.action === "install" ? "Installing Update" : "Rolling Back" }; sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
   catch (e) { if (e.data && e.data.software) { sw = e.data.software; swListeners.forEach((f) => f()); } toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
 }
 function softwareView(panel) {
