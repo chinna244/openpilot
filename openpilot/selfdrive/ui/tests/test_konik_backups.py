@@ -25,9 +25,11 @@ def test_pairing_page_never_falls_back_to_comma(monkeypatch):
   assert panel._get_pairing_url() is None
 
 
-@pytest.mark.parametrize('started, enabled, expected', [(False, True, True), (True, True, False), (False, False, False)])
-def test_backup_process_lifecycle(started, enabled, expected):
-  params = SimpleNamespace(get_bool=lambda key: key == 'KonikUploadsEnabled' and enabled)
+@pytest.mark.parametrize('started, enabled, onroad_uploads, expected', [
+  (False, True, False, True), (True, True, False, False), (False, False, False, False), (True, True, True, True), (True, False, True, False)])
+def test_backup_process_lifecycle(started, enabled, onroad_uploads, expected):
+  values = {'KonikUploadsEnabled': enabled, 'OnroadUploads': onroad_uploads}
+  params = SimpleNamespace(get_bool=lambda key: values.get(key, False))
   assert konik_uploads_ready(started, params, None) is expected
 
 

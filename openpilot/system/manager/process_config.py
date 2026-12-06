@@ -107,7 +107,7 @@ def konik_connect_ready(started: bool, params: Params, CP: car.CarParams) -> boo
 
 
 def konik_uploads_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return not started and params.get_bool("KonikUploadsEnabled")
+  return params.get_bool("KonikUploadsEnabled") and (not started or params.get_bool("OnroadUploads"))
 
 
 def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:

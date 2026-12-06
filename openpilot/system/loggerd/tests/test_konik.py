@@ -139,6 +139,31 @@ def test_unmetered_cellular_uploads(context):
   assert getxattr(str(path), 'user.konik.upload') == b'1'
 
 
+def test_onroad_uploads_only_qlogs(context):
+  qlog = file(context, 'qlog.zst')
+  videos = [file(context, name) for name in ('qcamera.ts', 'rlog.zst', 'fcamera.hevc')]
+  context.params.values.update(IsOffroad=False, OnroadUploads=True)
+  context.params.values['KonikUploadControl'] = {'requested': [{'id': 'r1', 'key': '00000001--abc--0/fcamera.hevc', 'priority': 0}]}
+  assert context.worker.step() is True
+  assert context.worker.step() is None
+  assert getxattr(str(qlog), 'user.konik.upload') == b'1'
+  assert all(getxattr(str(p), 'user.konik.upload') is None for p in videos)
+  assert context.put.call_count == 1
+
+
+@pytest.mark.parametrize('name, uploaded', [('fcamera.hevc', False), ('qlog.zst', True)])
+def test_onroad_transition_aborts_video_but_not_qlog(context, name, uploaded):
+  path = file(context, name)
+  context.params.values['OnroadUploads'] = True
+  def transfer(*args, **kwargs):
+    context.params.values['IsOffroad'] = False
+    kwargs['data'].read(1)
+    return SimpleNamespace(status_code=200)
+  context.put.side_effect = transfer
+  assert context.worker.step() is (True if uploaded else None)
+  assert getxattr(str(path), 'user.konik.upload') == (b'1' if uploaded else None)
+
+
 def test_locked_segments_are_skipped(context):
   file(context)
   file(context, 'rlog.lock')

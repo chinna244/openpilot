@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent, offroad unmetered (Wi-Fi or cellular) archive uploads. No Konik remote-command connection."""
+"""Independent, unmetered (Wi-Fi or cellular) archive uploads; only qlogs while driving. No Konik remote-command connection."""
 import os
 import threading
 import time
@@ -19,6 +19,7 @@ from openpilot.system.loggerd import konik_queue
 from openpilot.system.loggerd.konik_queue import ARCHIVE_FILES as ARCHIVE_FILES, UPLOAD_ATTR_NAME as UPLOAD_ATTR_NAME, pending_upload_files
 
 NetworkType = log.DeviceState.NetworkType
+ONROAD_FILES = ('qlog', 'qlog.zst')
 
 
 class UploadPaused(Exception):
@@ -40,13 +41,19 @@ class KonikUploader:
 
   def allowed(self) -> bool:
     device = self.device_state()
-    return (device is not None and not self.exit_event.is_set() and self.params.get_bool('KonikUploadsEnabled') and self.params.get_bool('IsOffroad')
+    return (device is not None and not self.exit_event.is_set() and self.params.get_bool('KonikUploadsEnabled')
+            and (self.params.get_bool('IsOffroad') or self.params.get_bool('OnroadUploads'))
             and device.networkType != NetworkType.none and not device.networkMetered)
+
+  def _onroad_blocked(self, path: str) -> bool:
+    return not self.params.get_bool('IsOffroad') and os.path.basename(path) not in ONROAD_FILES
 
   def _check_policy(self, *_, force: bool = False):
     if not self.allowed():
       raise UploadPaused()
     if self._active_key is not None:
+      if self._onroad_blocked(self._active_key):
+        raise UploadPaused()
       now = time.monotonic()
       if force or now - self._control_checked >= 0.5:
         self._cancelled = set(konik_queue.control(self.params)['cancelled'])
@@ -69,6 +76,8 @@ class KonikUploader:
     rank = None
     for job, key, path in requests_pending:
       pending.add(path)
+      if self._onroad_blocked(path):
+        continue
       priority = (0, job['priority'])
       if now >= self.retry_at.get(path, 0) and (rank is None or priority < rank):
         candidate, rank, self._request = (key, path), priority, job
@@ -76,6 +85,8 @@ class KonikUploader:
       if key in requested_keys or key in state['cancelled']:
         continue
       pending.add(path)
+      if self._onroad_blocked(path):
+        continue
       name = os.path.basename(path)
       route = key.split('/')[0].rpartition('--')[0]
       viewed = route in state['viewed']
@@ -107,7 +118,8 @@ class KonikUploader:
     item = self.next_file()
     if item is None:
       cancelled = konik_queue.control(self.params)['cancelled']
-      self._status('retry pending' if self.retry_at else 'files cancelled; request them again to resume' if cancelled else 'backup up to date')
+      self._status('driving; videos and rlogs wait for park' if not self.params.get_bool('IsOffroad') else
+                   'retry pending' if self.retry_at else 'files cancelled; request them again to resume' if cancelled else 'backup up to date')
       return None
     key, path = item
     self._active_key = key
