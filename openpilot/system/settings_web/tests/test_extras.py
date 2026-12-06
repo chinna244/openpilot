@@ -255,6 +255,12 @@ class TestExtras(OpenpilotTestCase):
       assert drive_report.make_next([{"route": bad, "recording": False}], root, lambda: True) is None
     assert drive_report.make_next([{"route": bad, "recording": False}], root, lambda: True)["error"]
     assert drive_report.summary(bad) is None
+    # the deleter removed a drive: its report goes too; unreadable or empty log folder: nothing deleted
+    import shutil
+    assert drive_report.prune(os.path.join(root, "missing")) == 0 and drive_report.prune(tempfile.mkdtemp()) == 0
+    assert os.path.exists(storage.path(drive_report.report_file(bad)))
+    shutil.rmtree(os.path.join(root, f"{bad}--0"))
+    assert drive_report.prune(root) == 1 and not os.path.exists(storage.path(drive_report.report_file(bad)))
     # stopped part way through a segment when the car turns on
     calls = [0]
 

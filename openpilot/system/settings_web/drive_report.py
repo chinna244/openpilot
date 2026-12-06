@@ -6,6 +6,7 @@ Saved as reports/<route>.json; a drive is never parsed twice.
 import os
 import re
 import threading
+import time
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.settings_web import storage
@@ -17,6 +18,7 @@ REASON_WINDOW_S = 1.0
 NEWEST_ROUTES = 20
 READ_TRIES = 3  # an unreadable drive is tried again (on a later pass) before its error report is saved
 LOOP_S = 60.0
+PRUNE_S = 3600.0  # reports of drives the deleter removed
 
 
 def _human(name: str) -> str:
@@ -218,15 +220,41 @@ def make_next(drives: list[dict], log_root: str, keep_going) -> dict | None:
   return None
 
 
+def prune(log_root: str) -> int:
+  """Drops reports whose drive the deleter removed. Never deletes when the log folder can't be read or is empty."""
+  try:
+    routes = {r for r, sep, s in (n.rpartition("--") for n in os.listdir(log_root)) if sep and s.isdecimal()}
+    names = os.listdir(storage.path("reports"))
+  except OSError:
+    return 0
+  if not routes:
+    return 0
+  n = 0
+  for name in names:
+    if name.endswith(".json") and name[:-5] not in routes:
+      try:
+        os.unlink(storage.path("reports", name))
+        _summary_cache.pop(name[:-5], None)
+        _read_fails.pop(name[:-5], None)
+        n += 1
+      except OSError:
+        pass
+  return n
+
+
 def loop(stop: threading.Event, drives_fn, parked_fn, log_root_fn, on_ready) -> None:
   try:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)  # this thread only: lowest CPU priority
   except (OSError, AttributeError):
     pass
+  pruned = 0.0
   while not stop.wait(LOOP_S):
     try:
       if not parked_fn():
         continue
+      if time.monotonic() - pruned > PRUNE_S:
+        pruned = time.monotonic()
+        prune(log_root_fn())
       rep = make_next(drives_fn(), log_root_fn(), lambda: parked_fn() and not stop.is_set())
       if rep and not rep.get("error"):
         on_ready(rep)

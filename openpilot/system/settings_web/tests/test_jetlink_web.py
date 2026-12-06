@@ -223,10 +223,21 @@ class TestJetlinkWeb(JetlinkCase):
     jl = jetlink_web.Jetlink()
     jl._local = lambda: [("ap0", ipaddress.ip_interface("192.168.43.1/24")), ("wlan0", ipaddress.ip_interface("192.168.1.254/24"))]
     jl._neighbors = lambda iface: {"ap0": ["192.168.43.87"], "wlan0": ["192.168.1.74"]}[iface]
+    jl._wlan_hotspot = lambda: False
     jl._leases = lambda: ["192.168.1.80", "192.168.43.90"]
     likely, sweep = jl.candidates()
     assert likely == ["192.168.43.90", "192.168.43.87"]
     assert sweep and all(h.startswith("192.168.43.") for h in sweep) and "192.168.43.1" not in sweep
+
+  def test_discovery_wlan0_hotspot(self):
+    import ipaddress
+    jl = jetlink_web.Jetlink()
+    jl._wlan_hotspot = lambda: True  # hotspot fell back onto wlan0: that is the C4's own network now
+    jl._local = lambda: [("wlan0", ipaddress.ip_interface("192.168.43.1/24"))]
+    jl._neighbors = lambda iface: ["192.168.43.87"]
+    jl._leases = lambda: []
+    likely, sweep = jl.candidates()
+    assert likely == ["192.168.43.87"] and sweep and "192.168.43.1" not in sweep
 
 
 FAKE_HOLD = """import json, signal, subprocess, sys

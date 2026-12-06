@@ -56,6 +56,13 @@ class TestSettingsWeb(OpenpilotTestCase):
     ok, _ = self.app.set_value("MazdaTjaButton", False)
     assert ok and not self.params.get_bool("MazdaTjaButton")
 
+  def test_remote_cache_bounded(self):
+    sw._remote_cache.clear(); sw._key_locks.clear()
+    for i in range(sw.CACHE_MAX * 2):
+      assert sw._cached(("video", "svc", f"r{i}"), 60, lambda i=i: i) == i
+    assert len(sw._remote_cache) <= sw.CACHE_MAX + 1 and len(sw._key_locks) <= sw.CACHE_MAX + 1
+    assert sw._cached(("video", "svc", f"r{sw.CACHE_MAX * 2 - 1}"), 60, lambda: "refetched") == sw.CACHE_MAX * 2 - 1  # newest kept
+
   def test_update_request_only_via_software_page(self):
     for v in (1, 2, 3, 5):  # check / download / install / confirm: the Software page has the parked checks
       ok, msg = self.app.set_value("UpdateRequest", v)

@@ -144,6 +144,14 @@ class Jetlink:
     return [ln.split()[0] for ln in text.splitlines() if ln.split() and "lladdr" in ln and "FAILED" not in ln]
 
   @staticmethod
+  def _wlan_hotspot() -> bool:
+    try:
+      text = subprocess.run(["nmcli", "-t", "-f", "DEVICE,CONNECTION", "device"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+      return False
+    return "wlan0:Hotspot" in text.splitlines()
+
+  @staticmethod
   def _leases() -> list[str]:
     ips = []
     for pattern in LEASE_GLOBS:
@@ -158,7 +166,8 @@ class Jetlink:
   def candidates(self) -> tuple[list[str], list[str]]:
     """(likely hosts, hosts to sweep), on the C4's own hotspot only: the C4 serves the found page on the app's origin and
     sends it the Jetlink password, so a device on a shared Wi-Fi must not be able to pose as the Jetson."""
-    local = [(iface, ifc) for iface, ifc in self._local() if iface.startswith("ap")]
+    wlan_hotspot = self._wlan_hotspot()  # the hotspot falls back onto wlan0 when it can't run next to a Wi-Fi client
+    local = [(iface, ifc) for iface, ifc in self._local() if iface.startswith("ap") or (iface == "wlan0" and wlan_hotspot)]
     own = {str(ifc.ip) for _, ifc in local}
     nets = [ifc.network for _, ifc in local]
     seen, likely = set(), []

@@ -549,6 +549,16 @@ _remote_lock = threading.Lock()
 
 
 _key_locks: dict = {}
+CACHE_MAX = 400  # one entry per drive/segment viewed: bounded, oldest dropped first
+
+
+def _prune_cache():  # with _remote_lock held
+  if len(_remote_cache) > CACHE_MAX:
+    for k in sorted(_remote_cache, key=lambda k: _remote_cache[k][0])[:len(_remote_cache) - CACHE_MAX // 2]:
+      _remote_cache.pop(k, None)
+  if len(_key_locks) > CACHE_MAX:
+    for k in [k for k, lk in _key_locks.items() if not lk.locked()]:
+      _key_locks.pop(k, None)
 
 
 def _cached(key, ttl, fn):
@@ -561,6 +571,7 @@ def _cached(key, ttl, fn):
   if h:
     return h[1]
   with _remote_lock:
+    _prune_cache()
     klock = _key_locks.setdefault(key, threading.Lock())
   with klock:
     h = hit()  # another request may have fetched it while we waited
