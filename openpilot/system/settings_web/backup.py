@@ -13,7 +13,7 @@ VERSION = 1
 
 # fork settings and logins without the BACKUP flag
 EXTRA_KEYS = (
-  "KonikUploadsEnabled", "KonikUploadControl", "NavigationEnabled", "ShowDebugInfo", "SunnylinkEnabled", "SettingsWebHotspotOn",
+  "KonikUploadsEnabled", "KonikUploadControl", "NavigationEnabled", "ShowDebugInfo", "SunnylinkEnabled", "SettingsWebHotspotOn", "SettingsWebHotspotAuto",
   "JetlinkChargePhone", "OsmLocal", "OsmLocationName", "OsmLocationTitle", "OsmLocationUrl", "OsmStateName", "OsmStateTitle",
   # logins
   "SettingsWebKonikToken", "SettingsWebCommaToken", "MapboxToken", "AssistNowToken", "JetlinkWebPassword",

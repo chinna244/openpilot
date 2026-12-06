@@ -1082,6 +1082,7 @@ function searchView() {
     ["Wi-Fi", "Network", "wifi wi fi wireless internet ssid connected", () => { networkView(); jumpTo("Wi-Fi"); }],
     ["Wi-Fi metered usage", "Network", "wifi wi fi metered unmetered data uploads", () => { networkView(); jumpTo("Usage on"); }],
     ["Hotspot", "Network", "hotspot tethering share internet wifi wi fi", () => { networkView(); jumpTo("Hotspot"); }],
+    ["Auto hotspot", "Network", "auto hotspot automatic tethering driving jetson", () => { networkView(); jumpTo("Auto hotspot"); }],
     ["Hotspot band", "Network", "hotspot band 2.4 5 ghz wifi wi fi", () => { networkView(); jumpTo("Hotspot band"); }],
     ["Hotspot password", "Network", "hotspot password key wifi wi fi", () => { networkView(); jumpTo("Hotspot password"); }],
     ["SIM data usage", "Network", "sim cellular data usage lte mobile", networkView],
@@ -1663,6 +1664,9 @@ function networkView() {
         const go = () => netAction("tethering", on);
         on ? go() : confirmSheet("Turn off the hotspot?", "Phones and devices on the C4's hotspot lose their connection.", "Turn Off", go); });
       kids.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Hotspot"), h("div", { class: "desc" }, t.active ? `${t.ssid} · ${x.hotspot.clients} connected` : "Share the C4's internet over Wi-Fi")), sw));
+      const asw = h("button", { class: "sw ctrl" + (x.hotspot.auto ? " on" : ""), role: "switch", "aria-label": "Auto hotspot", "aria-checked": !!x.hotspot.auto });
+      asw.addEventListener("click", () => netAction("auto", !x.hotspot.auto));
+      kids.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Auto hotspot"), h("div", { class: "desc" }, "On while driving or when the Jetson is woken, off 10 min after. Switching the hotspot by hand wins until the next drive.")), asw));
       const seg = h("div", { class: "seg ctrl", style: "margin-top:10px" });
       for (const [val, lab] of [["bg", "2.4 GHz"], ["a", "5 GHz"]]) { const bt = h("button", { class: t.band === val ? "sel" : "", style: t.band === val ? "background:var(--card);border-radius:7px" : "" }, lab);
         bt.addEventListener("click", () => { if (t.band !== val) confirmSheet(`Move the hotspot to ${lab}?`, `${drop} Some older devices can't see 5 GHz.`, "Change Band", () => netAction("band", val)); }); seg.append(bt); }

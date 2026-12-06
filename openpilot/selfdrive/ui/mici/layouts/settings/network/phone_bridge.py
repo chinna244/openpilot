@@ -15,6 +15,10 @@ from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType
 POLL_S = 0.5
 STATUS_S = 2.0
 HOTSPOT_KEY = "SettingsWebHotspotOn"
+AUTO_KEY = "SettingsWebHotspotAuto"
+AUTO_OFF_AFTER_S = 600.0  # hotspot stays on this long after the drive / the Jetson hold ends
+AUTO_RETRY_S = 30.0  # a start or stop that didn't take is tried again after this
+HOLD_PATTERN = "[j]etlink_hold.py"  # the app's Wake (or the PC's); the [j] keeps pgrep off itself
 READY_TIMEOUT_S = 120.0  # WifiManager setup at boot
 SETTLE_S = 30.0  # at boot, time for the client radio to join a known Wi-Fi before the hotspot starts
 TRIES, TRY_WAIT_S = 3, 20.0
@@ -52,14 +56,99 @@ def status(wm) -> dict:
           "ssid": getattr(wm, "_tethering_ssid", ""), "metered": int(wm.current_network_metered), "on_station": wm.tethering_on_station()}
 
 
-def remember_hotspot(wm, params) -> None:
-  """Every hotspot switch (C4 screen or phone) goes through set_tethering_active; keep the last choice for the next boot."""
+class AutoHotspot:
+  """Auto (SettingsWebHotspotAuto): on while driving, off AUTO_OFF_AFTER_S after parking.
+  The app's Wake (Jetson hold) also turns it on, in Auto or not, and it goes off AUTO_OFF_AFTER_S after the hold ends
+  (with Auto off, only if the hold turned it on). A switch by hand (C4 screen or phone) wins until the next drive start,
+  the next Wake, or Auto being turned on."""
+
+  def __init__(self, now=time.monotonic):
+    self.now = now
+    self.override: bool | None = None
+    self.ours = False  # the hotspot is on because of this (not by hand)
+    self.last_onroad: bool | None = None  # None until the first step (boot or UI restart)
+    self.last_hold = False
+    self.last_auto = False
+    self.drive_t = float("-inf")  # last time a drive wanted it (counts only in Auto)
+    self.hold_t = float("-inf")  # last time the Jetson hold wanted it (counts in any mode)
+    self.tried: tuple[bool | None, float] = (None, float("-inf"))
+
+  def manual(self, active: bool) -> None:
+    self.override, self.ours = bool(active), False
+
+  def step(self, auto: bool, onroad: bool, hold: bool, active: bool) -> bool | None:
+    """The hotspot state to set now, or None to leave it."""
+    t = self.now()
+    if self.last_onroad is None:  # first step (boot or UI restart): Auto was not just switched
+      self.last_auto = auto
+      if active and not onroad:
+        self.override = True  # parked and already on: keep it as found until the next drive
+    if (onroad and self.last_onroad is False) or (hold and not self.last_hold):
+      self.override = None
+    if auto and not self.last_auto:  # Auto turned on: takes over, an already-on hotspot gets the usual 10 min
+      self.override = None
+      if active:
+        self.drive_t, self.ours = t, True
+    if hold:
+      self.hold_t = t
+    if not auto and self.last_auto and t - self.hold_t >= AUTO_OFF_AFTER_S:
+      self.ours = False  # Auto turned off: the hotspot stays as it is
+    self.last_onroad, self.last_hold, self.last_auto = onroad, hold, auto
+    if auto and onroad:
+      self.drive_t = t
+    if self.override is not None:
+      return None
+    want = (auto and t - self.drive_t < AUTO_OFF_AFTER_S) or t - self.hold_t < AUTO_OFF_AFTER_S
+    if not auto and not want and not self.ours:
+      return None  # Auto off: only undo what the hold turned on
+    if want == active:
+      if not want:
+        self.ours = False
+      return None
+    if self.tried[0] == want and t - self.tried[1] < AUTO_RETRY_S:
+      return None
+    self.tried = (want, t)
+    self.ours = want
+    return want
+
+
+def remember_hotspot(wm, params, auto: AutoHotspot | None = None) -> None:
+  """Every hotspot switch (C4 screen or phone) goes through set_tethering_active; keep the last choice for the next boot.
+  A switch by AutoHotspot passes _auto=True: not remembered, and not a manual override."""
   orig = wm.set_tethering_active
 
-  def set_and_remember(active: bool, **kw):
-    params.put_bool(HOTSPOT_KEY, bool(active))
+  def set_and_remember(active: bool, _auto: bool = False, **kw):
+    if not _auto:
+      params.put_bool(HOTSPOT_KEY, bool(active))
+      if auto is not None:
+        auto.manual(active)
     orig(active, **kw)
   wm.set_tethering_active = set_and_remember
+
+
+def _onroad() -> bool:
+  try:
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    return bool(ui_state.started)
+  except Exception:
+    return False
+
+
+def _hold_running() -> bool:
+  return subprocess.run(["pgrep", "-f", HOLD_PATTERN], capture_output=True, timeout=5).returncode == 0
+
+
+def auto_step(wm, params, auto: AutoHotspot) -> bool | None:
+  if not wm.ready.is_set():  # until setup has read the saved band and password
+    return None
+  onroad = _onroad()
+  want = auto.step(params.get_bool(AUTO_KEY), onroad, not onroad and _hold_running(), wm.is_tethering_active())
+  if want is not None:
+    cloudlog.info(f"phone_bridge: auto hotspot {'on' if want else 'off'}")
+    if want:
+      wm.set_ipv4_forward(not _full_prime())
+    wm.set_tethering_active(want, _auto=True, keep_station=want)  # never takes wlan0 off home Wi-Fi
+  return want
 
 
 def _wait(cond, timeout: float) -> bool:
@@ -95,7 +184,7 @@ def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=
   """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on.
   It never takes wlan0 off home Wi-Fi: the client gets time to join first, and a failed start next to it is retried, not
   moved onto wlan0 (that would block home Wi-Fi on every boot). With no Wi-Fi around, the wlan0 hotspot is still used."""
-  if not params.get_bool(HOTSPOT_KEY):
+  if not params.get_bool(HOTSPOT_KEY) or params.get_bool(AUTO_KEY):  # in Auto, AutoHotspot decides
     return False
   # after WifiManager setup has read the saved band, password and hotspot state, or they'd be overwritten with defaults
   if not wm.ready.wait(timeout):
@@ -127,7 +216,7 @@ def _restore(wm):
     cloudlog.exception("phone_bridge restore")
 
 
-def _loop(wm):
+def _loop(wm, auto: AutoHotspot):
   params = Params()
   # requests are a short list with rising ids, so two quick changes (band, then password) both apply
   pending = params.get("SettingsWebNetRequest") or []
@@ -142,6 +231,10 @@ def _loop(wm):
           status_t = 0.0
       if time.monotonic() - status_t > STATUS_S:
         status_t = time.monotonic()
+        try:
+          auto_step(wm, params, auto)
+        except Exception:  # never stops the status the phone reads
+          cloudlog.exception("phone_bridge auto hotspot")
         cur = status(wm)
         if cur != last_status:  # write only on change
           params.put("SettingsWebNetStatus", cur)
@@ -152,6 +245,7 @@ def _loop(wm):
 
 
 def start(wifi_manager) -> None:
-  remember_hotspot(wifi_manager, Params())
+  auto = AutoHotspot()
+  remember_hotspot(wifi_manager, Params(), auto)
   threading.Thread(target=_restore, args=(wifi_manager,), daemon=True, name="phone_bridge_restore").start()  # phone requests keep flowing meanwhile
-  threading.Thread(target=_loop, args=(wifi_manager,), daemon=True, name="phone_bridge").start()
+  threading.Thread(target=_loop, args=(wifi_manager, auto), daemon=True, name="phone_bridge").start()

@@ -51,6 +51,9 @@ class NetworkLayoutMici(NavScroller):
     self._tethering_password_btn = BigButton("tethering password", "", txt_tethering)
     self._tethering_password_btn.set_click_callback(tethering_password_clicked)
 
+    self._tethering_auto_btn = BigParamControl("auto hotspot", "SettingsWebHotspotAuto",
+                                               description="Hotspot turns on while driving or when the Jetson is woken, and off 10 min after.")
+
     # ******** Hotspot band ********
     def tethering_band_callback(value: str):
       self._tethering_band_btn.set_enabled(False)
@@ -106,6 +109,7 @@ class NetworkLayoutMici(NavScroller):
       self._esim_button,
       self._network_metered_btn,
       self._tethering_toggle_btn,
+      self._tethering_auto_btn,
       self._tethering_password_btn,
       self._tethering_band_btn,
       # /* Advanced settings
@@ -127,6 +131,7 @@ class NetworkLayoutMici(NavScroller):
   def show_event(self):
     super().show_event()
     self._wifi_manager.set_active(True)
+    self._tethering_auto_btn.refresh()  # may have been changed from the phone
 
     # Process wifi and esim callbacks while at any point in the nav stack
     gui_app.add_nav_stack_tick(self._wifi_manager.process_callbacks)

@@ -359,6 +359,99 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert calls[0][0] == "f" and calls[1] == ("t", True)  # forwarding set before the hotspot starts
     assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and int(wm._current_network_metered) == 1
 
+  def test_auto_hotspot(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
+    clock = [1000.0]
+    A = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    def tick(auto=True, onroad=False, hold=False, active=False, dt=2.0):
+      clock[0] += dt
+      return A.step(auto, onroad, hold, active)
+
+    assert tick() is None  # parked at boot: stays off
+    assert tick(onroad=True) is True  # drive starts: on
+    assert tick(onroad=True, active=True) is None
+    assert tick(active=True) is None  # parked: kept on for 10 min
+    assert tick(active=True, dt=590) is None
+    assert tick(active=True, dt=20) is False  # 10 min after parking: off
+    assert tick() is None
+    # a start that didn't take is retried, not every tick
+    assert tick(onroad=True) is True and tick(onroad=True) is None and tick(onroad=True, dt=30) is True
+    # switched off by hand while driving: stays off for the drive and after it, until the next drive starts
+    A.manual(False)
+    assert tick(onroad=True) is None and tick() is None and tick(dt=100) is None
+    assert tick(onroad=True) is True
+    # switched on by hand while parked: stays on past 10 min, until the next drive starts
+    tick(active=True, dt=700)
+    A.manual(True)
+    assert tick(active=True, dt=700) is None
+    # Wake (Jetson hold) while parked: on, then off 10 min after the hold ends (the Jetson is asleep by then)
+    assert tick(onroad=True, active=True) is None and tick(active=True, dt=700) is False
+    assert tick(hold=True) is True and tick(hold=True, active=True, dt=500) is None
+    assert tick(active=True, dt=590) is None and tick(active=True, dt=20) is False
+    # Wake clears a hand switch-off
+    A.manual(False)
+    assert tick(hold=True) is True
+    tick(active=True, dt=700)
+    # Auto off: the drive does nothing; Wake still turns it on and off again
+    B = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    assert B.step(False, True, False, False) is None
+    clock[0] += 2
+    assert B.step(False, False, True, False) is True
+    clock[0] += 700
+    assert B.step(False, False, False, True) is False
+    # Auto off, hotspot already on by hand: Wake never turns it off afterwards
+    B.manual(True)
+    clock[0] += 2
+    assert B.step(False, False, True, True) is None
+    clock[0] += 700
+    assert B.step(False, False, False, True) is None
+    # review 2026-12-06: UI restart while parked with the hotspot on: kept as found until the next drive
+    D = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    assert D.step(True, False, False, True) is None
+    clock[0] += 700
+    assert D.step(True, False, False, True) is None
+    # UI restart while driving: normal Auto
+    E = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    assert E.step(True, True, False, False) is True
+    # Auto turned on while the hotspot is on by hand: stays on 10 more min, then off
+    F = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    F.step(False, False, False, False)
+    F.manual(True)
+    clock[0] += 2
+    assert F.step(True, False, False, True) is None
+    clock[0] += 590
+    assert F.step(True, False, False, True) is None
+    clock[0] += 20
+    assert F.step(True, False, False, True) is False
+    # Auto turned off mid-drive: the hotspot stays as it is, also after the drive
+    G = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    assert G.step(True, True, False, False) is True
+    clock[0] += 2
+    assert G.step(False, True, False, True) is None
+    clock[0] += 700
+    assert G.step(False, False, False, True) is None
+    # Auto turned off during a Wake: the hold still turns it off afterwards
+    H = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    assert H.step(True, False, True, False) is True
+    clock[0] += 2
+    assert H.step(False, False, True, True) is None
+    clock[0] += 700
+    assert H.step(False, False, False, True) is False
+    # its own switches are not remembered and not hand overrides
+    calls = []
+    wm = SimpleNamespace(set_tethering_active=lambda v, **kw: calls.append((v, kw)))
+    C = phone_bridge.AutoHotspot(now=lambda: clock[0])
+    self.params.put_bool("SettingsWebHotspotOn", False, block=True)
+    phone_bridge.remember_hotspot(wm, self.params, C)
+    wm.set_tethering_active(True, _auto=True, keep_station=True)
+    assert calls == [(True, {"keep_station": True})] and C.override is None and not self.params.get_bool("SettingsWebHotspotOn")
+    wm.set_tethering_active(False)
+    assert C.override is False
+    # the phone sets Auto without the C4 screen
+    assert sw.network_action({"op": "auto", "value": False})[0] and not self.params.get_bool("SettingsWebHotspotAuto")
+    assert not sw.network_action({"op": "auto", "value": 1})[0]
+    assert sw.network_action({"op": "auto", "value": True})[0] and self.params.get_bool("SettingsWebHotspotAuto")
+
   def test_hotspot_survives_restart(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
     calls = []
@@ -393,6 +486,12 @@ class TestSettingsWeb(OpenpilotTestCase):
     # left off: nothing at boot
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(), self.params) and calls == []
+    # Auto (the default) decides instead of the last switch
+    self.params.put_bool("SettingsWebHotspotOn", True, block=True)
+    assert self.params.get_default_value("SettingsWebHotspotAuto")  # manager writes it at start
+    self.params.put_bool("SettingsWebHotspotAuto", True, block=True)
+    assert not phone_bridge.restore_hotspot(FakeWM(), self.params) and calls == []
+    self.params.put_bool("SettingsWebHotspotAuto", False, block=True)
     # left on: turned back on once Wi-Fi setup is done, with forwarding first
     self.params.put_bool("SettingsWebHotspotOn", True, block=True)
     assert phone_bridge.restore_hotspot(FakeWM(), self.params)

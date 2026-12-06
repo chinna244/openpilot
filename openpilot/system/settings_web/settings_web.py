@@ -1024,7 +1024,8 @@ def network_state() -> dict:
     "cell": cell,
     "cell_bytes": [ms.get("tx_bytes", -1), ms.get("rx_bytes", -1)],
     "wifi": {"connected": bool(ssid), "ssid": ssid, "tx": wtx, "rx": wrx},
-    "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0},
+    "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0,
+                "auto": params.get_bool("SettingsWebHotspotAuto")},
     "usage": USAGE.days() if USAGE else {},
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
     "today": time.strftime("%Y-%m-%d"),
@@ -1035,6 +1036,9 @@ def network_state() -> dict:
 def network_action(body: dict) -> tuple[bool, str]:
   """Hotspot / metered changes go to the C4 UI's WifiManager (selfdrive/ui/mici/.../phone_bridge.py)."""
   op, v = body.get("op"), body.get("value")
+  if op == "auto" and isinstance(v, bool):  # read by phone_bridge's AutoHotspot every 2 s; needs no C4 screen request
+    params.put_bool("SettingsWebHotspotAuto", v, block=True)
+    return True, "Hotspot turns on by itself while driving" if v else "Hotspot stays as you set it"
   ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
         or (op == "password" and isinstance(v, str) and 8 <= len(v) <= 63 and v.isascii() and v.isprintable())
         or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)))
