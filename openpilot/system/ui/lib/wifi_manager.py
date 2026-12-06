@@ -1,5 +1,7 @@
 import atexit
+import os
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -37,6 +39,29 @@ else:
 
 TETHERING_IP_ADDRESS = "192.168.43.1"
 DEFAULT_TETHERING_PASSWORD = "swagswagcomma"
+
+# Hotspot on its own interface next to the Wi-Fi client. The C4's driver allows wlan0 (client) + ONE hotspot on either band;
+# a second hotspot is refused ("concurrency combination is not allowed"), with or without a client (tested 2026-12-05).
+STATION_IFACE = "wlan0"
+AP_IFACE = "ap0"
+AP_IFACE_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wifi_ap_iface.py")
+AP_DEVICE_WAIT_SECONDS = 5.0
+AP_ACTIVATE_WAIT_SECONDS = 10.0  # the hotspot is up in ~1 s on the C4; a refused one only fails after NM's 25 s timeout
+NM_ACTIVE_CONNECTION_STATE_ACTIVATED = 2
+NON_RADAR_5G_MHZ = ((5180, 5240), (5745, 5825))  # US channels 36-48 and 149-165
+
+
+def ap_channel(band: str, station_mhz: int | None) -> tuple[str, int]:
+  """(band, channel) for the hotspot on the chosen band ('bg' or 'a'): the client's channel when it is on that band, else a default."""
+  if band == 'a':
+    if station_mhz and any(lo <= station_mhz <= hi for lo, hi in NON_RADAR_5G_MHZ):
+      return 'a', (station_mhz - 5000) // 5
+    if station_mhz and station_mhz >= 5000:
+      return 'bg', 6  # client on a radar channel: a 5 GHz hotspot can't share it, use 2.4 GHz for now
+    return 'a', 36
+  if station_mhz and 2412 <= station_mhz <= 2462:
+    return 'bg', (station_mhz - 2407) // 5
+  return 'bg', 6
 SIGNAL_QUEUE_SIZE = 10
 SCAN_PERIOD_SECONDS = 5
 
@@ -192,6 +217,11 @@ class WifiManager:
       dongle_id = Params().get("DongleId")
       if dongle_id:
         self._tethering_ssid += "-" + dongle_id[:4]
+    self._tethering_band = 'bg'  # 'bg' (2.4 GHz) or 'a' (5 GHz), the user's choice, stored as the Hotspot profile's band
+    # None, "wlan0" (old single hotspot on the client radio) or "concurrent" (ap0); read back from NM, so it survives UI restarts
+    self._tethering_mode: str | None = None
+    self._tethering_gen = 0  # bumped by every hotspot start/stop, so a refresh that started earlier can't overwrite the result
+    self._ap_channel_plan: tuple[str, int] | None = None
 
     # Callbacks
     self._need_auth: list[Callable[[str], None]] = []
@@ -220,12 +250,14 @@ class WifiManager:
       self._state_thread.start()
 
       self._init_connections()
-      if Params is not None and self._tethering_ssid not in self._connections:
-        self._add_tethering_connection()
+      if Params is not None:
+        self._ensure_tethering_connections()
 
       self._init_wifi_state()
 
       self._tethering_password = self._get_tethering_password()
+      if self._refresh_tethering() and self._tethering_mode != "concurrent":
+        self._remove_ap_ifaces()  # left over from a UI crash or restart
       cloudlog.debug("WifiManager initialized")
 
     threading.Thread(target=worker, daemon=True).start()
@@ -493,6 +525,8 @@ class WifiManager:
       self._wifi_state = wifi_state
       self._enqueue_callbacks(self._activated)
       self._update_active_connection_info()
+      if self._tethering_mode == "concurrent":
+        self._requests.put(self._retune_tethering)  # the hotspot follows the client's channel
 
       # Persist volatile connections (created by AddAndActivateConnection2) to disk
       if conn_path is not None:
@@ -526,17 +560,23 @@ class WifiManager:
       time.sleep(1)
 
   def _get_adapter(self, adapter_type: int) -> str | None:
-    # Return the first NetworkManager device path matching adapter_type
+    # Return the wlan0 device if present, else the first NetworkManager device matching adapter_type that is not a hotspot (ap*)
     try:
       reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'GetDevices'))
       if reply.header.message_type == MessageType.error:
         # NetworkManager is not available, body holds an error string instead of device paths
         return None
+      first = None
       for device_path in reply.body[0]:
         dev_addr = DBusAddress(device_path, bus_name=NM, interface=NM_DEVICE_IFACE)
         dev_type = self._router_main.send_and_get_reply(Properties(dev_addr).get('DeviceType')).body[0][1]
         if dev_type == adapter_type:
-          return str(device_path)
+          iface = self._router_main.send_and_get_reply(Properties(dev_addr).get('Interface')).body[0][1]
+          if iface == STATION_IFACE:
+            return str(device_path)
+          if first is None and not str(iface).startswith("ap"):
+            first = str(device_path)
+      return first
     except Exception as e:
       cloudlog.exception(f"Error getting adapter type {adapter_type}: {e}")
     return None
@@ -593,7 +633,9 @@ class WifiManager:
       props = reply.body[0]
 
       conn_path = props.get('Connection', ('o', '/'))[1]
-      if props.get('Type', ('s', ''))[1] == '802-11-wireless' and conn_path != '/':
+      # only the client radio: the hotspot on ap0 is also 802-11-wireless
+      on_station = self._wifi_device is None or self._wifi_device in props.get('Devices', ('ao', []))[1]
+      if props.get('Type', ('s', ''))[1] == '802-11-wireless' and conn_path != '/' and on_station:
         return conn_path, props
 
     return None, None
@@ -606,42 +648,72 @@ class WifiManager:
       return {}
     return dict(reply.body[0])
 
-  def _add_tethering_connection(self):
+  def _add_tethering_connection(self, conn_id: str, ssid: str, band: str, ip_address: str, psk: str):
+    # no interface-name: the hotspot is activated on an explicit device (ap0, or wlan0 as fallback); autoconnect stays off
     connection = {
       'connection': {
         'type': ('s', '802-11-wireless'),
         'uuid': ('s', str(uuid.uuid4())),
-        'id': ('s', 'Hotspot'),
+        'id': ('s', conn_id),
         'autoconnect-retries': ('i', 0),
-        'interface-name': ('s', 'wlan0'),
         'autoconnect': ('b', False),
       },
       '802-11-wireless': {
-        'band': ('s', 'bg'),
+        'band': ('s', band),
         'mode': ('s', 'ap'),
-        'ssid': ('ay', self._tethering_ssid.encode("utf-8")),
+        'ssid': ('ay', ssid.encode("utf-8")),
       },
       '802-11-wireless-security': {
         'group': ('as', ['ccmp']),
         'key-mgmt': ('s', 'wpa-psk'),
         'pairwise': ('as', ['ccmp']),
         'proto': ('as', ['rsn']),
-        'psk': ('s', DEFAULT_TETHERING_PASSWORD),
+        'psk': ('s', psk),
       },
       'ipv4': {
         'method': ('s', 'shared'),
         'address-data': ('aa{sv}', [[
-          ('address', ('s', TETHERING_IP_ADDRESS)),
+          ('address', ('s', ip_address)),
           ('prefix', ('u', 24)),
         ]]),
-        'gateway': ('s', TETHERING_IP_ADDRESS),
+        'gateway': ('s', ip_address),
         'never-default': ('b', True),
       },
       'ipv6': {'method': ('s', 'ignore')},
     }
 
     settings_addr = DBusAddress(NM_SETTINGS_PATH, bus_name=NM, interface=NM_SETTINGS_IFACE)
-    self._router_main.send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
+    reply = self._router_main.send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
+    if reply.header.message_type == MessageType.error:
+      cloudlog.warning(f"Failed to add tethering connection {conn_id}: {reply}")
+      return
+    self._connections[ssid] = reply.body[0]  # don't wait for the NewConnection signal
+
+  def _ensure_tethering_connections(self):
+    if self._tethering_ssid not in self._connections:
+      self._add_tethering_connection('Hotspot', self._tethering_ssid, 'bg', TETHERING_IP_ADDRESS, DEFAULT_TETHERING_PASSWORD)
+    psk = self._get_tethering_password() or DEFAULT_TETHERING_PASSWORD
+
+    # older profiles are bound to wlan0, which blocks activating them on ap0
+    conn_path = self._connections.get(self._tethering_ssid)
+    settings = self._get_connection_settings(conn_path) if conn_path is not None else {}
+    if settings.get('connection', {}).get('interface-name', ('s', ''))[1]:
+      self._update_tethering_connection(conn_path, psk, lambda s: s['connection'].pop('interface-name', None))
+    self._tethering_band = 'a' if settings.get('802-11-wireless', {}).get('band', ('s', 'bg'))[1] == 'a' else 'bg'
+
+  def _update_tethering_connection(self, conn_path: str, psk: str, change: Callable[[dict], Any]) -> bool:
+    # GetSettings leaves out secrets, and Update without the psk would clear it, so always send it back
+    settings = self._get_connection_settings(conn_path)
+    if len(settings) == 0:
+      return False
+    change(settings)
+    settings.setdefault('802-11-wireless-security', {})['psk'] = ('s', psk)
+    conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+    reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Update', 'a{sa{sv}}', (settings,)))
+    if reply.header.message_type == MessageType.error:
+      cloudlog.warning(f'Failed to update tethering settings: {reply}')
+      return False
+    return True
 
   def connect_to_network(self, ssid: str, password: str, hidden: bool = False):
     self._set_connecting(ssid)
@@ -756,8 +828,8 @@ class WifiManager:
           return
 
   def is_tethering_active(self) -> bool:
-    # Check ssid, not connected_ssid, to also catch connecting state
-    return self._wifi_state.ssid == self._tethering_ssid
+    # Check ssid, not connected_ssid, to also catch connecting state (fallback hotspot on wlan0)
+    return self._tethering_mode is not None or self._wifi_state.ssid == self._tethering_ssid
 
   def is_connection_saved(self, ssid: str) -> bool:
     return ssid in self._connections
@@ -769,21 +841,15 @@ class WifiManager:
         cloudlog.warning('No tethering connection found')
         return
 
-      settings = self._get_connection_settings(conn_path)
-      if len(settings) == 0:
-        cloudlog.warning(f'Failed to get tethering settings for {conn_path}')
-        return
-
-      settings['802-11-wireless-security']['psk'] = ('s', password)
-
-      conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
-      reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Update', 'a{sa{sv}}', (settings,)))
-      if reply.header.message_type == MessageType.error:
-        cloudlog.warning(f'Failed to update tethering settings: {reply}')
+      if not self._update_tethering_connection(conn_path, password, lambda s: None):
         return
 
       self._tethering_password = password
-      if self.is_tethering_active():
+      self._refresh_tethering()
+      if self._tethering_mode == "concurrent":
+        self._stop_concurrent_tethering()
+        self._start_tethering_or_fallback()
+      elif self.is_tethering_active():
         self.activate_connection(self._tethering_ssid, block=True)
 
     self._requests.put(worker)
@@ -809,27 +875,223 @@ class WifiManager:
 
     return str(secrets['802-11-wireless-security'].get('psk', ('s', ''))[1])
 
+  @property
+  def tethering_band(self) -> str:
+    return self._tethering_band
+
+  def set_tethering_band(self, band: str):
+    def worker():
+      conn_path = self._connections.get(self._tethering_ssid)
+      if conn_path is None or band not in ('bg', 'a'):
+        return
+      # channel 0 = auto: the old channel may not exist on the new band, and NM rejects the update then
+      if not self._update_tethering_connection(conn_path, self._tethering_password or DEFAULT_TETHERING_PASSWORD,
+                                               lambda s: s['802-11-wireless'].update(band=('s', band), channel=('u', 0))):
+        return
+      self._tethering_band = band
+      self._refresh_tethering()
+      if self._tethering_mode == "concurrent":
+        self._stop_concurrent_tethering()
+        self._start_tethering_or_fallback()
+      elif self.tethering_on_station():
+        self.activate_connection(self._tethering_ssid, block=True)
+
+    self._requests.put(worker)
+
   def set_ipv4_forward(self, enabled: bool):
     self._ipv4_forward = enabled
 
   def set_tethering_active(self, active: bool):
     def worker():
       if active:
-        self.activate_connection(self._tethering_ssid, block=True)
+        self._start_tethering_or_fallback()
 
+        # every shared activation turns forwarding on, so start the timer after the last one
         if not self._ipv4_forward:
           def disable_forward():
             cloudlog.warning("net.ipv4.ip_forward = 0")
             subprocess.run(["sudo", "sysctl", "net.ipv4.ip_forward=0"], check=False)
           threading.Timer(5, disable_forward).start()
       else:
-        self._deactivate_connection(self._tethering_ssid)
+        self._refresh_tethering()
+        if self._tethering_mode == "wlan0" or self._wifi_state.ssid == self._tethering_ssid:
+          self._deactivate_connection(self._tethering_ssid)
+          # NM won't autoconnect a device after an app deactivated its connection; re-enabling autoconnect lets it rejoin home Wi-Fi
+          if self._wifi_device is not None:
+            dev_addr = DBusAddress(self._wifi_device, bus_name=NM, interface=NM_DEVICE_IFACE)
+            self._router_main.send_and_get_reply(Properties(dev_addr).set('Autoconnect', 'b', True))
+        self._stop_concurrent_tethering()
 
     self._requests.put(worker)
 
+  def _start_tethering_or_fallback(self):
+    try:
+      started = self._start_concurrent_tethering()
+    except Exception:
+      cloudlog.exception("Concurrent hotspot failed")
+      started = False
+    if started:
+      return
+    try:
+      self._stop_concurrent_tethering()
+    except Exception:
+      cloudlog.exception("Failed to clean up the concurrent hotspot")
+    cloudlog.warning("Concurrent hotspot failed, falling back to the hotspot on wlan0")
+    self.activate_connection(self._tethering_ssid, block=True)
+
+  def _retune_tethering(self):
+    self._refresh_tethering()
+    if self._tethering_mode == "concurrent" and ap_channel(self._tethering_band, self._station_frequency()) != self._ap_channel_plan:
+      cloudlog.info("Client Wi-Fi changed channel, restarting the hotspot on a matching channel")
+      self._stop_concurrent_tethering()
+      self._start_tethering_or_fallback()
+
+  def _run_ap_helper(self, cmd: str, ifname: str) -> bool:
+    try:
+      proc = subprocess.run(["sudo", "-n", sys.executable, "-I", AP_IFACE_HELPER, cmd, ifname], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+      cloudlog.warning(f"wifi_ap_iface {cmd} {ifname} failed: {e}")
+      return False
+    if proc.returncode != 0:
+      cloudlog.warning(f"wifi_ap_iface {cmd} {ifname} failed: {proc.stderr.strip()}")
+    return proc.returncode == 0
+
+  def _remove_ap_ifaces(self):
+    if os.path.exists(f"/sys/class/net/{AP_IFACE}"):
+      self._run_ap_helper("del", AP_IFACE)
+
+  def _station_frequency(self) -> int | None:
+    _, props = self._get_active_wifi_connection()
+    ap_path = props.get('SpecificObject', ('o', '/'))[1] if props else '/'
+    if ap_path == '/':
+      return None
+    reply = self._router_main.send_and_get_reply(Properties(DBusAddress(ap_path, bus_name=NM, interface=NM_ACCESS_POINT_IFACE)).get('Frequency'))
+    return None if reply.header.message_type == MessageType.error else int(reply.body[0][1])
+
+  def _wait_for_ap_device(self, ifname: str) -> str | None:
+    # NM picks up the new interface as unmanaged, then makes it available; it can only be activated once DISCONNECTED or later
+    deadline = time.monotonic() + AP_DEVICE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+      reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'GetDeviceByIpIface', 's', (ifname,)))
+      if reply.header.message_type != MessageType.error:
+        dev_addr = DBusAddress(reply.body[0], bus_name=NM, interface=NM_DEVICE_IFACE)
+        if self._router_main.send_and_get_reply(Properties(dev_addr).get('State')).body[0][1] >= NMDeviceState.DISCONNECTED:
+          return str(reply.body[0])
+      time.sleep(0.1)
+    return None
+
+  def _wait_for_activated(self, active_conn: str) -> bool:
+    # ActivateConnection replies once the activation is queued; the driver can still refuse the hotspot afterwards
+    deadline = time.monotonic() + AP_ACTIVATE_WAIT_SECONDS
+    conn_addr = DBusAddress(active_conn, bus_name=NM, interface=NM_ACTIVE_CONNECTION_IFACE)
+    while time.monotonic() < deadline:
+      reply = self._router_main.send_and_get_reply(Properties(conn_addr).get('State'))
+      if reply.header.message_type == MessageType.error:
+        return False  # active connection gone: activation failed
+      if reply.body[0][1] == NM_ACTIVE_CONNECTION_STATE_ACTIVATED:
+        return True
+      time.sleep(0.2)
+    return False
+
+  def _activate_ap(self, ifname: str, conn_path: str, band: str, channel: int) -> bool:
+    psk = self._tethering_password or DEFAULT_TETHERING_PASSWORD
+    if not self._update_tethering_connection(conn_path, psk, lambda s: s['802-11-wireless'].update(band=('s', band), channel=('u', channel))):
+      return False
+    try:
+      if not self._run_ap_helper("add", ifname):
+        return False
+      dev_path = self._wait_for_ap_device(ifname)
+      if dev_path is None:
+        cloudlog.warning(f"NetworkManager did not pick up {ifname}")
+        return False
+      # client profiles have no interface-name, so keep NM from joining the home network on the hotspot interface
+      dev_addr = DBusAddress(dev_path, bus_name=NM, interface=NM_DEVICE_IFACE)
+      self._router_main.send_and_get_reply(Properties(dev_addr).set('Autoconnect', 'b', False))
+      reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'ActivateConnection', 'ooo', (conn_path, dev_path, "/")))
+      if reply.header.message_type == MessageType.error:
+        cloudlog.warning(f"Failed to activate hotspot on {ifname}: {reply}")
+        return False
+      if not self._wait_for_activated(reply.body[0]):
+        cloudlog.warning(f"Hotspot on {ifname} did not come up")
+        return False
+      return True
+    finally:
+      if band != self._tethering_band:
+        # keep the user's band choice in the profile, also when this start failed; NM already took the settings for this activation
+        self._update_tethering_connection(conn_path, psk, lambda s: s['802-11-wireless'].update(band=('s', self._tethering_band), channel=('u', 0)))
+
+  def _start_concurrent_tethering(self) -> bool:
+    # Does not touch _wifi_state or the epoch: wlan0 stays on its network
+    conn_path = self._connections.get(self._tethering_ssid)
+    if conn_path is None or not os.path.exists(f"/sys/class/net/{STATION_IFACE}"):
+      return False
+    self._tethering_gen += 1
+    self._ap_channel_plan = ap_channel(self._tethering_band, self._station_frequency())
+    band, channel = self._ap_channel_plan
+    if band != self._tethering_band:
+      cloudlog.warning("Wi-Fi client is on a radar channel, using 2.4 GHz for the hotspot")
+    if not self._activate_ap(AP_IFACE, conn_path, band, channel):
+      return False
+    self._tethering_gen += 1  # also discard refreshes that started during the activation
+    self._refresh_tethering()
+    return True
+
+  def _stop_concurrent_tethering(self):
+    self._tethering_gen += 1
+    for active_conn in self._ap_active_connections():
+      self._router_main.send_and_get_reply(new_method_call(self._nm, 'DeactivateConnection', 'o', (active_conn,)))
+    self._remove_ap_ifaces()
+    self._tethering_gen += 1  # also discard refreshes that started during the deactivation
+    self._refresh_tethering()
+
+  def _ap_active_connections(self) -> list[str]:
+    # the active connection on ap0, hotspot or not (empty list if none)
+    reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'GetDeviceByIpIface', 's', (AP_IFACE,)))
+    if reply.header.message_type == MessageType.error:
+      return []
+    dev_addr = DBusAddress(reply.body[0], bus_name=NM, interface=NM_DEVICE_IFACE)
+    ac_reply = self._router_main.send_and_get_reply(Properties(dev_addr).get('ActiveConnection'))
+    if ac_reply.header.message_type == MessageType.error or ac_reply.body[0][1] == '/':
+      return []
+    return [str(ac_reply.body[0][1])]
+
+  def _refresh_tethering(self) -> bool:
+    # Work out the hotspot state from NM, and drop any non-hotspot connection NM put on ap0. False if NM couldn't be read.
+    if self._wifi_device is None:
+      return False
+    gen = self._tethering_gen
+    hotspots = {self._connections.get(self._tethering_ssid)} - {None}
+    mode = None
+    try:
+      ap_conns = set(self._ap_active_connections())
+      for active_conn in self._get_active_connections():
+        conn_addr = DBusAddress(active_conn, bus_name=NM, interface=NM_ACTIVE_CONNECTION_IFACE)
+        reply = self._router_main.send_and_get_reply(Properties(conn_addr).get_all())
+        if reply.header.message_type == MessageType.error:
+          continue
+        props = reply.body[0]
+        if props.get('Type', ('s', ''))[1] != '802-11-wireless':
+          continue
+        on_station = self._wifi_device in props.get('Devices', ('ao', []))[1]
+        if props.get('Connection', ('o', '/'))[1] in hotspots:
+          mode = "wlan0" if on_station else (mode or "concurrent")
+        elif active_conn in ap_conns:
+          cloudlog.warning(f"Dropping non-hotspot connection on a hotspot interface: {props.get('Id', ('s', ''))[1]}")
+          self._router_main.send_and_get_reply(new_method_call(self._nm, 'DeactivateConnection', 'o', (active_conn,)))
+    except Exception:
+      cloudlog.exception("Failed to refresh tethering state")
+      return False
+    if gen == self._tethering_gen:
+      self._tethering_mode = mode
+    return True
+
+  def tethering_on_station(self) -> bool:
+    # the old single hotspot on wlan0: wlan0 has no client network then
+    return self._tethering_mode == "wlan0" or self._wifi_state.ssid == self._tethering_ssid
+
   def set_current_network_metered(self, metered: MeteredType):
     def worker():
-      if self.is_tethering_active():
+      if self.tethering_on_station():
         return
 
       conn_path, _ = self._get_active_wifi_connection()
@@ -947,6 +1209,7 @@ class WifiManager:
 
     self._ipv4_address = ipv4_address
     self._current_network_metered = metered
+    self._refresh_tethering()
 
   def __del__(self):
     self.stop()

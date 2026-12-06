@@ -171,7 +171,7 @@ class AdvancedNetworkSettings(Widget):
     self._tethering_action.set_state(self._wifi_manager.is_tethering_active())
     self._tethering_password_action.set_enabled(True)
 
-    if self._wifi_manager.is_tethering_active() or self._wifi_manager.ipv4_address == "":
+    if self._wifi_manager.tethering_on_station() or self._wifi_manager.ipv4_address == "":
       self._wifi_metered_action.set_enabled(False)
       self._wifi_metered_action.selected_button = 0
     elif self._wifi_manager.ipv4_address != "":
