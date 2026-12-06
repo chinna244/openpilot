@@ -1210,7 +1210,17 @@ function softwareView(panel) {
     else if (phase === "ready") {
       const b = h("button", { class: "btn", disabled: !off }, off ? "Install Now" : "Park to Install");
       b.addEventListener("click", () => confirmSheet("Install update?", `Your C4 restarts and updates to ${nd ? nd.version + " (" + nd.commit + ")" : "the new version"}. Takes a few minutes; don't drive until it's back.`, "Install Now", () => swAction({ action: "install" })));
-      kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Update ready"), h("div", { class: "hsub" }, nd ? `${nd.branch} · ${nd.commit} · ${nd.date}` : "Downloaded"), h("div", { class: "hmeta" }, "Downloaded and ready to install"), b);
+      kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Update ready"), h("div", { class: "hsub" }, nd ? `${nd.branch} · ${nd.commit} · ${nd.date}` : "Downloaded"), h("div", { class: "hmeta" }, "Downloaded and ready to install"));
+      if (x.UpdaterFetchAvailable) { // a newer commit came out after this download: fetch it so both arrive in one install
+        const list = Array.isArray(x.UpdaterCommitList) ? x.UpdaterCommitList : [], i = nd ? list.findIndex((c) => c.sha.startsWith(nd.commit)) : -1;
+        const dl = h("button", { class: "btn", disabled: !off }, off ? "Download Newer Version" : "Park to Download");
+        dl.addEventListener("click", () => swAction({ action: "download" }));
+        b.className = "btn secondary"; b.style.marginTop = "10px"; if (off) b.textContent = "Install Downloaded";
+        kids.push(h("div", { class: "hmeta", style: "color:var(--accent)" }, i > 0 ? `Newer version available: ${i} more change${i > 1 ? "s" : ""}` : "Newer version available"), dl, b);
+      } else {
+        const chk = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Check for Newer Version"); chk.addEventListener("click", () => swAction({ action: "check" }));
+        kids.push(b, chk);
+      }
     } else if (phase === "available") {
       const b = h("button", { class: "btn", disabled: !x.IsOffroad }, x.IsOffroad ? "Download Update" : "Park to Download"); b.addEventListener("click", () => swAction({ action: "download" }));
       kids.push(icon, h("div", { class: "htitle" }, "Update Available"), h("div", { class: "hsub" }, newCommits(x).length ? `${newCommits(x).length} new change${newCommits(x).length > 1 ? "s" : ""} on ${x.UpdaterTargetBranch || "your branch"}` : (x.UpdaterTargetBranch || "")), b);
