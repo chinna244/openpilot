@@ -311,7 +311,8 @@ class App:
     volt = next((p.voltage for p in pandas if p.voltage > 0), 0) if len(pandas) else 0
     return {"t": ds_t, "cpu": round(sum(cpu) / len(cpu)) if cpu else None, "gpu": ds.gpuUsagePercent, "mem": ds.memoryUsagePercent,
             "storage_free": round(ds.freeSpacePercent), "temp": round(ds.maxTempC), "fan": ds.fanSpeedPercentDesired,
-            "power_w": round(ds.powerDrawW, 1), "thermal": str(ds.thermalStatus), "voltage": round(volt / 1000, 1) if volt else None,
+            # the comma four has no INA231, so powerDrawW is always 0 there: use the SOM's battery-side draw
+            "power_w": round(ds.powerDrawW or ds.somPowerDrawW, 2), "thermal": str(ds.thermalStatus), "voltage": round(volt / 1000, 1) if volt else None,
             "ignition": any(p.ignitionLine or p.ignitionCan for p in pandas) if len(pandas) else None}
 
   @staticmethod
