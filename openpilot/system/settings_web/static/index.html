@@ -947,9 +947,9 @@ function settingsTab() {
       r.addEventListener("click", () => softwareView(p));
       card.append(r);
       const swHome = () => {
-        const ph = swPhase(sw);
+        const ph = swRestarting() ? "restarting" : swPhase(sw);
         swBadge.hidden = !(ph === "ready" || ph === "available" || ph === "failed");
-        swSub.textContent = { loading: "", checking: "Checking…", downloading: "Downloading…", ready: "Update ready to install", available: "Update available", failed: "Update failed", disabled: "Automatic updates off", uptodate: "Up to date" }[ph];
+        swSub.textContent = { loading: "", checking: "Checking…", downloading: "Downloading…", ready: "Update ready to install", available: "Update available", failed: "Update failed", disabled: "Automatic updates off", uptodate: "Up to date", restarting: "Restarting…" }[ph];
       };
       swListeners.add(swHome); swHome(); refreshSoftware();
       if (!window.__swTimer) window.__swTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshSoftware(); }, 30000);
@@ -1141,8 +1141,11 @@ function swPhase(x) {
   if (x.DisableUpdates) return "disabled";
   return "uptodate";
 }
+// after Install / Roll Back the C4 restarts: show that until it comes back on a different version (or 15 min pass)
+let swRestart = null;
+const swRestarting = () => (swRestart && Date.now() - swRestart.at < 900e3 && (!sw || sw.GitCommit === swRestart.from) ? swRestart : null);
 async function swAction(body, okText) {
-  try { const r = await api("/api/software", body); sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
+  try { const r = await api("/api/software", body); if (body.action === "install" || body.action === "rollback") swRestart = { from: (sw || {}).GitCommit, at: Date.now(), label: body.action === "install" ? "Installing Update" : "Rolling Back" }; sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
   catch (e) { if (e.data && e.data.software) { sw = e.data.software; swListeners.forEach((f) => f()); } toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
 }
 function softwareView(panel) {
@@ -1166,6 +1169,9 @@ function softwareView(panel) {
   const navRow = (title, value, onClick, red) => { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: red ? "color:var(--red)" : null }, title)), value ? h("div", { class: "val" }, value) : null, h("span", { class: "chev", html: CHEV })); r.addEventListener("click", onClick); return r; };
 
   function renderHero(x, phase) {
+    const rs = swRestarting();
+    if (rs) { hero.replaceChildren(h("div", { class: "spinner" }), h("div", { class: "htitle" }, rs.label), h("div", { class: "hsub" }, "Your C4 is restarting…"),
+      h("div", { class: "hmeta" }, "Takes a few minutes. This page comes back by itself. Don't drive until it's back.")); return; }
     const icon = h("div", { class: "appicon", html: ICONS.steering });
     const nd = desc4(x.UpdaterNewDescription), cd = desc4(x.UpdaterCurrentDescription);
     const off = !!x.IsOffroad;
@@ -1227,7 +1233,7 @@ function softwareView(panel) {
   function render() {
     const x = sw; const phase = swPhase(x);
     if (!x) { renderHero({}, "loading"); return; }
-    const sig = JSON.stringify([phase, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
+    const sig = JSON.stringify([!!swRestarting(), phase, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
     if (sig === lastSig) return; lastSig = sig;
     if (phase !== lastPhase) { hero.animate([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "ease-out" }); lastPhase = phase; }
     renderHero(x, phase);

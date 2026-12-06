@@ -6,11 +6,13 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 import pytest
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 import openpilot.system.settings_web.settings_web as sw
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus
 
 MAZDA_CAPS = {"brand": "mazda", "has_longitudinal_control": True, "alpha_long_available": True, "torque_allowed": True, "steer_control_type": "torque"}
 
@@ -329,13 +331,16 @@ class TestSettingsWeb(OpenpilotTestCase):
     calls = []
 
     class FakeWM:
-      def __init__(self, ready=True, active=False):
-        self.ready, self.active = threading.Event(), active
+      def __init__(self, ready=True, active=False, comes_up=True):
+        self.ready, self.active, self.comes_up = threading.Event(), active, comes_up
+        self.wifi_state = SimpleNamespace(status=ConnectStatus.CONNECTED)
         if ready:
           self.ready.set()
       def is_tethering_active(self): return self.active
       def set_ipv4_forward(self, v): calls.append(("f", v))
-      def set_tethering_active(self, v): calls.append(("t", v))
+      def set_tethering_active(self, v, **kw):
+        calls.append(("t", v, kw))
+        self.active = v and self.comes_up
 
     def saved(v):  # the bridge saves without blocking the UI thread
       for _ in range(100):
@@ -348,7 +353,7 @@ class TestSettingsWeb(OpenpilotTestCase):
     wm = FakeWM()
     phone_bridge.remember_hotspot(wm, self.params)
     wm.set_tethering_active(True)
-    assert saved(True) and calls == [("t", True)]
+    assert saved(True) and calls == [("t", True, {})]
     wm.set_tethering_active(False)
     assert saved(False)
 
@@ -358,7 +363,11 @@ class TestSettingsWeb(OpenpilotTestCase):
     # left on: turned back on once Wi-Fi setup is done, with forwarding first
     self.params.put_bool("SettingsWebHotspotOn", True, block=True)
     assert phone_bridge.restore_hotspot(FakeWM(), self.params)
-    assert calls[0][0] == "f" and calls[1] == ("t", True)
+    assert calls[0][0] == "f" and calls[1] == ("t", True, {"keep_station": True})  # never moves wlan0 off home Wi-Fi
+    # hotspot can't start next to home Wi-Fi: retried, then left off (no wlan0 takeover)
+    calls.clear()
+    assert not phone_bridge.restore_hotspot(FakeWM(comes_up=False), self.params, settle=0, tries=2, try_wait=0.05)
+    assert [c for c in calls if c[0] == "t"] == [("t", True, {"keep_station": True})] * 2
     # already up (only the UI restarted): left alone
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(active=True), self.params) and calls == []

@@ -160,6 +160,21 @@ class TestSetTetheringActive(OpenpilotTestCase):
     stop.assert_called_once()
     activate.assert_called_once_with("weedle-ff7d", block=True)
 
+  def test_keep_station_stays_on_home_wifi(self, mocker):
+    # boot restore: a failed concurrent start must not take wlan0 off home Wi-Fi
+    wm = _make_wm(mocker)
+    mocker.patch.object(wm, '_start_concurrent_tethering', return_value=False)
+    mocker.patch.object(wm, '_stop_concurrent_tethering')
+    activate = mocker.patch.object(wm, 'activate_connection')
+    wm.set_tethering_active(True, keep_station=True)
+    run_request(wm)
+    activate.assert_not_called()
+    # no Wi-Fi around: the wlan0 hotspot is still used
+    wm._wifi_state = WifiState(ssid=None, status=ConnectStatus.DISCONNECTED)
+    wm.set_tethering_active(True, keep_station=True)
+    run_request(wm)
+    activate.assert_called_once_with("weedle-ff7d", block=True)
+
   def test_off_concurrent_leaves_wlan0(self, mocker):
     wm = _make_wm(mocker)
     mocker.patch.object(wm, '_refresh_tethering', side_effect=lambda: setattr(wm, '_tethering_mode', "concurrent"))

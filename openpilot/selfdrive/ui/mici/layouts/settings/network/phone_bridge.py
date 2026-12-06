@@ -9,12 +9,14 @@ import time
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.ui.lib.wifi_manager import MeteredType
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType
 
 POLL_S = 0.5
 STATUS_S = 2.0
 HOTSPOT_KEY = "SettingsWebHotspotOn"
 READY_TIMEOUT_S = 120.0  # WifiManager setup at boot
+SETTLE_S = 30.0  # at boot, time for the client radio to join a known Wi-Fi before the hotspot starts
+TRIES, TRY_WAIT_S = 3, 20.0
 
 
 def _full_prime() -> bool:
@@ -53,14 +55,25 @@ def remember_hotspot(wm, params) -> None:
   """Every hotspot switch (C4 screen or phone) goes through set_tethering_active; keep the last choice for the next boot."""
   orig = wm.set_tethering_active
 
-  def set_and_remember(active: bool):
+  def set_and_remember(active: bool, **kw):
     params.put_bool(HOTSPOT_KEY, bool(active))
-    orig(active)
+    orig(active, **kw)
   wm.set_tethering_active = set_and_remember
 
 
-def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S) -> bool:
-  """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on."""
+def _wait(cond, timeout: float) -> bool:
+  t0 = time.monotonic()
+  while not cond():
+    if time.monotonic() - t0 > timeout:
+      return False
+    time.sleep(0.5)
+  return True
+
+
+def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=TRIES, try_wait=TRY_WAIT_S) -> bool:
+  """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on.
+  It never takes wlan0 off home Wi-Fi: the client gets time to join first, and a failed start next to it is retried, not
+  moved onto wlan0 (that would block home Wi-Fi on every boot). With no Wi-Fi around, the wlan0 hotspot is still used."""
   if not params.get_bool(HOTSPOT_KEY):
     return False
   # after WifiManager setup has read the saved band, password and hotspot state, or they'd be overwritten with defaults
@@ -69,8 +82,17 @@ def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S) -> bool:
     return False
   if wm.is_tethering_active() or not params.get_bool(HOTSPOT_KEY):  # still up (only the UI restarted), or switched off meanwhile
     return False
-  cloudlog.info("phone_bridge: turning the hotspot back on (left on before restart)")
-  return apply_request(wm, {"op": "tethering", "value": True})
+  _wait(lambda: wm.wifi_state.status == ConnectStatus.CONNECTED, settle)
+  for i in range(tries):
+    if wm.is_tethering_active() or not params.get_bool(HOTSPOT_KEY):
+      return False
+    cloudlog.info(f"phone_bridge: turning the hotspot back on (left on before restart), try {i + 1}")
+    wm.set_ipv4_forward(not _full_prime())
+    wm.set_tethering_active(True, keep_station=True)
+    if _wait(wm.is_tethering_active, try_wait):
+      return True
+  cloudlog.warning("phone_bridge: hotspot not restored, Wi-Fi left as it is")
+  return False
 
 
 def _restore(wm):

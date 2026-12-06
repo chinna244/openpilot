@@ -903,10 +903,11 @@ class WifiManager:
   def set_ipv4_forward(self, enabled: bool):
     self._ipv4_forward = enabled
 
-  def set_tethering_active(self, active: bool):
+  def set_tethering_active(self, active: bool, keep_station: bool = False):
+    # keep_station: if the hotspot can't run next to the Wi-Fi client, leave it off rather than take wlan0 off a network it's on
     def worker():
       if active:
-        self._start_tethering_or_fallback()
+        self._start_tethering_or_fallback(keep_station)
 
         # every shared activation turns forwarding on, so start the timer after the last one
         if not self._ipv4_forward:
@@ -926,7 +927,7 @@ class WifiManager:
 
     self._requests.put(worker)
 
-  def _start_tethering_or_fallback(self):
+  def _start_tethering_or_fallback(self, keep_station: bool = False):
     try:
       started = self._start_concurrent_tethering()
     except Exception:
@@ -938,6 +939,9 @@ class WifiManager:
       self._stop_concurrent_tethering()
     except Exception:
       cloudlog.exception("Failed to clean up the concurrent hotspot")
+    if keep_station and self._wifi_state.status != ConnectStatus.DISCONNECTED and self._wifi_state.ssid != self._tethering_ssid:
+      cloudlog.warning(f"Concurrent hotspot failed, keeping wlan0 on {self._wifi_state.ssid}")
+      return
     cloudlog.warning("Concurrent hotspot failed, falling back to the hotspot on wlan0")
     self.activate_connection(self._tethering_ssid, block=True)
 
