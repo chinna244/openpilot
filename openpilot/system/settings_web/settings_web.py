@@ -1,0 +1,1565 @@
+#!/usr/bin/env python3
+"""Phone settings app: serves the device settings (sunnylink settings_ui.json) to a phone on the local network.
+
+Reads and writes go through sunnylinkd's getParamsMetadata / saveParams, so blocked params, redirects and
+onroad-cycle handling stay in one place. On top of that, every write is re-checked here against the schema:
+only schema keys, never info/blocked/attested items, and only while the item's visibility and enablement
+rules hold (offroad_only, not_engaged, capability, param...) on the device's current state.
+"""
+from __future__ import annotations
+
+import base64
+import gzip
+import ipaddress
+import json
+import math
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import openpilot.cereal.messaging as messaging
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+
+PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_FILES = {
+  "/": ("index.html", "text/html; charset=utf-8"),
+  "/index.html": ("index.html", "text/html; charset=utf-8"),
+  "/manifest.json": ("manifest.json", "application/manifest+json"),
+  "/icon.png": ("icon.png", "image/png"),
+  "/hls.min.js": ("hls.min.js", "text/javascript"),  # hls.js 1.5.13 (Apache-2.0), for browsers without native HLS
+}
+CAPS_TTL_S = 5.0
+STATE_EXTRA_KEYS = ("IsOffroad", "IsEngaged", "IsMetric", "ParamsVersion")
+# Phone policy (owner's choice 2026-12-05): every setting is changeable, also while driving ("offroad_only" is
+# dropped). Only settings that restart openpilot or replace control stay locked while engaged, where engaged also
+# counts MADS steering-only (see App.engaged).
+PHONE_NOT_ENGAGED = {
+  "OffroadModeRequested", "LateralManeuverMode", "LongitudinalManeuverMode", "JoystickDebugMode",  # swap control processes
+  # re-read live by controlsd / torqued / selfdrived: would change steering or engagement mid-drive
+  "TorqueParamsOverrideEnabled", "TorqueParamsOverrideLatAccelFactor", "TorqueParamsOverrideFriction", "CustomTorqueParams",
+  "LiveTorqueParamsToggle", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode",
+}
+# one test mode at a time, as the C4's developer panel does
+EXCLUSIVE_MODES = ("JoystickDebugMode", "LongitudinalManeuverMode", "LateralManeuverMode")
+# read when a drive starts: a change while the car is on applies next drive
+STARTUP_ONLY = {"Mads", "MazdaTjaButton", "MazdaCanFilter", "MazdaAutoHold", "EnforceTorqueControl", "NeuralNetworkLateralControl",
+                "LateralJerkTorqueController", "TorqueControlTune", "TorqueControlTuneBig"}
+# asked before the change is sent
+PHONE_CONFIRM = {
+  "OffroadModeRequested": "openpilot stops and the car goes offroad until you turn this off.",
+  "LateralManeuverMode": "Replaces normal steering with a test sequence. NOT for road use.",
+  "LongitudinalManeuverMode": "Replaces normal gas and brake with a test sequence. NOT for road use.",
+  "JoystickDebugMode": "Replaces openpilot's controls with joystick control. NOT for road use.",
+  "SshEnabled": "Lets anyone with your SSH key log in to the C4.",
+  "AdbEnabled": "Opens ADB debugging on the C4.",
+  "TailscaleEnabled": "Opens remote access to the C4 over Tailscale.",
+  "EnableCopyparty": "Starts a file server on the C4.",
+  "EnableGithubRunner": "Lets GitHub run jobs on the C4.",
+}
+ENGAGED_STALE_S = 1.5
+# cellular interfaces: never serve them (a carrier 10.x address is "private" too)
+CELLULAR_IFACE_PREFIXES = ("rmnet", "wwan", "ccmni", "rev_rmnet", "qmapmux")
+
+params = Params()
+_write_lock = threading.Lock()
+
+
+# ---------- schema rules (same semantics as the sunnylink frontend) ----------
+
+def _num(v):
+  if isinstance(v, bool):
+    return float(v)
+  if isinstance(v, (int, float)):
+    return float(v)
+  try:
+    return float(v)
+  except (TypeError, ValueError):
+    return None
+
+
+def values_equal(a, b) -> bool:
+  if isinstance(a, bool) or isinstance(b, bool):
+    return bool(a) == bool(b) if not isinstance(a, str) and not isinstance(b, str) else str(a).lower() == str(b).lower()
+  na, nb = _num(a), _num(b)
+  if na is not None and nb is not None:
+    return math.isclose(na, nb, abs_tol=1e-6)
+  return a == b
+
+
+def eval_rule(rule: dict, ctx: dict) -> bool:
+  t = rule.get("type")
+  if t == "offroad_only":
+    return bool(ctx["values"].get("IsOffroad"))
+  if t == "not_engaged":
+    return not ctx["values"].get("IsEngaged")
+  if t == "capability":
+    return values_equal(ctx["caps"].get(rule.get("field")), rule.get("equals"))
+  if t == "param":
+    return values_equal(ctx["values"].get(rule.get("key")), rule.get("equals"))
+  if t == "param_compare":
+    a, b = _num(ctx["values"].get(rule.get("key"))), _num(rule.get("value"))
+    if a is None or b is None:
+      return False
+    return {">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}.get(rule.get("op"), False)
+  if t == "not":
+    return not eval_rule(rule.get("condition", {}), ctx)
+  if t == "any":
+    return any(eval_rule(r, ctx) for r in rule.get("conditions", []))
+  if t == "all":
+    return all(eval_rule(r, ctx) for r in rule.get("conditions", []))
+  return False  # unknown rule: fail closed
+
+
+def rules_ok(rules, ctx) -> bool:
+  return all(eval_rule(r, ctx) for r in (rules or []))
+
+
+def index_items(schema: dict) -> dict[str, dict]:
+  """key -> {item, gates: [rule lists that must all hold], readonly: bool}. Gates include the section and sub-panel."""
+  out: dict[str, dict] = {}
+
+  def add(item, gates, readonly):
+    key = item.get("key")
+    if key and key not in out:
+      out[key] = {"item": item, "gates": gates + [item.get("visibility") or [], item.get("enablement") or []],
+                  "readonly": readonly or item.get("widget") == "info"}
+    for sub in item.get("sub_items", []) or []:
+      add(sub, gates + [item.get("visibility") or []], readonly)
+
+  for panel in schema.get("panels", []):
+    p_ro = False  # phone policy: remote_configurable / attestation don't apply (see tighten)
+    for section in panel.get("sections", []):
+      s_gates = [section.get("visibility") or [], section.get("enablement") or []]
+      s_ro = p_ro
+      for item in section.get("items", []):
+        add(item, s_gates, s_ro)
+      for sp in section.get("sub_panels", []) or []:
+        trig = [sp["trigger_condition"]] if sp.get("trigger_condition") else []
+        for item in sp.get("items", []):
+          add(item, s_gates + [trig], s_ro)
+    for item in panel.get("items", []) or []:
+      add(item, [], p_ro)
+  for brand, data in schema.get("vehicle_settings", {}).items():
+    items = data.get("items", []) if isinstance(data, dict) else data
+    brand_gate = [{"type": "capability", "field": "brand", "equals": brand}]
+    for item in items:
+      add(item, [brand_gate], False)
+  return out
+
+
+def tighten(schema: dict, not_engaged_keys: set[str]) -> None:
+  """Applies the phone policy to the schema, so the app shows and the server enforces the same rules."""
+  # offroad_only becomes "no restriction": true where it is required, false under an odd number of "not"s
+  def strip(rules, negated=False):
+    out = []
+    for r in rules or []:
+      if r.get("type") == "offroad_only":
+        out.append({"type": "any" if negated else "all", "conditions": []})
+        continue
+      r = dict(r)
+      if "condition" in r:
+        r["condition"] = strip([r["condition"]], negated != (r.get("type") == "not"))[0]
+      if "conditions" in r:
+        r["conditions"] = strip(r["conditions"], negated)
+      out.append(r)
+    return out
+
+  def walk(x):
+    if isinstance(x, dict):
+      for f in ("visibility", "enablement"):
+        if isinstance(x.get(f), list):
+          x[f] = strip(x[f])
+      if isinstance(x.get("trigger_condition"), dict):
+        x["trigger_condition"] = strip([x["trigger_condition"]])[0]
+      x.pop("remote_configurable", None) if x.get("remote_configurable") is False else None
+      x.pop("attestation_required", None)
+      if "key" in x and "widget" in x:
+        x.pop("blocked", None)
+        x.pop("requires_attestation", None)
+        if x["key"] in not_engaged_keys and not any(r.get("type") == "not_engaged" for r in x.get("enablement") or []):
+          x["enablement"] = [*(x.get("enablement") or []), {"type": "not_engaged"}]
+        if x["key"] in PHONE_CONFIRM:
+          x["confirm"] = PHONE_CONFIRM[x["key"]]
+      for v in x.values():
+        walk(v)
+    elif isinstance(x, list):
+      for v in x:
+        walk(v)
+  walk(schema)
+
+
+def rule_keys(schema: dict) -> set[str]:
+  keys: set[str] = set()
+
+  def walk(x):
+    if isinstance(x, dict):
+      if x.get("type") in ("param", "param_compare") and "key" in x:
+        keys.add(x["key"])
+      for v in x.values():
+        walk(v)
+    elif isinstance(x, list):
+      for v in x:
+        walk(v)
+  walk(schema)
+  return keys
+
+
+def validate_value(item: dict, value, ctx: dict):
+  """Returns (ok, normalized value or error message)."""
+  widget = item.get("widget")
+  if widget == "toggle":
+    if not isinstance(value, bool):
+      return False, "expected on/off"
+    return True, value
+  options = item.get("options")
+  if options:
+    for opt in options:
+      if values_equal(opt.get("value"), value) and not isinstance(value, bool):
+        if not rules_ok(opt.get("enablement"), ctx):
+          return False, f"{opt.get('label', value)} is not available right now"
+        return True, opt.get("value")
+    return False, "not one of the choices"
+  if "min" in item and "max" in item:
+    v = _num(value)
+    if v is None or isinstance(value, bool) or not math.isfinite(v):
+      return False, "expected a number"
+    lo, hi, step = float(item["min"]), float(item["max"]), float(item.get("step") or 0)
+    if v < lo - 1e-9 or v > hi + 1e-9:
+      return False, f"must be between {item['min']} and {item['max']}"
+    if step > 0:
+      v = lo + round((v - lo) / step) * step
+      v = round(v, 6)
+    return True, v
+  return False, "this setting can't be changed from the phone"
+
+
+def encode_for_save(key: str, value) -> str:
+  ptype = params.get_type(key).name
+  if ptype == "BOOL":
+    raw = "1" if value else "0"
+  elif ptype == "INT":
+    raw = str(int(round(float(value))))
+  elif ptype == "FLOAT":
+    raw = repr(float(value))
+  elif ptype == "JSON":
+    raw = json.dumps(value)
+  else:
+    raw = str(value)
+  return base64.b64encode(raw.encode()).decode()
+
+
+def read_value(key: str):
+  try:
+    v = params.get(key)
+    if v is None:
+      v = params.get_default_value(key)
+  except Exception:
+    return None
+  if isinstance(v, (bytes, bytearray)):
+    return None
+  return v
+
+
+# ---------- server state ----------
+
+class App:
+  def __init__(self):
+    self._schema: dict | None = None
+    self._index: dict[str, dict] = {}
+    self._keys: list[str] = []
+    self._caps: dict = {}
+    self._caps_t = 0.0
+    self._lock = threading.Lock()
+    self._ctl_engaged = False
+    self._ctl_t = -1e9
+    self.model_progress: dict | None = None
+    self.model_t = -1e9
+    self.device_stats: dict | None = None
+    self.live: dict | None = None
+    self.procs: tuple[float, list] | None = None
+
+  @staticmethod
+  def _device_stats(ds, pandas, ds_t) -> dict:
+    """Live health for the app header: from deviceState (hardwared) and pandaStates (car battery voltage)."""
+    cpu = list(ds.cpuUsagePercent)
+    volt = next((p.voltage for p in pandas if p.voltage > 0), 0) if len(pandas) else 0
+    return {"t": ds_t, "cpu": round(sum(cpu) / len(cpu)) if cpu else None, "gpu": ds.gpuUsagePercent, "mem": ds.memoryUsagePercent,
+            "storage_free": round(ds.freeSpacePercent), "temp": round(ds.maxTempC), "fan": ds.fanSpeedPercentDesired,
+            "power_w": round(ds.powerDrawW, 1), "thermal": str(ds.thermalStatus), "voltage": round(volt / 1000, 1) if volt else None,
+            "ignition": any(p.ignitionLine or p.ignitionCan for p in pandas) if len(pandas) else None}
+
+  @staticmethod
+  def _model_progress(bundle) -> dict | None:
+    """Selected bundle's download: status name and overall fraction across its artifacts."""
+    try:
+      if not bundle.ref:
+        return None
+      prog = [m.artifact.downloadProgress for m in bundle.models]
+      frac = sum(p.progress for p in prog) / max(len(prog), 1) / 100.0 if prog else 0.0
+      return {"ref": bundle.ref, "name": bundle.displayName, "status": str(bundle.status), "progress": max(0.0, min(1.0, frac))}
+    except Exception:
+      return None
+
+  @staticmethod
+  def _live(ss, sp, cs) -> dict:
+    """What the driver sees: speed, set speed, engagement and the current alert."""
+    v_set = cs.vCruiseCluster if 0 < cs.vCruiseCluster < 250 else cs.vCruise  # what the dash shows, when the car reports it
+    return {"t": time.monotonic(), "speed": round(cs.vEgo, 2), "set_kph": round(v_set, 1) if cs.cruiseState.enabled and 0 < v_set < 250 else None,
+            "enabled": ss.enabled, "mads": sp.mads.enabled, "cruise": cs.cruiseState.enabled, "personality": str(ss.personality),
+            "alert1": ss.alertText1, "alert2": ss.alertText2, "alert_status": str(ss.alertStatus), "gear": str(cs.gearShifter)}
+
+  def watch_controls(self, stop: threading.Event):
+    # never dies: while it isn't updating, engaged() fails closed when the car is on
+    while not stop.is_set():
+      try:
+        sm = messaging.SubMaster(["selfdriveState", "selfdriveStateSP", "carState", "modelManagerSP", "deviceState", "pandaStates", "managerState"])
+        while not stop.is_set():
+          sm.update(500)
+          if sm.updated["deviceState"] or sm.updated["pandaStates"]:
+            self.device_stats = self._device_stats(sm["deviceState"], sm["pandaStates"], sm.recv_time["deviceState"])
+          if sm.updated["modelManagerSP"]:
+            self.model_progress = self._model_progress(sm["modelManagerSP"].selectedBundle)
+            self.model_t = time.monotonic()
+          if sm.updated["managerState"]:
+            self.procs = (time.monotonic(), [{"name": p.name, "running": p.running, "should": p.shouldBeRunning, "exit": p.exitCode}
+                                             for p in sm["managerState"].processes])
+          if sm.updated["selfdriveState"]:
+            # stock cruise counts too: an onroad cycle under active stock ACC hands control back mid-drive
+            self._ctl_engaged = bool(sm["selfdriveState"].enabled or sm["selfdriveStateSP"].mads.enabled or sm["carState"].cruiseState.enabled)
+            self._ctl_t = time.monotonic()
+            self.live = self._live(sm["selfdriveState"], sm["selfdriveStateSP"], sm["carState"])
+      except Exception:
+        cloudlog.exception("settings_web.watch_controls")
+        stop.wait(5.0)
+
+  def engaged(self) -> bool:
+    """openpilot engaged OR MADS steering OR stock cruise. Car on with no fresh selfdriveState: assume engaged (fail closed)."""
+    if params.get_bool("IsOffroad"):
+      return False
+    if time.monotonic() - self._ctl_t > ENGAGED_STALE_S:
+      return True
+    return self._ctl_engaged
+
+  def metadata(self) -> dict:
+    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import getParamsMetadata, ONROAD_CYCLE_PARAMS
+    meta = json.loads(gzip.decompress(base64.b64decode(getParamsMetadata())))
+    tighten(meta, PHONE_NOT_ENGAGED | ONROAD_CYCLE_PARAMS)
+    with self._lock:
+      self._schema = meta
+      self._index = index_items(meta)
+      self._keys = sorted(set(self._index) | rule_keys(meta) | set(STATE_EXTRA_KEYS))
+      self._caps = meta.get("capabilities", {})
+      self._caps_t = time.monotonic()
+    return meta
+
+  def caps(self) -> dict:
+    if self._schema is None:
+      self.metadata()
+    elif time.monotonic() - self._caps_t > CAPS_TTL_S:
+      from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities
+      try:
+        self._caps = generate_capabilities()
+      except Exception:
+        cloudlog.exception("settings_web.caps")
+      self._caps_t = time.monotonic()
+    return self._caps
+
+  def state(self) -> dict:
+    caps = self.caps()
+    values = {k: read_value(k) for k in self._keys}
+    values["IsEngaged"] = self.engaged()
+    stats = self.device_stats if self.device_stats and time.monotonic() - self.device_stats["t"] < 10 else None
+    live = self.live if self.live and not values.get("IsOffroad") and time.monotonic() - self.live["t"] < 3 else None
+    return {"values": values, "caps": caps, "device": stats, "live": live}
+
+  def set_value(self, key: str, value) -> tuple[bool, str]:
+    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
+    from openpilot.sunnypilot.sunnylink.utils import save_param_from_base64_encoded_string
+    caps = self.caps()
+    entry = self._index.get(key)
+    if entry is None:
+      return False, "This setting can't be changed from the phone"
+    if entry["readonly"]:
+      return False, "This is a status, not a setting"
+    with _write_lock:
+      ctx = {"values": {k: read_value(k) for k in self._keys}, "caps": caps}
+      ctx["values"]["IsEngaged"] = engaged = self.engaged()
+      if not all(rules_ok(g, ctx) for g in entry["gates"]):
+        return False, "Disengage first" if engaged else "Not available right now"
+      if (key in ONROAD_CYCLE_PARAMS or key in PHONE_NOT_ENGAGED) and engaged:
+        return False, "Disengage first"
+      ok, norm = validate_value(entry["item"], value, ctx)
+      if not ok:
+        return False, norm
+      if key == "AdbEnabled" and norm and not ctx["values"].get("IsOffroad"):
+        return False, "Turn the car off first (ADB shares the USB port with Jetlink)"
+      if key in EXCLUSIVE_MODES and norm:
+        for other in EXCLUSIVE_MODES:
+          if other != key and params.get_bool(other):
+            params.put_bool(other, False, block=True)
+      if key in BLOCKED_PARAMS:
+        # sunnylink may never write these (SSH/ADB/Tailscale); the phone app on the C4's own network may
+        save_param_from_base64_encoded_string(key, encode_for_save(key, norm))
+      else:
+        saveParams({key: encode_for_save(key, norm)})
+      if not values_equal(read_value(key), norm):
+        return False, "The device didn't accept the change"
+    cloudlog.info(f"settings_web.set {key}={norm!r}")
+    if key in STARTUP_ONLY and not ctx["values"].get("IsOffroad"):
+      return True, "Applies next drive"
+    return True, ""
+
+
+APP: App | None = None
+
+
+# ---------- cloud: Konik and comma connect ----------
+
+ONLINE_PING_S = 80.0  # athena pings about every minute
+DRIVES_TTL_S = 8.0
+_drives_cache: tuple[float, list] = (-1e9, [])
+
+
+def _ping_age(key: str) -> float | None:
+  ping = params.get(key)
+  if not isinstance(ping, int) or ping <= 0:
+    return None
+  return max(0.0, (time.monotonic_ns() - ping) / 1e9)
+
+
+def scan_drives(limit: int = 60) -> list[dict]:
+  """Routes on the C4, newest first, with how much of each reached Konik and comma connect."""
+  global _drives_cache
+  if time.monotonic() - _drives_cache[0] < DRIVES_TTL_S:
+    return _drives_cache[1]
+  from openpilot.common.hardware.hw import Paths
+  from openpilot.system.loggerd import konik_queue
+  root = Paths.log_root()
+  routes: dict[str, dict] = {}
+  try:
+    folders = os.listdir(root)
+  except OSError:
+    folders = []
+  for folder in folders:
+    route, sep, seg = folder.rpartition("--")
+    if not sep or not seg.isdecimal() or not konik_queue.valid_route(route):
+      continue
+    path = os.path.join(root, folder)
+    try:
+      names = os.listdir(path)
+      st = os.stat(path)
+    except OSError:
+      continue
+    r = routes.setdefault(route, {"route": route, "start": st.st_mtime, "end": st.st_mtime, "segments": 0, "bytes": 0, "recording": False,
+                                  "konik_done": 0, "konik_total": 0, "comma_qlog_done": 0, "comma_done": 0, "comma_total": 0})
+    r["segments"] += 1
+    r["start"], r["end"] = min(r["start"], st.st_mtime), max(r["end"], st.st_mtime)
+    if any(n.endswith(".lock") for n in names):
+      r["recording"] = True
+    for n in names:
+      fp = os.path.join(path, n)
+      if n.endswith(".lock") or not os.path.isfile(fp):
+        continue
+      try:
+        r["bytes"] += os.path.getsize(fp)
+        comma = konik_queue.marker(fp, "user.upload") == b"1"
+        r["comma_total"] += 1
+        r["comma_done"] += comma
+        if n in ("qlog", "qlog.zst"):
+          r["comma_qlog_done"] += comma
+        if n in konik_queue.ARCHIVE_FILES:
+          r["konik_total"] += 1
+          r["konik_done"] += konik_queue.marker(fp, konik_queue.UPLOAD_ATTR_NAME) == b"1"
+      except OSError:
+        continue
+  out = sorted(routes.values(), key=lambda r: r["start"], reverse=True)[:limit]
+  _drives_cache = (time.monotonic(), out)
+  return out
+
+
+# --- remote API (comma: the device's own key; Konik: the owner's login token, kept on the C4) ---
+
+API_TIMEOUT = 12
+PAIRED_TTL_S = 300.0
+LIST_TTL_S = 60.0
+FILES_TTL_S = 1500.0  # signed links last about an hour
+TIMELINE_TTL_S = 900.0  # a drive still uploading gains segments
+TIMELINE_MAX_SEGS = 180
+TIMELINE_DEADLINE_S = 30.0
+_remote_cache: dict = {}
+_remote_lock = threading.Lock()
+
+
+def _cached(key, ttl, fn):
+  with _remote_lock:
+    hit = _remote_cache.get(key)
+    if hit and time.monotonic() - hit[0] < ttl:
+      return hit[1]
+  val = fn()
+  with _remote_lock:
+    _remote_cache[key] = (time.monotonic(), val)
+  return val
+
+
+def _api(svc: str, path: str, user: bool = False):
+  """GET a comma/Konik API path; returns parsed JSON or raises RuntimeError with a short reason."""
+  import requests
+  if svc == "comma":
+    from openpilot.common.api import Api, API_HOST
+    dongle = params.get("DongleId") or ""
+    # the owner's login lists every drive; the device's own key works for device info and a few drives
+    host, token = API_HOST, ((params.get("SettingsWebCommaToken") or "").strip() if user else "") or Api(dongle).get_token()
+  else:
+    from openpilot.common.api.konik import KonikApi, API_HOST
+    dongle = params.get("KonikDongleId") or ""
+    token = (params.get("SettingsWebKonikToken") or "").strip() if user else KonikApi(dongle).get_token()
+    if not token:
+      raise RuntimeError("needs your Konik login")
+    host = API_HOST
+  r = requests.get(f"{host}/{path.format(dongle=dongle)}", headers={"Authorization": f"JWT {token}"}, timeout=API_TIMEOUT)
+  if r.status_code in (400, 401, 403):
+    raise RuntimeError("login expired or not allowed" if user else "not allowed")
+  r.raise_for_status()
+  return r.json()
+
+
+_paired: dict = {}  # svc -> (checked_at, True/False/None)
+
+
+def is_paired(svc: str):
+  """Last known pairing state; refreshed in the background so a page never waits on the internet. None = unknown."""
+  t, val = _paired.get(svc, (-1e9, None))
+  if time.monotonic() - t > PAIRED_TTL_S:
+    _paired[svc] = (time.monotonic(), val)  # one refresh at a time
+
+    def fetch():
+      try:
+        _paired[svc] = (time.monotonic(), bool(_api(svc, "v1.1/devices/{dongle}").get("is_paired")))
+      except Exception:
+        _paired[svc] = (time.monotonic() - PAIRED_TTL_S + 30, val)  # retry in 30 s
+    threading.Thread(target=fetch, daemon=True).start()
+  return val
+
+
+def _segments_route(r: dict) -> dict:
+  start, end = r.get("start_time_utc_millis") or 0, r.get("end_time_utc_millis") or 0
+  return {"fullname": r.get("fullname"), "start": start / 1000, "end": end / 1000, "distance_mi": r.get("distance") or r.get("length"),
+          "segments": (r.get("maxqlog") if r.get("maxqlog") is not None else len(r.get("segment_numbers") or []) - 1) + 1,
+          "start_lat": r.get("start_lat"), "start_lng": r.get("start_lng"), "end_lat": r.get("end_lat"), "end_lng": r.get("end_lng"),
+          "platform": r.get("platform"), "git_commit": (r.get("git_commit") or "")[:7], "git_branch": r.get("git_branch"),
+          "thumb": _thumb(r)}
+
+
+def _route_url(r: dict) -> str:
+  u = r.get("url")
+  return u.rstrip("/") if isinstance(u, str) and u.startswith("https://") else ""
+
+
+def _thumb(r: dict) -> str | None:
+  """Preview frame the server made for the drive (connect's sprite.jpg), from a middle segment."""
+  u = _route_url(r)
+  if not u:
+    return None
+  segs = r.get("segment_numbers") or [0]
+  return f"{u}/{segs[len(segs) // 2]}/sprite.jpg"
+
+
+def remote_timeline(svc: str, fullname: str) -> dict | None:
+  """Engaged stretches of a cloud drive from the server's per-segment events.json (what connect's timeline uses)."""
+  if svc not in ("comma", "konik") or not _route_ok(fullname):
+    return None
+  with _remote_lock:
+    hit = _remote_cache.get(("routes", svc))
+  r = next((x for x in (hit[1] if hit else []) if x.get("fullname") == fullname), None)
+  url = _route_url(r) if r else ""
+  if not url:  # only links the server gave us: never fetch a URL from the phone
+    return None
+  segs = [n for n in (r.get("segment_numbers") or []) if isinstance(n, int)]
+  if not segs and isinstance(r.get("maxqlog"), int):
+    segs = list(range(r["maxqlog"] + 1))
+  segs = segs[:TIMELINE_MAX_SEGS]
+  if not segs:
+    return None
+  dur = max(0, (r.get("end_time_utc_millis") or 0) - (r.get("start_time_utc_millis") or 0))
+
+  def fetch():
+    import requests
+    from concurrent.futures import ThreadPoolExecutor
+
+    deadline = time.monotonic() + TIMELINE_DEADLINE_S
+
+    def one(n):
+      if time.monotonic() > deadline:
+        return None
+      try:
+        res = requests.get(f"{url}/{n}/events.json", timeout=API_TIMEOUT)
+        return res.json() if res.status_code == 200 else None
+      except Exception:
+        return None
+    first = one(segs[0])
+    if first is None:  # this server has no events for the drive: don't try every segment
+      return None
+    with ThreadPoolExecutor(6) as ex:
+      got = [first, *ex.map(one, segs[1:])]
+    states = sorted((e.get("route_offset_millis") or 0, bool((e.get("data") or {}).get("enabled")))
+                    for g in got if isinstance(g, list) for e in g if isinstance(e, dict) and e.get("type") == "state")
+    spans, on = [], None
+    for t, en in states:
+      if en and on is None:
+        on = t
+      elif not en and on is not None:
+        spans.append([on, t])
+        on = None
+    end = max(dur, states[-1][0] if states else 0)
+    if on is not None:
+      spans.append([on, end])
+    return {"duration": end, "engaged": spans}
+  try:
+    return _cached(("timeline", svc, fullname), TIMELINE_TTL_S, fetch)  # a miss (None) is cached too
+  except Exception:
+    return None
+
+
+def remote_drives(svc: str) -> dict:
+  def fetch():
+    q = "v1/devices/{dongle}/routes_segments?limit=60"
+    routes = _api(svc, q, user=True)
+    with _remote_lock:
+      _remote_cache[("routes", svc)] = (time.monotonic(), [r for r in routes if isinstance(r, dict)])
+    out = [_segments_route(r) for r in routes if isinstance(r, dict) and r.get("fullname")]
+    out.sort(key=lambda r: r["start"], reverse=True)
+    stats = None
+    try:
+      stats = _api(svc, "v1.1/devices/{dongle}/stats", user=True)
+    except Exception:
+      pass
+    return {"drives": out, "stats": stats}
+  try:
+    return {"ok": True, **_cached(("drives", svc), LIST_TTL_S, fetch)}
+  except Exception as e:
+    with _remote_lock:
+      _remote_cache.pop(("drives", svc), None)
+    return {"ok": False, "error": str(e) if isinstance(e, RuntimeError) else "Couldn't reach the server", "drives": []}
+
+
+def _route_ok(name) -> bool:
+  import re
+  return isinstance(name, str) and re.fullmatch(r"[0-9a-f]{16}\|[A-Za-z0-9_-]{1,80}", name) is not None
+
+
+def remote_playlist(svc: str, fullname: str) -> str | None:
+  """HLS playlist of the drive's road camera preview (qcamera), from signed file links."""
+  if svc not in ("comma", "konik") or not _route_ok(fullname):
+    return None
+  files = _cached(("files", svc, fullname), FILES_TTL_S, lambda: _api(svc, f"v1/route/{fullname}/files", user=True))
+  urls = [u for u in (files.get("qcameras") or []) if isinstance(u, str) and u.startswith("https://")]
+  if not urls:
+    return None
+  def seg(u):
+    import re
+    m = re.search(r"--(\d+)/qcamera", u) or re.search(r"/(\d+)/qcamera", u)
+    return int(m.group(1)) if m else 0
+  urls.sort(key=seg)
+  lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:61", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"]
+  for u in urls:
+    lines += ["#EXTINF:60.0,", u]
+  lines.append("#EXT-X-ENDLIST")
+  return "\n".join(lines) + "\n"
+
+
+def local_playlist(route: str) -> str | None:
+  from openpilot.common.hardware.hw import Paths
+  from openpilot.system.loggerd import konik_queue
+  if not konik_queue.valid_route(route):
+    return None
+  root = Paths.log_root()
+  segs = []
+  try:
+    for folder in os.listdir(root):
+      r, _, seg = folder.rpartition("--")
+      if r == route and seg.isdecimal() and os.path.isfile(os.path.join(root, folder, "qcamera.ts")):
+        segs.append(int(seg))
+  except OSError:
+    return None
+  if not segs:
+    return None
+  lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:61", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"]
+  for n in sorted(segs):
+    lines += ["#EXTINF:60.0,", f"/api/local/{route}--{n}/qcamera.ts"]
+  lines.append("#EXT-X-ENDLIST")
+  return "\n".join(lines) + "\n"
+
+
+def local_segment_path(folder: str) -> str | None:
+  from openpilot.common.hardware.hw import Paths
+  from openpilot.system.loggerd import konik_queue
+  res = konik_queue.resolve_recording(Paths.log_root(), f"{folder}/qcamera.ts", allow_locked=True)
+  return res[1] if res else None
+
+
+def device_info() -> dict:
+  """What the Konik site shows under Vehicle info: running branch/commit and the detected car."""
+  car = ""
+  try:
+    bundle = params.get("CarPlatformBundle")
+    if isinstance(bundle, dict) and bundle.get("name"):
+      car = bundle["name"]
+    else:
+      from opendbc.car.structs import car as car_capnp
+      raw = params.get("CarParamsPersistent")
+      if raw:
+        with car_capnp.CarParams.from_bytes(raw) as cp:
+          car = cp.carFingerprint
+  except Exception:
+    pass
+  return {"branch": params.get("GitBranch") or "", "commit": (params.get("GitCommit") or "")[:7], "car": car if car != "MOCK" else ""}
+
+
+def cloud_state() -> dict:
+  def g(k):
+    try:
+      return _text(params.get(k))
+    except Exception:
+      return None
+  konik_age, comma_age = _ping_age("KonikLastAthenaPingTime"), _ping_age("LastAthenaPingTime")
+  return {
+    "konik": {"enabled": params.get_bool("KonikUploadsEnabled"), "dongle_id": g("KonikDongleId"), "connection": g("KonikConnectionStatus"),
+              "online": konik_age is not None and konik_age < ONLINE_PING_S, "ping_age": konik_age, "upload_status": g("KonikUploadStatus"),
+              "current": g("KonikCurrentUpload") or {}},
+    "paired": {"konik": is_paired("konik") if params.get_bool("KonikUploadsEnabled") else None, "comma": is_paired("comma")},
+    "login": {"konik": bool((params.get("SettingsWebKonikToken") or "").strip()), "comma": bool((params.get("SettingsWebCommaToken") or "").strip())},
+    "comma": {"dongle_id": g("DongleId"), "online": comma_age is not None and comma_age < ONLINE_PING_S, "ping_age": comma_age,
+              "prime_type": g("PrimeType"), "onroad_uploads": params.get_bool("OnroadUploads")},
+    "offroad": params.get_bool("IsOffroad"),
+    "device": device_info(),
+    "drives": scan_drives(),
+  }
+
+
+def cloud_action(body: dict) -> tuple[bool, str, dict]:
+  action = body.get("action")
+  if action == "konik_backups":
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+      return False, "bad request", {}
+    params.put_bool("KonikUploadsEnabled", enabled, block=True)  # what the C4's own Konik backups switch writes
+    return True, f"Konik backups {'on' if enabled else 'off'}", {}
+  if action == "token":
+    svc, token = body.get("service"), body.get("token")
+    if svc not in ("konik", "comma"):
+      return False, "bad request", {}
+    key = "SettingsWebKonikToken" if svc == "konik" else "SettingsWebCommaToken"
+    if not isinstance(token, str) or len(token) > 4096 or any(c.isspace() for c in token.strip()):
+      return False, "That doesn't look like a token", {}
+    token = token.strip().removeprefix("JWT ").strip('"')
+    if token:
+      params.put(key, token, block=True)
+    else:
+      params.remove(key)
+    with _remote_lock:
+      for k in [k for k in _remote_cache if len(k) > 1 and k[1] == svc]:
+        _remote_cache.pop(k, None)
+    return True, "Login saved" if token else "Login removed", {}
+  if action == "pair":
+    service = body.get("service")
+    if service in ("konik", "comma") and _paired.get(service, (0, None))[1] is True:
+      return False, "Already paired", {}
+    try:
+      if service == "konik":
+        from openpilot.common.api.konik import pairing_url
+        url = pairing_url(params)
+        if not url:
+          return False, "Konik isn't registered yet. Turn on Konik backups and wait a minute.", {}
+      elif service == "comma":
+        from openpilot.common.api import Api
+        url = f"https://connect.comma.ai/?pair={Api(params.get('DongleId') or '').get_token({'pair': True})}"
+      else:
+        return False, "bad request", {}
+    except Exception:
+      cloudlog.exception("settings_web.pair")
+      return False, "Couldn't make a pairing link", {}
+    return True, "Pairing link ready", {"url": url}
+  return False, "Unknown action", {}
+
+
+# ---------- network: SIM data usage, cellular, Wi-Fi, hotspot ----------
+
+USAGE_SAMPLE_S = 10.0
+USAGE_SAVE_S = 60.0
+USAGE_KEEP_DAYS = 120
+_usage_lock = threading.Lock()
+
+
+def _boot_id() -> str:
+  try:
+    with open("/proc/sys/kernel/random/boot_id") as f:
+      return f.read().strip()
+  except OSError:
+    return ""
+
+
+def _modem_state() -> dict:
+  try:
+    from openpilot.common.hardware import HARDWARE
+    return HARDWARE.get_modem_state() or {}
+  except Exception:
+    return {}
+
+
+def _iface_bytes(iface: str) -> tuple[int, int]:
+  """(tx, rx) since boot for one interface, or (-1, -1)."""
+  try:
+    with open(f"/sys/class/net/{iface}/statistics/tx_bytes") as f:
+      tx = int(f.read())
+    with open(f"/sys/class/net/{iface}/statistics/rx_bytes") as f:
+      rx = int(f.read())
+    return tx, rx
+  except (OSError, ValueError):
+    return -1, -1
+
+
+class UsageMeter:
+  """Keeps SIM totals per day across reboots and modem reconnects (the modem only counts since it connected).
+
+  SettingsWebDataUsage = {"boot": boot_id, "last": [tx, rx], "days": {"YYYY-MM-DD": [tx, rx, drive_tx, drive_rx]}}
+  """
+  def __init__(self):
+    d = params.get("SettingsWebDataUsage")
+    self.data = d if isinstance(d, dict) else {}
+    self.data.setdefault("days", {})
+    self._dirty = False
+    self._saved = time.monotonic()
+
+  def sample(self, tx: int, rx: int, driving: bool, day: str, boot: str) -> None:
+    if tx < 0 or rx < 0:
+      return
+    with _usage_lock:
+      last = self.data.get("last")
+      if self.data.get("boot") != boot or not isinstance(last, list) or len(last) != 2:
+        dtx, drx = tx, rx  # new boot: the counters started from zero
+      else:
+        dtx, drx = tx - last[0], rx - last[1]
+        if dtx < 0 or drx < 0:  # modem reconnected: counters restarted
+          dtx, drx = tx, rx
+      self.data["boot"], self.data["last"] = boot, [tx, rx]
+      if dtx or drx:
+        row = self.data["days"].setdefault(day, [0, 0, 0, 0])
+        row[0] += dtx
+        row[1] += drx
+        if driving:
+          row[2] += dtx
+          row[3] += drx
+        self._dirty = True
+      if len(self.data["days"]) > USAGE_KEEP_DAYS:
+        for old in sorted(self.data["days"])[:-USAGE_KEEP_DAYS]:
+          del self.data["days"][old]
+
+  def save(self, force: bool = False) -> None:
+    with _usage_lock:
+      if self._dirty and (force or time.monotonic() - self._saved > USAGE_SAVE_S):
+        params.put("SettingsWebDataUsage", self.data)
+        self._dirty = False
+        self._saved = time.monotonic()
+
+  def days(self) -> dict:
+    with _usage_lock:
+      return {k: list(v) for k, v in self.data["days"].items()}
+
+
+USAGE: UsageMeter | None = None
+
+
+def usage_loop(stop: threading.Event):
+  boot = _boot_id()
+  while not stop.wait(USAGE_SAMPLE_S):
+    try:
+      ms = _modem_state()
+      tx, rx = int(ms.get("tx_bytes", -1)), int(ms.get("rx_bytes", -1))
+      USAGE.sample(tx, rx, not params.get_bool("IsOffroad"), time.strftime("%Y-%m-%d"), boot)
+      USAGE.save()
+    except Exception:
+      cloudlog.exception("settings_web.usage")
+  USAGE.save(force=True)
+
+
+_nm_cache: tuple[float, dict] = (-1e9, {})
+
+
+def _nm_devices() -> dict:
+  """iface -> (state, connection name) from NetworkManager, cached a few seconds."""
+  global _nm_cache
+  if time.monotonic() - _nm_cache[0] < 5.0:
+    return _nm_cache[1]
+  out = {}
+  try:
+    res = subprocess.run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "device"], capture_output=True, text=True, timeout=3)
+    for line in res.stdout.splitlines():
+      parts = line.split(":", 2)
+      if len(parts) == 3:
+        out[parts[0]] = (parts[1], parts[2])
+  except (OSError, subprocess.SubprocessError):
+    pass
+  _nm_cache = (time.monotonic(), out)
+  return out
+
+
+def _hotspot_clients(ifaces: tuple[str, ...]) -> int:
+  try:
+    with open("/proc/net/arp") as f:
+      rows = f.read().splitlines()[1:]
+    return sum(1 for r in rows if len(r.split()) >= 6 and r.split()[5] in ifaces and r.split()[2] == "0x2")
+  except OSError:
+    return 0
+
+
+def network_state() -> dict:
+  ms = _modem_state()
+  nm = _nm_devices()
+  wl_state, wl_conn = nm.get("wlan0", ("", ""))
+  ap_state, _ = nm.get("ap0", ("", ""))
+  hotspot_on_wlan = wl_conn == "Hotspot"
+  hotspot = hotspot_on_wlan or ap_state.startswith("connected")
+  ssid = wl_conn.removeprefix("openpilot connection ") if wl_state.startswith("connected") and not hotspot_on_wlan else ""
+  wtx, wrx = _iface_bytes("wlan0")
+  cell = {k: ms.get(k) for k in ("state", "connected", "operator", "network_type", "band", "channel", "registration",
+                                 "signal_strength", "signal_quality", "ip_address", "temperatures", "modem_version")}
+  return {
+    "cell": cell,
+    "cell_bytes": [ms.get("tx_bytes", -1), ms.get("rx_bytes", -1)],
+    "wifi": {"connected": bool(ssid), "ssid": ssid, "tx": wtx, "rx": wrx},
+    "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0},
+    "usage": USAGE.days() if USAGE else {},
+    "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
+    "today": time.strftime("%Y-%m-%d"),
+    "offroad": params.get_bool("IsOffroad"),
+  }
+
+
+def network_action(body: dict) -> tuple[bool, str]:
+  """Hotspot / metered changes go to the C4 UI's WifiManager (selfdrive/ui/mici/.../phone_bridge.py)."""
+  op, v = body.get("op"), body.get("value")
+  ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
+        or (op == "password" and isinstance(v, str) and 8 <= len(v) <= 63 and v.isascii() and v.isprintable())
+        or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)))
+  if not ok:
+    return False, "Password must be 8-63 plain letters, numbers or symbols" if op == "password" else "bad request"
+  if params.get("SettingsWebNetStatus") is None:
+    return False, "The C4 screen isn't ready yet. Try again in a minute."
+  with _write_lock:
+    queue = [r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)][-4:]
+    queue.append({"id": time.monotonic_ns(), "op": op, "value": v})
+    params.put("SettingsWebNetRequest", queue, block=True)
+  return True, {"tethering": f"Hotspot turning {'on' if v else 'off'}…", "band": f"Hotspot moving to {'5' if v == 'a' else '2.4'} GHz…",
+                "password": "Hotspot password changed. Rejoin with the new password.", "metered": "Wi-Fi usage updated"}[op]
+
+
+# ---------- vehicle: detected car, manual platform pick (CarPlatformBundle), capabilities ----------
+
+def _car_list() -> dict:
+  from openpilot.common.basedir import BASEDIR
+  try:
+    with open(os.path.join(BASEDIR, "openpilot", "sunnypilot", "selfdrive", "car", "car_list.json")) as f:
+      return json.load(f)
+  except (OSError, ValueError):
+    return {}
+
+
+def vehicle_state() -> dict:
+  detected = ""
+  try:
+    from opendbc.car.structs import car as car_capnp
+    raw = params.get("CarParamsPersistent")
+    if raw:
+      with car_capnp.CarParams.from_bytes(raw) as cp:
+        detected = cp.carFingerprint if cp.carFingerprint != "MOCK" else ""
+  except Exception:
+    pass
+  bundle = params.get("CarPlatformBundle")
+  cars = _car_list()
+  return {"detected": detected, "selected": bundle.get("name") if isinstance(bundle, dict) else None,
+          "selected_platform": bundle.get("platform") if isinstance(bundle, dict) else None,
+          "cars": [{"name": n, "make": d.get("make", ""), "model": d.get("model", ""), "platform": d.get("platform", ""),
+                    "year": d.get("year", []), "brand": d.get("brand", "")} for n, d in sorted(cars.items())],
+          "caps": APP.caps() if APP else {}, "offroad": params.get_bool("IsOffroad")}
+
+
+def vehicle_action(body: dict) -> tuple[bool, str]:
+  if APP and APP.engaged():
+    return False, "Disengage first"
+  if body.get("action") == "clear":
+    params.remove("CarPlatformBundle")
+    return True, "Using the detected car" + ("" if params.get_bool("IsOffroad") else " (applies when the car is off)")
+  if body.get("action") == "set":
+    name = body.get("name")
+    data = _car_list().get(name) if isinstance(name, str) else None
+    if not data:
+      return False, "Unknown car"
+    params.put("CarPlatformBundle", {**data, "name": name}, block=True)  # same as the C4's vehicle picker
+    return True, f"Car set to {name}" + ("" if params.get_bool("IsOffroad") else " (applies when the car is off)")
+  return False, "bad request"
+
+
+# ---------- driving models (same params the C4's models page writes) ----------
+
+MODEL_STALE_S = 5.0
+MODEL_SOURCES = (("qcom", "Small models"), ("chestnut", "Big models"))
+MODEL_SYNC_KEYS = ("ModelManager_LastSyncTime", "ModelManager_LastSyncTime_Chestnut")
+
+
+def _folder(bundle) -> str:
+  return next((o.value for o in bundle.overrides if o.key == "folder"), "")
+
+
+def models_state() -> dict:
+  from openpilot.sunnypilot.models.fetcher import get_cached_bundles
+  from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle
+  from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
+  default_big = ""
+  try:
+    from openpilot.sunnypilot import jetlink_adapter
+    from openpilot.selfdrive.modeld.helpers import chestnut_present
+    default_big = jetlink_adapter.default_big_model(chestnut_present(), jetlink_adapter.status())
+  except Exception:
+    pass
+  try:
+    active = get_active_source()
+  except Exception:
+    active = "qcom"
+  favs = [f for f in (params.get("ModelManager_Favs") or "").split(";") if f]
+  sources = []
+  for src, label in MODEL_SOURCES:
+    try:
+      bundles = get_cached_bundles(params, src)
+    except Exception:
+      bundles = []
+    sel = get_selected_bundle(params, src)
+    sources.append({"source": src, "label": label, "active": src == active, "default": DEFAULT_MODEL if src == "qcom" else default_big,
+                    "selected": {"ref": sel.ref, "name": sel.displayName} if sel else None,
+                    "bundles": [{"ref": b.ref, "name": b.displayName, "folder": _folder(b), "index": b.index} for b in bundles]})
+  return {"sources": sources, "favorites": favs, "downloading": params.get("ModelManager_DownloadRef"),
+          "progress": _model_progress_now(), "offroad": params.get_bool("IsOffroad")}
+
+
+def _model_progress_now() -> dict | None:
+  """Last download progress; paused when the car is on (the manager stops) or the manager went quiet."""
+  if not APP or not APP.model_progress:
+    return None
+  return {**APP.model_progress, "paused": not params.get_bool("IsOffroad") or time.monotonic() - APP.model_t > MODEL_STALE_S}
+
+
+def models_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.models.fetcher import get_cached_bundles
+  from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS
+  action, src, ref = body.get("action"), body.get("source"), body.get("ref")
+  if action == "favorite":
+    favs = [f for f in (params.get("ModelManager_Favs") or "").split(";") if f]
+    if not isinstance(ref, str) or not ref or ";" in ref:
+      return False, "bad request"
+    favs = [f for f in favs if f != ref] if ref in favs else [*favs, ref]
+    params.put("ModelManager_Favs", ";".join(favs), block=True)
+    return True, "Favorites updated"
+  if not params.get_bool("IsOffroad"):
+    return False, "Park and turn the car off to change models (the model manager runs only then)"
+  if action == "select":
+    if src not in ACTIVE_BUNDLE_KEYS or not any(b.ref == ref for b in get_cached_bundles(params, src)):
+      return False, "That model isn't in the list. Refresh the list first."
+    params.put("ModelManager_DownloadRef", ref, block=True)
+    return True, "Downloading the model…"
+  if action == "default":
+    if src not in ACTIVE_BUNDLE_KEYS:
+      return False, "bad request"
+    params.remove(ACTIVE_BUNDLE_KEYS[src])
+    return True, "Back to the default model"
+  if action == "cancel":
+    params.remove("ModelManager_DownloadRef")
+    return True, "Download cancelled"
+  if action == "refresh":
+    for k in MODEL_SYNC_KEYS:
+      params.put(k, 0, block=True)  # the manager refetches each manifest on its next tick
+    return True, "Refreshing the model list…"
+  if action == "clear_cache":
+    params.put_bool("ModelManager_ClearCache", True, block=True)
+    return True, "Clearing downloaded models…"
+  return False, "bad request"
+
+
+# ---------- software update (same signals and params as the C4's own software page) ----------
+
+UPDATER_PROC = "openpilot.system.updated.updated"
+SOFTWARE_KEYS = ("UpdaterState", "UpdaterCurrentDescription", "UpdaterNewDescription", "UpdaterCurrentProven", "UpdaterCheckResult",
+                 "UpdaterRollbackDescription", "UpdaterTargetBranch", "UpdaterAvailableBranches", "UpdaterTargetCommit",
+                 "UpdaterCommitList", "UpdaterFetchAvailable", "UpdateAvailable", "UpdateFailedCount", "UpdaterLastFetchTime",
+                 "LastUpdateTime", "DisableUpdates", "GitCommit", "GitBranch", "Version", "IsOffroad")
+
+
+def _text(v):
+  if isinstance(v, (bytes, bytearray)):
+    return v.decode("utf-8", "replace")
+  if hasattr(v, "isoformat"):
+    return v.isoformat() + ("Z" if getattr(v, "tzinfo", None) is None else "")
+  return v
+
+
+def software_state() -> dict:
+  out = {}
+  for k in SOFTWARE_KEYS:
+    try:
+      out[k] = _text(params.get(k))
+    except Exception:
+      out[k] = None
+  for k in ("UpdaterNewReleaseNotes", "UpdaterCurrentReleaseNotes"):
+    try:
+      out[k] = _text(params.get(k)) or ""
+    except Exception:
+      out[k] = ""
+  out["UpdaterRunning"] = subprocess.run(["pgrep", "-f", UPDATER_PROC], capture_output=True).returncode == 0
+  return out
+
+
+def _signal_updater(sig: str) -> bool:
+  # no shell: a "sh -c" line would contain the pattern and match itself (and SIGUSR1 kills a shell)
+  return subprocess.run(["pkill", f"-{sig}", "-f", UPDATER_PROC], capture_output=True).returncode == 0
+
+
+def software_action(body: dict) -> tuple[bool, str]:
+  action = body.get("action")
+  offroad = params.get_bool("IsOffroad")
+  if action in ("check", "download") and params.get_bool("DisableUpdates"):
+    return False, "Updates are turned off (Disable Updates)"
+  if action == "check":
+    if not _signal_updater("SIGUSR1"):
+      return False, "The updater isn't running"
+    return True, "Checking for updates…"
+  if not offroad:  # like the C4's own page; a requested download would also ignore a metered (hotspot) connection
+    return False, "Park and turn the car off first (the C4 reboots)" if action in ("install", "rollback") else "Park and turn the car off first"
+  if action == "download":
+    if not _signal_updater("SIGHUP"):
+      return False, "The updater isn't running"
+    return True, "Downloading…"
+  if action == "install":
+    if not params.get_bool("UpdateAvailable"):
+      return False, "Nothing downloaded to install"
+    params.put_bool("DoReboot", True, block=True)
+    return True, "Installing. Your C4 restarts now."
+  if action == "rollback":
+    desc = params.get("UpdaterRollbackDescription") or "none"
+    if desc == "none" or " - not possible: " in desc:
+      return False, "Roll back isn't possible" + (": " + desc.split(" - not possible: ", 1)[1] if " - not possible: " in desc else "")
+    params.put_bool("UpdaterRollback", True, block=True)
+    params.put_bool("DoReboot", True, block=True)
+    return True, "Rolling back. Your C4 restarts now."
+  if action in ("pin", "latest"):
+    commits = params.get("UpdaterCommitList") or []
+    sha = body.get("sha") if action == "pin" else (commits[0]["sha"] if commits else "")
+    if action == "pin" and not any(c.get("sha") == sha for c in commits if isinstance(c, dict)):
+      return False, "That version isn't in the list. Check for updates first."
+    if action == "latest":
+      params.remove("UpdaterTargetCommit")
+    else:
+      params.put("UpdaterTargetCommit", sha, block=True)
+    running = sha and sha == (params.get("GitCommit") or "")
+    if not _signal_updater("SIGUSR1" if running else "SIGHUP"):
+      return False, "The updater isn't running"
+    return True, "Following the latest version" if action == "latest" else f"Downloading {sha[:7]}…"
+  if action == "branch":
+    branch = body.get("branch")
+    branches = [b for b in (params.get("UpdaterAvailableBranches") or "").split(",") if b]
+    if not isinstance(branch, str) or branch not in branches:
+      return False, "Unknown branch"
+    params.put("UpdaterTargetBranch", branch, block=True)
+    params.remove("UpdaterTargetCommit")
+    _signal_updater("SIGUSR1")
+    return True, f"Switched to {branch}. Checking…"
+  return False, "Unknown action"
+
+
+_allowed_nets: list = []  # subnets of the C4's Wi-Fi / hotspot interfaces, kept by address_publisher
+
+
+def client_allowed(addr: str) -> bool:
+  try:
+    ip = ipaddress.ip_address(addr)
+  except ValueError:
+    return False
+  if ip.version == 6 and ip.ipv4_mapped:
+    ip = ip.ipv4_mapped
+  if ip.is_loopback:
+    return True
+  return ip.is_private and any(ip in net for net in _allowed_nets)
+
+
+def host_allowed(host: str) -> bool:
+  """Blocks DNS rebinding: a page on another name can't reach us through the phone's browser."""
+  host = (host or "").strip()
+  if host.startswith("["):
+    host = host[1:host.find("]")] if "]" in host else ""
+  else:
+    host = host.rsplit(":", 1)[0]
+  if host == "localhost" or host.endswith(".local"):
+    return True
+  try:
+    ipaddress.ip_address(host)
+    return True
+  except ValueError:
+    return False
+
+
+# ---------- device power + diagnostics ----------
+
+def device_action(body: dict) -> tuple[bool, str]:
+  """Reboot / power off through the same params as the C4's Device screen; parked only."""
+  action = body.get("action")
+  if action not in ("reboot", "poweroff"):
+    return False, "bad request"
+  if not params.get_bool("IsOffroad"):
+    return False, "Turn the car off first"
+  params.put_bool("DoReboot" if action == "reboot" else "DoShutdown", True, block=True)
+  cloudlog.warning(f"settings_web.device {action}")
+  return True, "Restarting the C4…" if action == "reboot" else "Powering off the C4…"
+
+
+LOG_MAX_FILES = 60
+LOG_MAX_ERRORS = 80
+LOG_TTL_S = 10.0
+
+
+_SECRET_RE = None
+
+
+def _redact(text: str) -> str:
+  """Logs are shown to anyone on the Wi-Fi: blank signed-URL parts, tokens and auth headers."""
+  global _SECRET_RE
+  if _SECRET_RE is None:
+    import re
+    _SECRET_RE = re.compile(r"(?i)((?:sig|signature|se|sp|sv|st|skoid|sktid|access_token|token|api_key|apikey|key|jwt|password|psk)=)[^&\s'\"]+" +
+                            r"|((?:JWT|Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}" +
+                            r"|(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.)[A-Za-z0-9_-]+")
+  return _SECRET_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + "•••", text)
+
+
+def _log_record(line: str) -> dict | None:
+  try:
+    rec = json.loads(line)
+  except Exception:
+    return None
+  if not isinstance(rec, dict) or (rec.get("levelnum") or 0) < 40:
+    return None
+  msg = next((v for k, v in rec.items() if k == "msg" or k.startswith("msg$")), "")
+  if not isinstance(msg, str):
+    msg = json.dumps(msg)[:400]
+  exc = rec.get("exc_info") or ""
+  return {"t": rec.get("created"), "level": rec.get("level"), "module": rec.get("module") or (rec.get("ctx") or {}).get("daemon") or "",
+          "msg": _redact(msg)[:400], "exc": _redact("\n".join(exc.splitlines()[-6:]))[:1500] if isinstance(exc, str) else ""}
+
+
+def recent_errors() -> list:
+  """Newest ERROR/CRITICAL lines from the C4's own logs (swaglog), repeats folded."""
+  from openpilot.common.hardware.hw import Paths
+  root = Paths.swaglog_root()
+  try:
+    files = sorted((f for f in os.listdir(root) if f.startswith("swaglog.")), reverse=True)[:LOG_MAX_FILES]
+  except OSError:
+    return []
+  out: list = []
+  for f in files:
+    try:
+      with open(os.path.join(root, f), errors="replace") as fh:
+        lines = [ln for ln in fh if '"levelnum": 4' in ln or '"levelnum": 5' in ln]
+    except OSError:
+      continue
+    for ln in reversed(lines):
+      rec = _log_record(ln)
+      if not rec:
+        continue
+      prev = out[-1] if out else None
+      if prev and prev["module"] == rec["module"] and prev["msg"] == rec["msg"]:
+        prev["count"] += 1
+        continue
+      rec["count"] = 1
+      out.append(rec)
+      if len(out) >= LOG_MAX_ERRORS:
+        return out
+  return out
+
+
+def logs_state() -> dict:
+  procs = APP.procs if APP and APP.procs and time.monotonic() - APP.procs[0] < 10 else None
+  plist = procs[1] if procs else []
+  return {"procs": plist, "down": [p for p in plist if p["should"] and not p["running"]], "procs_live": procs is not None,
+          "errors": _cached(("logs",), LOG_TTL_S, recent_errors), "offroad": params.get_bool("IsOffroad")}
+
+
+class Handler(BaseHTTPRequestHandler):
+  server_version = "c4settings"
+  protocol_version = "HTTP/1.1"
+  timeout = 30  # idle keep-alive sockets (phone left the hotspot) don't hold a thread forever
+
+  def log_message(self, fmt, *args):
+    pass
+
+  def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None):
+    self.send_response(code)
+    self.send_header("Content-Type", ctype)
+    self.send_header("Content-Length", str(len(body)))
+    self.send_header("Cache-Control", "no-store")
+    self.send_header("X-Content-Type-Options", "nosniff")
+    self.send_header("Referrer-Policy", "no-referrer")
+    self.send_header("X-Frame-Options", "DENY")
+    for k, v in (headers or {}).items():
+      self.send_header(k, v)
+    self.end_headers()
+    if self.command != "HEAD":
+      self.wfile.write(body)
+
+  def _send_file(self, fp: str, ctype: str):
+    try:
+      size = os.path.getsize(fp)
+      recording = any(n.endswith(".lock") for n in os.listdir(os.path.dirname(fp)))
+      f = open(fp, "rb")
+    except OSError:
+      return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+    with f:
+      self.send_response(HTTPStatus.OK)
+      self.send_header("Content-Type", ctype)
+      self.send_header("Content-Length", str(size))
+      self.send_header("Cache-Control", "no-store" if recording else "private, max-age=3600")
+      self.end_headers()
+      if self.command == "HEAD":
+        return
+      remaining = size  # a segment still recording keeps growing: send exactly what Content-Length said
+      try:
+        while remaining > 0 and (chunk := f.read(min(256 * 1024, remaining))):
+          self.wfile.write(chunk)
+          remaining -= len(chunk)
+      except (BrokenPipeError, ConnectionResetError):
+        self.close_connection = True  # the player seeked away
+
+  def _json(self, code: int, obj, headers: dict | None = None):
+    body = json.dumps(obj, separators=(",", ":")).encode()
+    if "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 1024:
+      body = gzip.compress(body, 5)
+      headers = {**(headers or {}), "Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+    self._send(code, body, "application/json", headers)
+
+  def _read_body(self) -> bytes | None:
+    """Always consume the body (or drop the connection) so it can't be parsed as the next keep-alive request."""
+    try:
+      n = int(self.headers.get("Content-Length") or 0)
+    except ValueError:
+      n = -1
+    if n < 0 or n > 16384:
+      self.close_connection = True
+      return None
+    return self.rfile.read(n) if n else b""
+
+  @staticmethod
+  def _parse_json(raw: bytes | None):
+    try:
+      return json.loads(raw) if raw else None
+    except (ValueError, UnicodeDecodeError):
+      return None
+
+  def _guard(self) -> bool:
+    if not client_allowed(self.client_address[0]) or not host_allowed(self.headers.get("Host")):
+      self.close_connection = True
+      self._send(HTTPStatus.FORBIDDEN, b"local network only", "text/plain")
+      return False
+    return True
+
+  def do_HEAD(self):
+    self.do_GET()
+
+  def do_GET(self):
+    if not self._guard():
+      return
+    path = self.path.split("?", 1)[0]
+    if path in STATIC_FILES:
+      name, ctype = STATIC_FILES[path]
+      try:
+        with open(os.path.join(STATIC_DIR, name), "rb") as f:
+          body = f.read()
+      except OSError:
+        return self._send(HTTPStatus.NOT_FOUND, b"missing", "text/plain")
+      return self._send(HTTPStatus.OK, body, ctype)
+    if not path.startswith("/api/"):
+      return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+    try:
+      if path == "/api/schema":
+        return self._json(HTTPStatus.OK, APP.metadata())
+      if path == "/api/state":
+        return self._json(HTTPStatus.OK, APP.state())
+      if path == "/api/software":
+        return self._json(HTTPStatus.OK, software_state())
+      if path == "/api/cloud":
+        return self._json(HTTPStatus.OK, cloud_state())
+      if path == "/api/network":
+        return self._json(HTTPStatus.OK, network_state())
+      if path == "/api/vehicle":
+        return self._json(HTTPStatus.OK, vehicle_state())
+      if path == "/api/models":
+        return self._json(HTTPStatus.OK, models_state())
+      if path == "/api/logs":
+        return self._json(HTTPStatus.OK, logs_state())
+      if path == "/api/timeline":
+        q = parse_qs(urlsplit(self.path).query)
+        tl = remote_timeline(q.get("svc", [""])[0], q.get("route", [""])[0])
+        return self._json(HTTPStatus.OK, tl) if tl else self._json(HTTPStatus.NOT_FOUND, {"error": "no timeline"})
+      if path == "/api/drives":
+        svc = parse_qs(urlsplit(self.path).query).get("svc", [""])[0]
+        if svc not in ("comma", "konik"):
+          return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+        return self._json(HTTPStatus.OK, remote_drives(svc))
+      if path.startswith("/api/video/") and path.endswith(".m3u8"):
+        parts = path.split("/", 4)
+        try:
+          body = remote_playlist(parts[3], unquote(parts[4][:-5])) if len(parts) == 5 else None
+        except Exception:
+          cloudlog.exception("settings_web.video")
+          body = None
+        if not body:
+          return self._json(HTTPStatus.NOT_FOUND, {"error": "No video for this drive"})
+        return self._send(HTTPStatus.OK, body.encode(), "application/vnd.apple.mpegurl")
+      if path.startswith("/api/local/"):
+        rest = unquote(path[len("/api/local/"):])
+        if rest.endswith(".m3u8"):
+          body = local_playlist(rest[:-5])
+          if not body:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "No video on the C4 for this drive"})
+          return self._send(HTTPStatus.OK, body.encode(), "application/vnd.apple.mpegurl")
+        if rest.endswith("/qcamera.ts"):
+          fp = local_segment_path(rest[:-len("/qcamera.ts")])
+          if not fp:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+          return self._send_file(fp, "video/mp2t")
+    except Exception:
+      cloudlog.exception("settings_web.get")
+      return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "device error"})
+    return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+  def do_POST(self):
+    raw = self._read_body()
+    if not self._guard():
+      return
+    # a cross-site form can't set this header without a CORS preflight, which we never answer
+    if self.headers.get("X-C4") != "1" or "application/json" not in (self.headers.get("Content-Type") or ""):
+      return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})
+    path = self.path.split("?", 1)[0]
+    body = self._parse_json(raw)
+    if not isinstance(body, dict):
+      return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+    if path == "/api/set":
+      key = body.get("key")
+      if not isinstance(key, str):
+        return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+      try:
+        ok, msg = APP.set_value(key, body.get("value"))
+        state = APP.state()
+      except Exception:
+        cloudlog.exception("settings_web.set")
+        return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "device error"})
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": msg, "state": state})
+    if path == "/api/models":
+      with _write_lock:
+        ok, msg = models_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/device":
+      with _write_lock:
+        ok, msg = device_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/vehicle":
+      with _write_lock:
+        ok, msg = vehicle_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/network":
+      ok, msg = network_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/cloud":
+      try:
+        with _write_lock:
+          ok, msg, extra = cloud_action(body)
+        return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg, **extra})
+      except Exception:
+        cloudlog.exception("settings_web.cloud")
+        return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "device error"})
+    if path == "/api/software":
+      try:
+        with _write_lock:
+          ok, msg = software_action(body)
+        cloudlog.info(f"settings_web.software {body.get('action')} ok={ok}")
+        return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg, "software": software_state()})
+      except Exception:
+        cloudlog.exception("settings_web.software")
+        return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "device error"})
+    return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+
+def local_networks() -> list:
+  """IPv4 interfaces of the C4 a phone can be on (Wi-Fi, hotspot, USB), never cellular."""
+  nets = []
+  try:
+    out = os.popen("ip -4 -o addr show 2>/dev/null").read()
+    for line in out.splitlines():
+      parts = line.split()
+      if "inet" not in parts or len(parts) < 2:
+        continue
+      iface = parts[1].split("@")[0]
+      ifc = ipaddress.ip_interface(parts[parts.index("inet") + 1])
+      if iface == "lo" or iface.startswith(CELLULAR_IFACE_PREFIXES) or not ifc.ip.is_private:
+        continue
+      nets.append(ifc)
+  except Exception:
+    cloudlog.exception("settings_web.local_networks")
+  return nets
+
+
+def refresh_networks() -> str:
+  global _allowed_nets
+  nets = local_networks()
+  _allowed_nets = [n.network for n in nets]
+  return ", ".join(sorted(f"{n.ip}:{PORT}" for n in nets))
+
+
+def address_publisher(stop: threading.Event):
+  last = None
+  while True:
+    cur = refresh_networks()
+    if cur != last:
+      params.put("SettingsWebAddress", cur)
+      last = cur
+    if stop.wait(5.0):
+      return
+
+
+def main():
+  global APP, USAGE
+  APP = App()
+  stop = threading.Event()
+  threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
+  threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()
+  USAGE = UsageMeter()
+  threading.Thread(target=usage_loop, args=(stop,), daemon=True, name="usage").start()
+  ThreadingHTTPServer.allow_reuse_address = True
+  ThreadingHTTPServer.daemon_threads = True
+  srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+  srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+  cloudlog.info(f"settings_web listening on {PORT}")
+  signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # manager stops us with SIGTERM: still save the data usage
+  try:
+    srv.serve_forever(poll_interval=0.5)
+  finally:
+    stop.set()
+    USAGE.save(force=True)
+    srv.server_close()
+
+
+if __name__ == "__main__":
+  main()

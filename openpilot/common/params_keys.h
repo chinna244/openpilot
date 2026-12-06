@@ -124,6 +124,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RecordFront", {PERSISTENT | BACKUP, BOOL}},
     {"RecordFrontLock", {PERSISTENT, BOOL}},  // for the internal fleet
     {"SecOCKey", {PERSISTENT | DONT_LOG | BACKUP, STRING}},
+    {"SettingsWebAddress", {CLEAR_ON_MANAGER_START, STRING}},
+    {"SettingsWebDataUsage", {PERSISTENT, JSON}},
+    {"SettingsWebCommaToken", {PERSISTENT | DONT_LOG, STRING}},
+    {"SettingsWebKonikToken", {PERSISTENT | DONT_LOG, STRING}},
+    {"SettingsWebNetRequest", {CLEAR_ON_MANAGER_START, JSON}},
+    {"SettingsWebNetStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Notifications", {PERSISTENT, JSON}},
     {"ShowDebugInfo", {PERSISTENT, BOOL}},
     {"RouteCount", {PERSISTENT, INT, "0"}},

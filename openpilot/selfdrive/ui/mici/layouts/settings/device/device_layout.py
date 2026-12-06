@@ -97,6 +97,22 @@ class DeviceInfoLayoutMici(InfoLayoutMici):
     super().__init__("device ID", params.get("DongleId") or 'N/A', "serial", params.get("HardwareSerial") or 'N/A', width=380)
 
 
+class PhoneAppButton(BigButton):
+  """Address of the phone settings app (system/settings_web)."""
+  def __init__(self):
+    super().__init__("phone app", "", scroll=True)
+    self._params = Params()
+    self._next_read = 0.0
+
+  def _update_state(self):
+    super()._update_state()
+    now = rl.get_time()
+    if now >= self._next_read:
+      self._next_read = now + 2.0
+      addr = self._params.get("SettingsWebAddress") or "join the C4 hotspot or Wi-Fi"
+      self.set_value(f"open in Safari: {addr}")
+
+
 class PairBigButton(BigButton):
   def __init__(self):
     self._commacare_badge = gui_app.texture("icons_mici/settings/device/commacare.png", 27, 32)
@@ -209,6 +225,7 @@ class DeviceLayoutMici(NavScroller):
     self._scroller.add_widgets([
       DeviceInfoLayoutMici(),
       self._pairing_button,
+      PhoneAppButton(),
       self._metric_toggle,
       record_front,
       record_mic,

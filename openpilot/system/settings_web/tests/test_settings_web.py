@@ -1,0 +1,445 @@
+import ipaddress
+import json
+import socket
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from openpilot.common.params import Params
+from openpilot.common.test import OpenpilotTestCase
+import openpilot.system.settings_web.settings_web as sw
+
+MAZDA_CAPS = {"brand": "mazda", "has_longitudinal_control": True, "alpha_long_available": True, "torque_allowed": True, "steer_control_type": "torque"}
+
+
+class TestSettingsWeb(OpenpilotTestCase):
+  def setup_method(self):
+    sw.params = self.params = Params()
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.params.put_bool("IsEngaged", False, block=True)
+    sw.APP = self.app = sw.App()
+    self.app.metadata()
+    self.app._caps = dict(MAZDA_CAPS)
+    self.app._caps_t = float("inf")  # keep the test caps
+
+  def _car_on(self, engaged=False):
+    # engaged = openpilot engaged or MADS steering, as App.watch_controls reports it
+    self.params.put_bool("IsOffroad", False, block=True)
+    self.params.put_bool("IsEngaged", engaged, block=True)
+    self.app.engaged = lambda: engaged
+
+  # ---- rules ----
+  def test_rule_semantics(self):
+    ctx = {"values": {"IsOffroad": False, "IsEngaged": True, "A": 2, "B": True}, "caps": {"brand": "mazda"}}
+    assert not sw.eval_rule({"type": "offroad_only"}, ctx)
+    assert not sw.eval_rule({"type": "not_engaged"}, ctx)
+    assert sw.eval_rule({"type": "capability", "field": "brand", "equals": "mazda"}, ctx)
+    assert sw.eval_rule({"type": "param", "key": "B", "equals": True}, ctx)
+    assert sw.eval_rule({"type": "param_compare", "key": "A", "op": ">", "value": 0}, ctx)
+    assert not sw.eval_rule({"type": "param_compare", "key": "Missing", "op": ">", "value": 0}, ctx)
+    assert sw.eval_rule({"type": "not", "condition": {"type": "offroad_only"}}, ctx)
+    assert sw.eval_rule({"type": "any", "conditions": [{"type": "offroad_only"}, {"type": "param", "key": "B", "equals": True}]}, ctx)
+    assert not sw.eval_rule({"type": "all", "conditions": [{"type": "offroad_only"}, {"type": "param", "key": "B", "equals": True}]}, ctx)
+    assert not sw.eval_rule({"type": "made_up"}, ctx)  # fail closed
+
+  # ---- writes ----
+  def test_toggle_write_offroad(self):
+    ok, msg = self.app.set_value("MazdaTjaButton", True)
+    assert ok, msg
+    assert self.params.get_bool("MazdaTjaButton")
+    ok, _ = self.app.set_value("MazdaTjaButton", False)
+    assert ok and not self.params.get_bool("MazdaTjaButton")
+
+  def test_car_on_settings_changeable_while_driving(self):
+    self._car_on(engaged=True)
+    ok, msg = self.app.set_value("MazdaTjaButton", True)  # offroad_only on the C4 screen; the phone may
+    assert ok, msg
+    assert self.params.get_bool("MazdaTjaButton")
+
+  def test_restart_and_control_settings_locked_while_engaged(self):
+    self._car_on(engaged=True)
+    for key in ("AlphaLongitudinalEnabled", "RecordFront", "OffroadModeRequested", "LateralManeuverMode", "LongitudinalManeuverMode"):
+      ok, msg = self.app.set_value(key, True)
+      assert not ok and "Disengage" in msg, (key, msg)
+      assert not self.params.get_bool(key), key
+
+  def test_restart_settings_allowed_car_on_not_engaged(self):
+    self._car_on(engaged=False)
+    ok, msg = self.app.set_value("RecordFront", True)
+    assert ok, msg
+
+  def test_engaged_fails_closed(self):
+    app = sw.App()
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert not app.engaged()
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert app.engaged()  # car on, no fresh selfdriveState
+    app._ctl_t, app._ctl_engaged = sw.time.monotonic(), False
+    assert not app.engaged()
+    app._ctl_t -= sw.ENGAGED_STALE_S + 1
+    assert app.engaged()
+
+  def test_policy_in_schema(self):
+    txt = json.dumps(self.app._schema)
+    assert '"offroad_only"' not in txt and '"blocked"' not in txt and "attestation" not in txt
+    for key in ("LateralManeuverMode", "OffroadModeRequested", "AlphaLongitudinalEnabled"):
+      item = self.app._index[key]["item"]
+      assert {"type": "not_engaged"} in item["enablement"], key
+    assert self.app._index["SshEnabled"]["item"]["confirm"]
+
+  def test_capability_gate(self):
+    self.app._caps = {**MAZDA_CAPS, "brand": "toyota"}
+    ok, _ = self.app.set_value("MazdaTjaButton", True)
+    assert not ok
+
+  def test_rejects_unknown_blocked_info_and_bad_types(self):
+    assert not self.app.set_value("DongleId", "x")[0]          # not in schema
+    assert not self.app.set_value("UpdaterState", "idle")[0]   # info widget
+    assert not self.app.set_value("MazdaTjaButton", 1)[0]      # toggle needs a bool
+    assert not self.app.set_value("LongitudinalPersonality", 7)[0]  # not an option
+    assert not self.app.set_value("LongitudinalPersonality", True)[0]
+
+  def test_numeric_range_and_step(self):
+    self.params.put_bool("BlinkerPauseLateralControl", True, block=True)
+    assert not self.app.set_value("BlinkerMinLateralControlSpeed", 9999)[0]
+    assert not self.app.set_value("BlinkerMinLateralControlSpeed", "abc")[0]
+    ok, msg = self.app.set_value("BlinkerMinLateralControlSpeed", 22)
+    assert ok, msg
+    assert self.params.get("BlinkerMinLateralControlSpeed") == 20  # snapped to step 5
+
+  def test_every_schema_item_is_indexed(self):
+    keys = set()
+
+    def walk(x):
+      if isinstance(x, dict):
+        if "key" in x and "widget" in x:
+          keys.add(x["key"])
+        for v in x.values():
+          walk(v)
+      elif isinstance(x, list):
+        for v in x:
+          walk(v)
+    walk(self.app._schema)
+    assert keys == set(self.app._index)
+
+  def test_client_allowed(self):
+    sw._allowed_nets = [ipaddress.ip_network("192.168.43.0/24")]  # hotspot only
+    assert sw.client_allowed("192.168.43.20")
+    assert sw.client_allowed("127.0.0.1")
+    assert not sw.client_allowed("10.0.0.5")  # e.g. a carrier LTE peer
+    assert not sw.client_allowed("8.8.8.8")
+    assert not sw.client_allowed("100.64.1.1")  # CGNAT / tailscale
+
+  def test_host_allowed(self):
+    for ok_host in ("192.168.43.1:8088", "localhost:8088", "comma-abc.local:8088", "[::1]:8088", "10.0.0.2"):
+      assert sw.host_allowed(ok_host), ok_host
+    for bad in ("evil.example.com", "evil.example.com:8088", "", None):
+      assert not sw.host_allowed(bad), bad
+
+  def test_remote_access_and_models_changeable(self):
+    self.params.put_bool("ShowAdvancedControls", True, block=True)
+    for key in ("EnableCopyparty", "AdbEnabled", "SshEnabled", "NeuralNetworkLateralControl"):
+      ok, msg = self.app.set_value(key, True)
+      assert ok, (key, msg)
+      assert self.params.get_bool(key), key
+
+  def test_review2_locks(self):
+    self._car_on(engaged=True)
+    for key in ("JoystickDebugMode", "TorqueParamsOverrideEnabled", "MadsUnifiedEngagementMode"):
+      ok, msg = self.app.set_value(key, True)
+      assert not ok and "Disengage" in msg, (key, msg)
+
+  def test_exclusive_test_modes(self):
+    self.app._caps = {**MAZDA_CAPS, "is_development": True}
+    assert self.app.set_value("LateralManeuverMode", True)[0]
+    assert self.app.set_value("JoystickDebugMode", True)[0]
+    assert self.params.get_bool("JoystickDebugMode") and not self.params.get_bool("LateralManeuverMode")
+
+  def test_adb_needs_car_off_and_startup_note(self):
+    self._car_on(engaged=False)
+    ok, msg = self.app.set_value("AdbEnabled", True)
+    assert not ok and not self.params.get_bool("AdbEnabled")
+    ok, msg = self.app.set_value("MazdaTjaButton", True)
+    assert ok and msg == "Applies next drive"
+
+  def test_tighten_negation(self):
+    sch = {"panels": [{"sections": [{"items": [{"key": "X", "widget": "toggle", "enablement": [
+      {"type": "offroad_only"}, {"type": "not", "condition": {"type": "offroad_only"}}]}]}]}]}
+    sw.tighten(sch, set())
+    rules = sch["panels"][0]["sections"][0]["items"][0]["enablement"]
+    ctx = {"values": {"IsOffroad": False}, "caps": {}}
+    assert sw.eval_rule(rules[0], ctx) and sw.eval_rule(rules[1], ctx)  # both mean "no restriction" now
+
+  def test_software_refusals(self):
+    sw._signal_updater = lambda sig: True
+    self.params.put("UpdaterAvailableBranches", "", block=True)
+    assert not sw.software_action({"action": "branch", "branch": ""})[0]
+    self.params.put_bool("DisableUpdates", True, block=True)
+    assert not sw.software_action({"action": "check"})[0]
+    self.params.put_bool("DisableUpdates", False, block=True)
+    self._car_on()
+    assert sw.software_action({"action": "check"})[0]
+    assert not sw.software_action({"action": "download"})[0]  # onroad: hotspot/cellular
+
+  # ---- software update ----
+  def test_software_actions(self):
+    signals = []
+    sw._signal_updater = lambda sig: signals.append(sig) or True
+    self.params.put("UpdaterCommitList", [{"sha": "a" * 40, "date": "Dec 06", "title": "new"}, {"sha": "b" * 40, "date": "Dec 05", "title": "old"}], block=True)
+    self.params.put("UpdaterAvailableBranches", "develop,master", block=True)
+    assert sw.software_action({"action": "check"})[0] and signals[-1] == "SIGUSR1"
+    assert sw.software_action({"action": "download"})[0] and signals[-1] == "SIGHUP"
+    assert not sw.software_action({"action": "install"})[0]  # nothing downloaded
+    self.params.put_bool("UpdateAvailable", True, block=True)
+    self._car_on()
+    ok, msg = sw.software_action({"action": "install"})
+    assert not ok and "Park" in msg and not self.params.get_bool("DoReboot")
+    assert not sw.software_action({"action": "rollback"})[0]
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert sw.software_action({"action": "install"})[0] and self.params.get_bool("DoReboot")
+    self.params.put_bool("DoReboot", False, block=True)
+    self.params.put("UpdaterRollbackDescription", "x / develop / c477c44 / Dec 05 - not possible: no previous version", block=True)
+    assert not sw.software_action({"action": "rollback"})[0] and not self.params.get_bool("DoReboot")
+    assert not sw.software_action({"action": "pin", "sha": "c" * 40})[0]
+    assert sw.software_action({"action": "pin", "sha": "b" * 40})[0] and self.params.get("UpdaterTargetCommit") == "b" * 40
+    assert sw.software_action({"action": "latest"})[0] and not self.params.get("UpdaterTargetCommit")
+    assert not sw.software_action({"action": "branch", "branch": "evil; rm -rf /"})[0]
+    assert sw.software_action({"action": "branch", "branch": "master"})[0] and self.params.get("UpdaterTargetBranch") == "master"
+    assert not sw.software_action({"action": "nope"})[0]
+
+  def test_int_backed_toggle(self):
+    ok, msg = self.app.set_value("BlinkerPauseLateralControl", True)
+    assert ok, msg
+    assert self.params.get("BlinkerPauseLateralControl") == 1
+    ok, msg = self.app.set_value("BlinkerPauseLateralControl", False)
+    assert ok, msg
+    assert self.params.get("BlinkerPauseLateralControl") == 0
+
+  # ---- http ----
+  def test_http_flow(self):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), sw.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+      def req(path, body=None, headers=None):
+        h = {"Content-Type": "application/json", "X-C4": "1"} if body is not None else {}
+        h.update(headers or {})
+        r = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, headers=h)
+        try:
+          with urllib.request.urlopen(r) as resp:
+            return resp.status, json.loads(resp.read() or b"{}"), resp.headers
+        except urllib.error.HTTPError as e:
+          raw = e.read()
+          return e.code, (json.loads(raw) if raw.startswith(b"{") else {}), e.headers
+
+      code, st, _ = req("/api/state")
+      assert code == 200 and "MazdaTjaButton" in st["values"]
+      # missing CSRF header
+      assert req("/api/set", {"key": "MazdaTjaButton", "value": True}, headers={"X-C4": "0"})[0] == 403
+      code, r, _ = req("/api/set", {"key": "MazdaTjaButton", "value": True})
+      assert code == 200 and r["ok"] and r["state"]["values"]["MazdaTjaButton"] is True
+      # wrong Host (DNS rebinding)
+      assert req("/api/session", headers={"Host": "evil.example.com"})[0] == 403
+
+      # a rejected POST's body must not run as a second keep-alive request
+      inner = "POST /api/set HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-C4: 1\r\nContent-Length: 16\r\n\r\n{\"key\":\"x\",\"v\":1}"
+      outer = (f"POST /api/set HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {len(inner)}\r\n\r\n{inner}")
+      with socket.create_connection(srv.server_address, timeout=3) as sock:
+        sock.sendall(outer.encode())
+        data = b""
+        try:
+          while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+              break
+            data += chunk
+        except TimeoutError:
+          pass
+      assert data.count(b"HTTP/1.1 ") == 1, data
+    finally:
+      srv.shutdown()
+      srv.server_close()
+
+  def test_scan_drives_and_konik_switch(self):
+    import os
+    import tempfile
+    root = tempfile.mkdtemp()
+    for seg in range(2):
+      d = os.path.join(root, f"00000007--8d2a24e49b--{seg}")
+      os.makedirs(d)
+      for n in ("qlog.zst", "qcamera.ts", "rlog.zst"):
+        with open(os.path.join(d, n), "wb") as f:
+          f.write(b"x" * 10)
+    os.setxattr(os.path.join(root, "00000007--8d2a24e49b--0", "qlog.zst"), "user.upload", b"1")
+    os.setxattr(os.path.join(root, "00000007--8d2a24e49b--0", "qlog.zst"), "user.konik.upload", b"1")
+    os.environ["LOG_ROOT"] = root
+    sw._drives_cache = (-1e9, [])
+    try:
+      (d,) = sw.scan_drives()
+    finally:
+      del os.environ["LOG_ROOT"]
+    assert d["route"] == "00000007--8d2a24e49b" and d["segments"] == 2 and d["bytes"] == 60
+    assert (d["comma_qlog_done"], d["konik_done"], d["konik_total"]) == (1, 1, 6)
+    assert sw.cloud_action({"action": "konik_backups", "enabled": True})[0] and self.params.get_bool("KonikUploadsEnabled")
+    assert not sw.cloud_action({"action": "konik_backups", "enabled": "yes"})[0]
+    assert not sw.cloud_action({"action": "pair", "service": "evil"})[0]
+    sw._paired["comma"] = (sw.time.monotonic(), True)
+    ok, msg, _ = sw.cloud_action({"action": "pair", "service": "comma"})
+    assert not ok and "Already paired" in msg
+
+  # ---- network / hotspot ----
+  def test_network_action_and_bridge(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
+    assert not sw.network_action({"op": "tethering", "value": True})[0]  # C4 UI bridge not up yet
+    self.params.put("SettingsWebNetStatus", {"active": False}, block=True)
+    assert not sw.network_action({"op": "password", "value": "short"})[0]
+    assert not sw.network_action({"op": "band", "value": "6g"})[0]
+    assert not sw.network_action({"op": "metered", "value": True})[0]
+    assert not sw.network_action({"op": "password", "value": "pässwörd-éé"})[0]  # WPA needs plain ASCII
+    assert sw.network_action({"op": "band", "value": "a"})[0]
+    assert sw.network_action({"op": "password", "value": "longenough"})[0]
+    queue = self.params.get("SettingsWebNetRequest")
+    assert [r["op"] for r in queue] == ["band", "password"] and queue[0]["id"] < queue[1]["id"]  # both kept, in order
+    req = queue[0]
+
+    calls = []
+
+    class FakeWM:
+      def set_ipv4_forward(self, v): calls.append(("f", v))
+      def set_tethering_active(self, v): calls.append(("t", v))
+      def set_tethering_band(self, v): calls.append(("b", v))
+      def set_tethering_password(self, v): calls.append(("p", v))
+      def set_current_network_metered(self, v): calls.append(("m", int(v)))
+    wm = FakeWM()
+    assert phone_bridge.apply_request(wm, req) and calls == [("b", "a")]
+    assert phone_bridge.apply_request(wm, {"op": "password", "value": "longenough"})
+    assert not phone_bridge.apply_request(wm, {"op": "password", "value": "x"})
+    assert not phone_bridge.apply_request(wm, {"op": "evil", "value": 1})
+    assert not phone_bridge.apply_request(wm, {"op": "password", "value": "émojis🙂🙂🙂"})
+    calls.clear()
+    assert phone_bridge.apply_request(wm, {"op": "tethering", "value": True})
+    assert calls[0][0] == "f" and calls[1] == ("t", True)  # forwarding set before the hotspot starts
+    assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and int(wm._current_network_metered) == 1
+
+  # ---- vehicle ----
+  def test_vehicle_actions(self):
+    assert not sw.vehicle_action({"action": "set", "name": "Not A Car"})[0]
+    ok, _ = sw.vehicle_action({"action": "set", "name": "Mazda CX-5 2017-21"})
+    assert ok and self.params.get("CarPlatformBundle")["name"] == "Mazda CX-5 2017-21"
+    self._car_on(engaged=True)
+    assert not sw.vehicle_action({"action": "clear"})[0]
+    self._car_on(engaged=False)
+    assert sw.vehicle_action({"action": "clear"})[0] and self.params.get("CarPlatformBundle") is None
+
+  # ---- models ----
+  def test_models_actions(self):
+    assert not sw.models_action({"action": "select", "source": "qcom", "ref": "nope"})[0]
+    assert sw.models_action({"action": "favorite", "ref": "abc"})[0] and self.params.get("ModelManager_Favs") == "abc"
+    assert sw.models_action({"action": "favorite", "ref": "abc"})[0] and not self.params.get("ModelManager_Favs")
+    assert sw.models_action({"action": "refresh"})[0] and self.params.get("ModelManager_LastSyncTime") == 0
+    self._car_on()
+    ok, msg = sw.models_action({"action": "refresh"})
+    assert not ok and "Park" in msg
+
+  # ---- device power ----
+  def test_device_power(self):
+    assert not sw.device_action({"action": "format"})[0]
+    self._car_on()
+    ok, msg = sw.device_action({"action": "reboot"})
+    assert not ok and "car off" in msg and not self.params.get_bool("DoReboot")
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert sw.device_action({"action": "reboot"})[0] and self.params.get_bool("DoReboot")
+    assert sw.device_action({"action": "poweroff"})[0] and self.params.get_bool("DoShutdown")
+
+  # ---- diagnostics ----
+  def test_recent_errors(self, monkeypatch):
+    import tempfile
+    from pathlib import Path
+    from openpilot.common.hardware.hw import Paths
+    tmp_path = Path(tempfile.mkdtemp())
+    monkeypatch.setattr(Paths, "swaglog_root", staticmethod(lambda: str(tmp_path)))
+
+    def rec(lvl, msg, t):
+      return json.dumps({"levelnum": lvl, "level": "ERROR", "module": "athenad", "msg$s": msg, "created": t, "exc_info": "Traceback\nboom"})
+    (tmp_path / "swaglog.0000000001").write_text("\n".join([rec(40, "old", 1), "not json"]) + "\n")
+    (tmp_path / "swaglog.0000000002").write_text("\n".join([rec(30, "warn only", 2), rec(40, "same", 3), rec(40, "same", 4), rec(50, "newest", 5)]) + "\n")
+    out = sw.recent_errors()
+    assert [e["msg"] for e in out] == ["newest", "same", "old"]  # newest first, warnings skipped
+    assert out[1]["count"] == 2 and out[0]["exc"].endswith("boom")
+    self.app.procs = (sw.time.monotonic(), [{"name": "ui", "running": True, "should": True, "exit": 0},
+                                             {"name": "navd", "running": False, "should": True, "exit": 1}])
+    st = sw.logs_state()
+    assert st["procs_live"] and [p["name"] for p in st["down"]] == ["navd"]
+
+  # ---- drive timeline + thumbnails ----
+  def test_remote_timeline(self, monkeypatch):
+    import requests
+    route = {"fullname": "0123456789abcdef|0000003c--c56c36c84d", "url": "https://blob.example/x", "segment_numbers": [0, 1],
+             "start_time_utc_millis": 0, "end_time_utc_millis": 120000}
+    assert sw._segments_route(route)["thumb"] == "https://blob.example/x/1/sprite.jpg"
+    assert sw._thumb({"url": "http://insecure/x"}) is None
+    assert sw.remote_timeline("comma", route["fullname"]) is None  # not in the server's list: never fetched
+    events = {0: [{"type": "state", "route_offset_millis": 5000, "data": {"enabled": True}}, {"type": "event", "route_offset_millis": 6000, "data": {}}],
+              1: [{"type": "state", "route_offset_millis": 70000, "data": {"enabled": False}},
+                  {"type": "state", "route_offset_millis": 100000, "data": {"enabled": True}}]}
+    seen = []
+
+    class R:
+      def __init__(self, j):
+        self.status_code, self._j = (200, j) if j is not None else (404, None)
+
+      def json(self):
+        return self._j
+
+    def fake_get(url, timeout):
+      seen.append(url)
+      return R(events.get(int(url.split("/")[-2])))
+    monkeypatch.setattr(requests, "get", fake_get)
+    sw._remote_cache[("routes", "comma")] = (sw.time.monotonic(), [route])
+    tl = sw.remote_timeline("comma", route["fullname"])
+    assert tl == {"duration": 120000, "engaged": [[5000, 70000], [100000, 120000]]}
+    assert all(u.startswith("https://blob.example/x/") for u in seen)
+    assert sw.remote_timeline("comma", "bad|name/../x") is None
+
+  # ---- live card + model download ----
+  def test_live_and_model_paused(self):
+    self.app.live = {"t": sw.time.monotonic(), "speed": 10.0}
+    assert self.app.state()["live"] is None  # parked: no live card
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert self.app.state()["live"]["speed"] == 10.0
+    self.app.live["t"] -= 10
+    assert self.app.state()["live"] is None  # stale
+    self.app.model_progress, self.app.model_t = {"ref": "a", "progress": 0.4}, sw.time.monotonic()
+    assert sw._model_progress_now()["paused"]  # car on: manager stopped
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert not sw._model_progress_now()["paused"]
+    self.app.model_t -= 60
+    assert sw._model_progress_now()["paused"]
+
+  def test_logs_redact_secrets(self):
+    rec = sw._log_record(json.dumps({"levelnum": 40, "module": "athenad", "created": 1,
+                                     "msg$s": "Max retries exceeded with url: /up?sv=2020&sig=SECRETSIG&se=2026 token=abc123 " +
+                                     "Authorization: JWT eyJhbGciOiJIUzI1NiJ9.eyJpZGVudGl0eSI6IngifQ.SIGPART",
+                                     "exc_info": "requests.exceptions.HTTPError: 403 for url: https://api.mapbox.com/x?access_token=pk.MAPBOXSECRET"}))
+    blob = rec["msg"] + rec["exc"]
+    for secret in ("SECRETSIG", "abc123", "SIGPART", "MAPBOXSECRET", "eyJpZGVudGl0eSI6IngifQ"):
+      assert secret not in blob, (secret, blob)
+    assert "Max retries exceeded" in rec["msg"] and "sig=•••" in rec["msg"]
+
+  def test_remote_timeline_miss_is_cached(self, monkeypatch):
+    import requests
+    route = {"fullname": "0123456789abcdef|0000003d--c56c36c84d", "url": "https://blob.example/y", "maxqlog": 40}
+    calls = []
+
+    class R:
+      status_code = 404
+
+    def fake_get(url, timeout):
+      calls.append(url)
+      return R()
+    monkeypatch.setattr(requests, "get", fake_get)
+    sw._remote_cache[("routes", "konik")] = (sw.time.monotonic(), [route])
+    assert sw.remote_timeline("konik", route["fullname"]) is None
+    assert sw.remote_timeline("konik", route["fullname"]) is None
+    assert calls == ["https://blob.example/y/0/events.json"]  # one probe, then the miss is remembered

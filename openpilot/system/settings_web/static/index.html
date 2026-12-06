@@ -1,0 +1,1502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="C4">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>C4 Settings</title>
+<style>
+:root {
+  --bg: #f2f2f7; --card: #ffffff; --card2: #f7f7fa; --text: #000; --sub: #6e6e73; --sep: rgba(60,60,67,.18);
+  --accent: #0a84ff; --green: #30d158; --red: #ff453a; --orange: #ff9f0a; --track: #e9e9eb; --press: rgba(0,0,0,.06);
+  --shadow: 0 10px 40px rgba(0,0,0,.18); --blur: rgba(242,242,247,.78);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000; --card: #1c1c1e; --card2: #2c2c2e; --text: #fff; --sub: #8e8e93; --sep: rgba(84,84,88,.6);
+    --track: #39393d; --press: rgba(255,255,255,.08); --shadow: 0 10px 40px rgba(0,0,0,.6); --blur: rgba(0,0,0,.72);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #000; --card: #1c1c1e; --card2: #2c2c2e; --text: #fff; --sub: #8e8e93; --sep: rgba(84,84,88,.6);
+  --track: #39393d; --press: rgba(255,255,255,.08); --shadow: 0 10px 40px rgba(0,0,0,.6); --blur: rgba(0,0,0,.72);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+  font: 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+#stack { position: fixed; inset: 0; overflow: hidden; }
+.view { position: absolute; inset: 0; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 0 calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); will-change: transform; overscroll-behavior: contain; }
+.view.below { transform: translateX(-28%); filter: brightness(.92); }
+.view.anim { transition: transform .38s cubic-bezier(.32,.72,0,1), filter .38s; }
+.view.off { transform: translateX(100%); }
+.view.shadowed { box-shadow: -8px 0 30px rgba(0,0,0,.25); }
+.nav { position: sticky; top: 0; z-index: 5; margin: 0 -16px; padding: calc(env(safe-area-inset-top) + 6px) 16px 6px;
+  display: flex; align-items: center; min-height: calc(env(safe-area-inset-top) + 50px);
+  background: transparent; transition: background .2s, border-color .2s; border-bottom: .5px solid transparent; }
+.nav.solid { background: var(--blur); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border-color: var(--sep); }
+.nav .back { display: flex; align-items: center; gap: 2px; color: var(--accent); font-size: 17px; padding: 6px 8px 6px 0; min-width: 70px; }
+.nav .back svg { width: 13px; height: 21px; }
+.nav .ntitle { flex: 1; text-align: center; font-weight: 600; opacity: 0; transition: opacity .2s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav.solid .ntitle { opacity: 1; }
+.nav .spacer { min-width: 70px; display: flex; justify-content: flex-end; }
+h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px; }
+.hero-sub { color: var(--sub); margin: -8px 0 14px; font-size: 15px; }
+.status { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 16px; }
+.status .ring { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; transition: background .4s; }
+.status .ring svg { width: 24px; height: 24px; color: #fff; }
+.status .st-main { font-weight: 600; font-size: 17px; }
+.status .st-sub { color: var(--sub); font-size: 13px; margin-top: 1px; }
+.live { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--sub); font-weight: 500; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); position: relative; }
+.dot::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: inherit; opacity: .4; animation: pulse 1.6s ease-out infinite; }
+.dot.off { background: var(--red); } .dot.off::after { animation: none; opacity: 0; }
+@keyframes pulse { from { transform: scale(.6); opacity: .5; } to { transform: scale(1.8); opacity: 0; } }
+.search { display: flex; align-items: center; gap: 6px; background: var(--card); border-radius: 12px; padding: 0 10px; height: 38px; margin-bottom: 18px; }
+.search svg { width: 16px; height: 16px; color: var(--sub); flex: none; }
+.search input { flex: 1; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 17px; -webkit-user-select: text; user-select: text; }
+.search input::placeholder { color: var(--sub); }
+.search .clear { color: var(--sub); display: none; width: 22px; height: 22px; }
+.search.has .clear { display: block; }
+.group-title { color: var(--sub); font-size: 13px; text-transform: uppercase; letter-spacing: .2px; margin: 22px 16px 7px; }
+.group-desc { color: var(--sub); font-size: 13px; margin: 7px 16px 0; }
+.card { background: var(--card); border-radius: 12px; overflow: hidden; }
+.row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 16px; width: 100%; text-align: left; transition: background .15s, opacity .25s; }
+.row + .row::before { content: ""; position: absolute; top: 0; right: 0; left: 16px; border-top: .5px solid var(--sep); }
+.row.withicon + .row.withicon::before { left: 60px; }
+.row.tap:active { background: var(--press); }
+.row .ico { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex: none; color: #fff; }
+.row .ico svg { width: 19px; height: 19px; }
+.row .body { flex: 1; min-width: 0; }
+.row .title { font-size: 17px; }
+.row .desc { color: var(--sub); font-size: 13px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.row .desc.open { -webkit-line-clamp: unset; }
+.row .more { color: var(--accent); font-size: 13px; margin-top: 2px; display: none; }
+.row .more.show { display: inline-block; }
+.row .lock { color: var(--orange); font-size: 12px; font-weight: 500; margin-top: 4px; display: none; align-items: center; gap: 4px; }
+.row .lock svg { width: 11px; height: 11px; }
+.row.locked .lock { display: flex; }
+.row.locked .ctrl { opacity: .38; pointer-events: none; }
+.row .val { color: var(--sub); font-size: 17px; white-space: nowrap; }
+.row .chev { width: 8px; height: 14px; color: #c4c4c7; flex: none; }
+.row.sub { padding-left: 32px; }
+.row.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { 0% { background: rgba(10,132,255,.22); } 100% { background: transparent; } }
+.row.vertical { flex-wrap: wrap; }
+.row.vertical .ctrl { flex-basis: 100%; }
+.sw { position: relative; width: 51px; height: 31px; border-radius: 16px; background: var(--track); flex: none; transition: background .25s; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
+  box-shadow: 0 3px 8px rgba(0,0,0,.15), 0 1px 1px rgba(0,0,0,.16); transition: transform .3s cubic-bezier(.3,1.4,.5,1), width .2s; }
+.sw.on { background: var(--green); }
+.sw.on::after { transform: translateX(20px); }
+.sw:active::after { width: 33px; } .sw.on:active::after { transform: translateX(14px); }
+.sw.busy::after { animation: breathe .8s ease-in-out infinite alternate; }
+@keyframes breathe { to { opacity: .55; } }
+.seg { display: flex; background: var(--track); border-radius: 9px; padding: 2px; position: relative; margin-top: 10px; overflow-x: auto; scrollbar-width: none; }
+.seg::-webkit-scrollbar { display: none; }
+.seg .thumb { position: absolute; top: 2px; bottom: 2px; border-radius: 7px; background: var(--card); box-shadow: 0 3px 8px rgba(0,0,0,.12); transition: left .32s cubic-bezier(.32,.72,0,1), width .32s cubic-bezier(.32,.72,0,1); }
+:root[data-theme="dark"] .seg .thumb { background: #636366; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .seg .thumb { background: #636366; } }
+.seg button { position: relative; z-index: 1; flex: 1 0 auto; padding: 6px 10px; font-size: 13px; font-weight: 500; border-radius: 7px; white-space: nowrap; min-width: 56px; }
+.seg button.sel { font-weight: 600; }
+.seg button:disabled { opacity: .35; }
+.stepper { display: flex; align-items: center; gap: 0; background: var(--track); border-radius: 9px; height: 32px; flex: none; }
+.stepper button { width: 44px; height: 32px; display: grid; place-items: center; font-size: 22px; font-weight: 400; }
+.stepper button:active { opacity: .5; }
+.stepper button:disabled { opacity: .3; }
+.stepper .sep { width: 1px; height: 18px; background: var(--sep); }
+.numval { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--sub); font-size: 17px; margin-right: 10px; transition: color .2s, transform .15s; }
+.numval.bump { transform: scale(1.12); color: var(--accent); }
+.empty { text-align: center; color: var(--sub); padding: 40px 20px; }
+#toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, 140%); z-index: 50;
+  background: rgba(30,30,32,.92); color: #fff; padding: 12px 18px; border-radius: 14px; font-size: 15px; font-weight: 500;
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow); transition: transform .4s cubic-bezier(.32,.72,0,1);
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); }
+#toast.show { transform: translate(-50%, 0); }
+#toast svg { width: 18px; height: 18px; flex: none; }
+#banner { position: fixed; top: 0; left: 0; right: 0; z-index: 40; padding: calc(env(safe-area-inset-top) + 4px) 16px 6px; text-align: center;
+  background: var(--orange); color: #000; font-size: 13px; font-weight: 600; transform: translateY(-100%); transition: transform .3s; }
+#banner.show { transform: none; }
+#scrim { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 60; opacity: 0; pointer-events: none; transition: opacity .3s; }
+#scrim.show { opacity: 1; pointer-events: auto; }
+#sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 61; background: var(--bg); border-radius: 14px 14px 0 0;
+  padding: 8px 16px calc(20px + env(safe-area-inset-bottom)); transform: translateY(105%); transition: transform .42s cubic-bezier(.32,.72,0,1);
+  max-height: 80vh; overflow-y: auto; box-shadow: var(--shadow); }
+#sheet.show { transform: none; }
+#sheet .grab { width: 36px; height: 5px; border-radius: 3px; background: var(--sep); margin: 0 auto 12px; }
+#sheet .stitle { font-weight: 600; text-align: center; margin-bottom: 4px; }
+#sheet .sdesc { color: var(--sub); font-size: 13px; text-align: center; margin: 0 8px 14px; }
+#sheet .check { width: 18px; height: 18px; color: var(--accent); opacity: 0; transition: opacity .2s; }
+#sheet .row.sel .check { opacity: 1; }
+#sheet .row:disabled { opacity: .4; }
+.skeleton { height: 48px; border-radius: 12px; background: linear-gradient(90deg, var(--card) 0%, var(--card2) 50%, var(--card) 100%); background-size: 200% 100%; animation: sk 1.2s infinite; margin-bottom: 10px; }
+@keyframes sk { to { background-position: -200% 0; } }
+.foot { color: var(--sub); font-size: 12px; text-align: center; margin-top: 26px; }
+/* software update */
+.badge { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--red); color: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; animation: pop .4s cubic-bezier(.3,1.6,.5,1); }
+@keyframes pop { from { transform: scale(0); } }
+.hero { background: var(--card); border-radius: 16px; padding: 26px 20px 20px; text-align: center; margin-bottom: 8px; }
+.hero .appicon { width: 76px; height: 76px; border-radius: 19px; margin: 0 auto 14px; background: linear-gradient(135deg, #0a84ff, #5e5ce6); display: grid; place-items: center; box-shadow: 0 8px 24px rgba(10,132,255,.3); position: relative; }
+.hero .appicon svg { width: 42px; height: 42px; color: #fff; }
+.hero .appicon .ok { position: absolute; right: -6px; bottom: -6px; width: 28px; height: 28px; border-radius: 50%; background: var(--green); border: 3px solid var(--card); display: grid; place-items: center; animation: pop .5s cubic-bezier(.3,1.6,.5,1); }
+.hero .appicon .ok svg { width: 15px; height: 15px; }
+.hero .htitle { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+.hero .hsub { color: var(--sub); font-size: 15px; }
+.hero .hmeta { color: var(--sub); font-size: 13px; margin-top: 6px; }
+.btn { display: block; width: 100%; height: 50px; border-radius: 14px; background: var(--accent); color: #fff; font-weight: 600; font-size: 17px; margin-top: 18px; transition: transform .1s, opacity .2s; }
+.btn:active { transform: scale(.98); opacity: .85; }
+.btn:disabled { opacity: .4; }
+.btn.secondary { background: var(--card2); color: var(--accent); }
+.btn.red { background: var(--red); }
+.lv { background: var(--card); border-radius: 16px; padding: 14px 16px; margin: -6px 0 16px; }
+.lv-top { display: flex; align-items: flex-end; justify-content: space-between; }
+.lv-spd { font-size: 46px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.lv-unit { color: var(--sub); font-size: 13px; margin-top: 2px; }
+.lv-set { text-align: center; border: 2px solid var(--sep); border-radius: 12px; padding: 4px 12px; min-width: 64px; }
+.lv-k { font-size: 11px; color: var(--sub); font-weight: 600; letter-spacing: .5px; }
+.lv-v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.lv-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.lv-chip { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--card2); color: var(--sub); transition: background .3s, color .3s; }
+.lv-chip.on { color: #fff; }
+.lv-alert { margin-top: 12px; padding: 10px 12px; border-radius: 12px; font-weight: 600; font-size: 15px; background: var(--card2); }
+.lv-alert small { display: block; font-weight: 400; font-size: 13px; opacity: .85; margin-top: 2px; }
+.dthumb { width: 72px; height: 54px; border-radius: 10px; object-fit: cover; flex: none; margin-right: 12px; background: var(--card2); }
+.ebar { position: relative; height: 5px; border-radius: 3px; background: var(--track); margin-top: 10px; overflow: hidden; }
+.ebar i { position: absolute; top: 0; bottom: 0; background: var(--green); border-radius: 3px; }
+.logpre { white-space: pre-wrap; word-break: break-word; font: 12px ui-monospace, Menlo, monospace; background: var(--card2); border-radius: 12px; padding: 12px; max-height: 50vh; overflow: auto; -webkit-user-select: text; user-select: text; margin: 0; }
+.spinner { width: 28px; height: 28px; margin: 4px auto 12px; border-radius: 50%; border: 3px solid var(--track); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.progress { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; margin: 16px 8px 4px; }
+.progress i { display: block; height: 100%; width: 40%; border-radius: 3px; background: var(--accent); animation: indet 1.4s ease-in-out infinite; }
+@keyframes indet { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin-left: 6px; vertical-align: 1px; background: var(--track); color: var(--sub); }
+.tag.green { background: rgba(48,209,88,.18); color: var(--green); }
+.tag.blue { background: rgba(10,132,255,.18); color: var(--accent); }
+.tag.orange { background: rgba(255,159,10,.18); color: var(--orange); }
+.notes { color: var(--text); font-size: 15px; line-height: 1.45; white-space: pre-wrap; padding: 14px 16px; -webkit-user-select: text; user-select: text; }
+.cring { position: relative; width: 84px; height: 84px; margin: 0 auto 14px; }
+.cring .core { position: absolute; inset: 8px; border-radius: 50%; display: grid; place-items: center; color: #fff; transition: background .4s; }
+.cring .core svg { width: 34px; height: 34px; }
+.cring .wave { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--green); opacity: 0; }
+.cring.on .wave { animation: wave 2.2s ease-out infinite; } .cring.on .wave:nth-child(2) { animation-delay: 1.1s; }
+@keyframes wave { from { transform: scale(.75); opacity: .7; } to { transform: scale(1.25); opacity: 0; } }
+.chip { font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chip.done { background: rgba(48,209,88,.16); color: var(--green); } .chip.part { background: rgba(10,132,255,.16); color: var(--accent); } .chip.none { background: var(--track); color: var(--sub); }
+.minibar { height: 4px; border-radius: 2px; background: var(--track); margin-top: 7px; overflow: hidden; }
+.minibar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .6s ease; }
+.minibar.done i { background: var(--green); }
+.sdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--sub); }
+.sdot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(48,209,88,.2); }
+.bigstats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.stat { background: var(--card); border-radius: 14px; padding: 14px 16px; }
+.stat .k { color: var(--sub); font-size: 13px; font-weight: 500; }
+.stat .v { font-size: 26px; font-weight: 700; letter-spacing: -.3px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.stat .d { font-size: 13px; color: var(--sub); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.stat .d b { font-weight: 600; } .dn { color: var(--accent); } .up { color: #bf5af2; }
+.chart { background: var(--card); border-radius: 14px; padding: 14px 12px 10px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .cap { font-size: 13px; color: var(--sub); text-align: center; margin-top: 6px; min-height: 18px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 14px; justify-content: center; font-size: 12px; color: var(--sub); margin-top: 4px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; margin-right: 8px; vertical-align: -2px; }
+.bars i { width: 4px; border-radius: 1px; background: var(--track); } .bars i.on { background: var(--text); }
+.hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hdr h1 { margin-bottom: 12px; }
+.dpill { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 18px; padding: 7px 12px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 12px; transition: background .3s; }
+.dpill span { display: inline-flex; align-items: center; gap: 4px; }
+.dpill svg { width: 15px; height: 15px; }
+.dpill:active { transform: scale(.96); }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { background: var(--card); border-radius: 14px; padding: 12px 14px; }
+.tile .tk { display: flex; align-items: center; gap: 6px; color: var(--sub); font-size: 13px; font-weight: 500; }
+.tile .tk svg { width: 16px; height: 16px; }
+.tile .tv { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.tile .bar { height: 5px; border-radius: 3px; background: var(--track); margin-top: 8px; overflow: hidden; }
+.tile .bar i { display: block; height: 100%; border-radius: 3px; transition: width .6s ease, background .3s; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--sub); }
+</style>
+</head>
+<body>
+<div id="banner">Reconnecting to your C4…</div>
+<div id="stack"></div>
+<div id="toast"></div>
+<div id="scrim"></div>
+<div id="sheet"></div>
+</div>
+<script>
+"use strict";
+// ---------- tiny DOM helper ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v; // only used with our own static SVG strings
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const $ = (s) => document.querySelector(s);
+
+// ---------- icons (static strings) ----------
+const P = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICONS = {
+  steering: P('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 14.2V21M9.9 11.4 3.4 9.6M14.1 11.4l6.5-1.8"/>'),
+  cruise: P('<path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="m12 13 4-5"/><circle cx="12" cy="13" r="1.3"/>'),
+  display: P('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+  visuals: P('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  toggles: P('<rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>'),
+  device: P('<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/>'),
+  software: P('<path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
+  developer: P('<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
+  models: P('<path d="M12 2 3 7l9 5 9-5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>'),
+  vehicle: P('<path d="M5 17h14M5 17a2 2 0 1 1-4 0v-4l2.5-6h17L23 13v4a2 2 0 1 1-4 0"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>'),
+  lock: P('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  search: P('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>'),
+  check: P('<path d="M20 6 9 17l-5-5"/>'),
+  warn: P('<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'),
+  park: P('<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M10 17V8h3a2.5 2.5 0 0 1 0 5h-3"/>'),
+  x: P('<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" opacity=".35"/><path d="m9 9 6 6M15 9l-6 6" stroke="var(--card)"/>'),
+};
+const CHEV = '<svg viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m1 1 6 6-6 6"/></svg>';
+const BACK = '<svg viewBox="0 0 13 21" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2 2.5 10.5 11 19"/></svg>';
+const PANEL_COLORS = { steering: "#0a84ff", cruise: "#30d158", display: "#5e5ce6", visuals: "#ff9f0a", toggles: "#64d2ff",
+  device: "#8e8e93", software: "#34c759", developer: "#ff375f", models: "#bf5af2", vehicle: "#ff6b22" };
+const ICON_ALIAS = { cruise_control: "cruise", visibility: "visuals", tune: "toggles", phone: "device", system_update: "software", code: "developer", model_training: "models" };
+function panelIcon(p) { const k = ICONS[p.id] ? p.id : (ICON_ALIAS[p.icon] || "toggles"); return { svg: ICONS[k] || ICONS.toggles, color: PANEL_COLORS[p.id] || "#8e8e93" }; }
+
+// ---------- state ----------
+let schema = null, state = { values: {}, caps: {} }, online = true, lastOk = 0;
+const updaters = new Set(); // functions called on every state change
+const pending = new Map();  // key -> optimistic value
+
+function val(key) { return pending.has(key) ? pending.get(key) : state.values[key]; }
+function num(v) { if (typeof v === "boolean") return v ? 1 : 0; if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
+function isOn(v) { return v === true || v === 1 || v === "1"; }
+const netErr = (e) => e instanceof TypeError || (e && e.name === "AbortError") || (e && e.name === "TimeoutError");
+function eq(a, b) {
+  if (typeof a === "boolean" || typeof b === "boolean") {
+    if (typeof a === "string" || typeof b === "string") return String(a).toLowerCase() === String(b).toLowerCase();
+    return !!a === !!b;
+  }
+  const na = num(a), nb = num(b);
+  if (na !== null && nb !== null && a !== "" && b !== "") return Math.abs(na - nb) < 1e-6;
+  return a === b;
+}
+function evalRule(r) {
+  switch (r.type) {
+    case "offroad_only": return !!state.values.IsOffroad;
+    case "not_engaged": return !state.values.IsEngaged;
+    case "capability": return eq(state.caps[r.field], r.equals);
+    case "param": return eq(val(r.key), r.equals);
+    case "param_compare": { const a = num(val(r.key)), b = num(r.value); if (a === null || b === null) return false;
+      return { ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b }[r.op] || false; }
+    case "not": return !evalRule(r.condition || {});
+    case "any": return (r.conditions || []).some(evalRule);
+    case "all": return (r.conditions || []).every(evalRule);
+  }
+  return false;
+}
+const ok = (rules) => (rules || []).every(evalRule);
+const HIDDEN_KEYS = new Set(["UpdateRequest"]); // sunnylink's update buttons: the Software page replaces them
+const keyTitles = {}; // param key -> setting title, for "Turn on X first"
+function findParamRule(r, negated = false) {
+  if (!r) return null;
+  if ((r.type === "param" || r.type === "param_compare") && !evalRule(r) !== negated) return { rule: r, negated };
+  if (r.type === "not") return findParamRule(r.condition, !negated);
+  for (const c of r.conditions || []) { const f = findParamRule(c, negated); if (f) return f; }
+  return null;
+}
+function hasType(rules, t) { return JSON.stringify(rules || []).includes(`"type":"${t}"`); }
+function lockReason(rules) {
+  if (ok(rules)) return "";
+  const failing = (rules || []).filter((r) => !evalRule(r));
+  if (state.values.IsEngaged && failing.some((r) => hasType([r], "not_engaged"))) return "Disengage to change (also MADS steering)";
+  if (!state.values.IsOffroad && failing.some((r) => hasType([r], "offroad_only"))) return "Turn the car off to change";
+  for (const r of failing) { // depends on another setting: name it
+    const p = findParamRule(r);
+    if (p && keyTitles[p.rule.key]) {
+      const t = `“${keyTitles[p.rule.key]}”`;
+      if (p.rule.type === "param" && typeof p.rule.equals === "boolean") return (p.rule.equals !== p.negated) ? `Turn on ${t} first` : `Turn off ${t} first`;
+      return `Change ${t} first`;
+    }
+  }
+  if (failing.some((r) => hasType([r], "capability"))) return "Not available on this car";
+  return "Not available right now";
+}
+function unitText(u) { if (!u) return ""; if (typeof u === "string") return u; return state.values.IsMetric ? (u.metric || "") : (u.imperial || ""); }
+function fmtNum(v, step) {
+  const s = String(step || 1); const d = s.includes(".") ? s.split(".")[1].length : 0;
+  const n = num(v); return n === null ? "–" : n.toFixed(d);
+}
+function titleOf(item) {
+  let t = item.title || item.key;
+  const s = item.title_param_suffix;
+  if (s && s.param) { const v = val(s.param); const k = String(!!v && v !== "0"); if (s.values && s.values[k]) t += " " + s.values[k]; }
+  return t;
+}
+
+// ---------- network ----------
+async function api(path, body) {
+  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) } : {};
+  const r = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout((path.startsWith("/api/drives") || path.startsWith("/api/timeline")) ? 25000 : path.startsWith("/api/logs") ? 10000 : body ? 6000 : 4000) : undefined, ...opt });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || `Error ${r.status}`); e.data = j; throw e; }
+  return j;
+}
+function setOnline(v) {
+  if (v) lastOk = Date.now();
+  online = v; $("#banner").classList.toggle("show", !v && schema);
+  document.querySelectorAll(".dot").forEach((d) => d.classList.toggle("off", !v));
+  document.querySelectorAll(".livetxt").forEach((d) => (d.textContent = v ? "Live" : "Offline"));
+}
+function applyState(s, changedByDevice) {
+  const prev = state.values; state = s;
+  for (const [k, v] of pending) if (eq(state.values[k], v)) pending.delete(k);
+  updaters.forEach((fn) => fn(changedByDevice ? prev : null));
+}
+let pollTimer = null, polling = false, setGen = 0;
+async function poll() {
+  clearTimeout(pollTimer);
+  if (document.hidden || !schema) return;
+  if (!polling) {
+    polling = true;
+    const gen = setGen;
+    try { const s = await api("/api/state"); if (gen === setGen) applyState(s, true); setOnline(true); }
+    catch (e) { setOnline(false); }
+    polling = false;
+  }
+  pollTimer = setTimeout(poll, online ? 1000 : 2500);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+
+const inflight = new Map(); // key -> promise; one write per key at a time, in order
+function setValue(key, value, label) {
+  pending.set(key, value); setGen++; updaters.forEach((fn) => fn(null));
+  const run = async () => {
+    if (pending.get(key) !== value) return; // a newer tap on this key replaced this one
+    try {
+      const r = await api("/api/set", { key, value });
+      setGen++;
+      if (pending.get(key) === value) pending.delete(key);
+      applyState(r.state, false);
+      toast(ICONS.check, `${label || "Saved"}${r.error ? " · " + r.error : ""}`);
+    } catch (e) {
+      setGen++;
+      if (pending.get(key) === value) pending.delete(key);
+      if (e.data && e.data.state) applyState(e.data.state, false); else updaters.forEach((fn) => fn(null));
+      toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true);
+    }
+  };
+  const p = (inflight.get(key) || Promise.resolve()).then(run);
+  inflight.set(key, p); p.finally(() => { if (inflight.get(key) === p) inflight.delete(key); });
+  return p;
+}
+
+// ---------- toast / sheet ----------
+let toastT = null;
+function toast(icon, text, bad) {
+  const t = $("#toast"); t.replaceChildren(h("span", { html: icon, style: `color:${bad ? "var(--red)" : "var(--green)"};display:flex` }), h("span", {}, text));
+  t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), bad ? 2600 : 1300);
+}
+function openSheet(content) {
+  const s = $("#sheet"); s.replaceChildren(h("div", { class: "grab" }), content);
+  s.scrollTop = 0; $("#scrim").classList.add("show"); s.classList.add("show");
+}
+function closeSheet() { $("#sheet").classList.remove("show"); $("#scrim").classList.remove("show"); sheetUpdater && updaters.delete(sheetUpdater); sheetUpdater = null; }
+let sheetUpdater = null;
+$("#scrim").addEventListener("click", closeSheet);
+(() => { // drag sheet down to close
+  const s = $("#sheet"); let y0 = null, dy = 0;
+  s.addEventListener("touchstart", (e) => { if (s.scrollTop <= 0) { y0 = e.touches[0].clientY; dy = 0; } }, { passive: true });
+  s.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); if (dy > 0) { s.style.transition = "none"; s.style.transform = `translateY(${dy}px)`; } }, { passive: true });
+  s.addEventListener("touchend", () => { if (y0 === null) return; s.style.transition = ""; s.style.transform = ""; if (dy > 90) closeSheet(); y0 = null; });
+})();
+
+// ---------- controls ----------
+function descBlock(text) {
+  if (!text) return [];
+  const d = h("div", { class: "desc" }, text), more = h("button", { class: "more", onclick: (e) => { e.stopPropagation(); d.classList.add("open"); more.classList.remove("show"); } }, "More");
+  requestAnimationFrame(() => { if (d.scrollHeight > d.clientHeight + 2) more.classList.add("show"); });
+  return [d, more];
+}
+
+function itemRow(item, gates, opts = {}) {
+  // gates: rule lists (section/sub-panel) that hide the row; item.visibility hides, item.enablement locks
+  const lock = h("div", { class: "lock" }, h("span", { html: ICONS.lock, style: "display:flex" }), h("span", {}));
+  const title = h("div", { class: "title" }, titleOf(item));
+  const body = h("div", { class: "body" }, title, ...descBlock(item.details ? `${item.description || ""} ${item.details}`.trim() : item.description), lock);
+  const row = h("div", { class: "row" + (opts.sub ? " sub" : "") }, body);
+  const readonly = item.blocked || item.requires_attestation || opts.readonly;
+  let update = () => {};
+  const w = item.widget;
+  const options = item.options || [];
+
+  if (w === "toggle") {
+    const sw = h("button", { class: "sw ctrl", role: "switch", "aria-label": titleOf(item) });
+    sw.addEventListener("click", () => {
+      const nv = !isOn(val(item.key)), go = () => setValue(item.key, nv, `${titleOf(item)} ${nv ? "on" : "off"}`);
+      if (nv && item.confirm) confirmSheet(titleOf(item), item.confirm, "Turn On", go); else go();
+    });
+    row.append(sw);
+    update = () => { const v = val(item.key); sw.classList.toggle("on", isOn(v)); sw.classList.toggle("busy", pending.has(item.key)); sw.setAttribute("aria-checked", sw.classList.contains("on")); };
+  } else if (w === "multiple_button" && options.length) {
+    row.classList.add("vertical");
+    const thumb = h("div", { class: "thumb" });
+    const btns = options.map((o) => h("button", { onclick: () => { if (!eq(val(item.key), o.value)) setValue(item.key, o.value, `${titleOf(item)}: ${o.label}`); } }, o.label));
+    const seg = h("div", { class: "seg ctrl" }, thumb, ...btns);
+    row.append(seg);
+    const place = () => { const i = options.findIndex((o) => eq(val(item.key), o.value)); const b = btns[i];
+      thumb.style.opacity = b ? 1 : 0; if (b) { thumb.style.left = b.offsetLeft + "px"; thumb.style.width = b.offsetWidth + "px"; } };
+    update = () => { options.forEach((o, i) => { btns[i].classList.toggle("sel", eq(val(item.key), o.value)); btns[i].disabled = !ok(o.enablement); }); place(); };
+    new ResizeObserver(place).observe(seg);
+  } else if (options.length) { // option with a list -> sheet picker
+    row.classList.add("tap");
+    const v = h("div", { class: "val" }); const chev = h("span", { class: "chev", html: CHEV });
+    const ctrl = h("div", { class: "ctrl", style: "display:flex;align-items:center;gap:8px" }, v, chev);
+    row.append(ctrl);
+    row.addEventListener("click", () => { if (row.classList.contains("locked") || readonly) return; pickSheet(item); });
+    update = () => { const o = options.find((o) => eq(val(item.key), o.value)); v.textContent = o ? o.label : (val(item.key) ?? "–"); };
+  } else if (item.min !== undefined && item.max !== undefined) { // numeric stepper
+    const step = Number(item.step || 1), min = Number(item.min), max = Number(item.max);
+    const nv = h("div", { class: "numval" }); const minus = h("button", {}, "−"), plus = h("button", {}, "+");
+    const ctrl = h("div", { class: "ctrl", style: "display:flex;align-items:center" }, nv, h("div", { class: "stepper" }, minus, h("span", { class: "sep" }), plus));
+    row.append(ctrl);
+    let local = null, commitT = null, rep = null;
+    const cur = () => (local !== null ? local : num(val(item.key)) ?? (num(item.default) ?? min));
+    const mphNote = () => (item.unit === "km/h" && !state.values.IsMetric ? ` · ${Math.round(cur() * 0.621371)} mph` : "");
+    const show = () => { nv.textContent = `${fmtNum(cur(), item.step)} ${unitText(item.unit)}`.trim() + mphNote(); minus.disabled = cur() <= min + 1e-9; plus.disabled = cur() >= max - 1e-9; };
+    const bump = (dir) => {
+      local = Math.min(max, Math.max(min, Math.round((cur() + dir * step - min) / step) * step + min));
+      local = Number(local.toFixed(6)); show(); nv.classList.add("bump"); setTimeout(() => nv.classList.remove("bump"), 120);
+      clearTimeout(commitT); commitT = setTimeout(() => { const v = local; setValue(item.key, v, `${titleOf(item)}: ${fmtNum(v, item.step)} ${unitText(item.unit)}`.trim()).finally(() => { if (local === v) local = null; show(); }); }, 650);
+    };
+    const hold = (btn, dir) => {
+      // a tap = one step on release; holding 0.4 s repeats. A scroll that starts on the button (pointercancel / move) does nothing.
+      let down = null, repeated = false;
+      const stop = () => { clearTimeout(rep); rep = null; down = null; };
+      btn.addEventListener("pointerdown", (e) => {
+        if (btn.disabled) return; down = { x: e.clientX, y: e.clientY }; repeated = false;
+        let d = 300; const go = (first) => { rep = setTimeout(() => { if (!down || btn.disabled) return stop(); repeated = true; bump(dir); d = Math.max(60, d * 0.8); go(false); }, first ? 400 : d); }; go(true);
+      });
+      btn.addEventListener("pointermove", (e) => { if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) stop(); });
+      btn.addEventListener("pointerup", () => { if (down && !repeated && !btn.disabled) bump(dir); stop(); });
+      ["pointercancel", "pointerleave"].forEach((ev) => btn.addEventListener(ev, stop));
+      btn.addEventListener("contextmenu", (e) => e.preventDefault());
+    };
+    hold(minus, -1); hold(plus, 1);
+    update = show;
+  } else { // info
+    const v = h("div", { class: "val", style: "max-width:55%;overflow:hidden;text-overflow:ellipsis" });
+    row.append(v);
+    update = () => { const x = val(item.key); v.textContent = x == null || x === "" ? "–" : (typeof x === "object" ? JSON.stringify(x) : String(x)); };
+  }
+
+  let prevVisible = null;
+  const full = (prev) => {
+    title.textContent = titleOf(item);
+    const visible = gates.every(ok) && ok(item.visibility);
+    row.hidden = !visible;
+    let reason = readonly && w !== "info" ? "Change this on the C4" : lockReason(item.enablement);
+    row.classList.toggle("locked", !!reason && w !== "info");
+    lock.lastChild.textContent = reason;
+    update();
+    if (prev && visible && prevVisible && !pending.has(item.key) && prev[item.key] !== undefined && !eq(prev[item.key], state.values[item.key])) {
+      row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
+    }
+    prevVisible = visible;
+  };
+  return { row, update: full };
+}
+
+function confirmSheet(title, text, action, onYes) {
+  const yes = h("button", { class: "row tap", style: "justify-content:center;color:var(--red);font-weight:600" }, action);
+  const no = h("button", { class: "row tap", style: "justify-content:center;font-weight:600" }, "Cancel");
+  yes.addEventListener("click", () => { closeSheet(); onYes(); });
+  no.addEventListener("click", closeSheet);
+  openSheet(h("div", {}, h("div", { class: "stitle" }, title), h("div", { class: "sdesc" }, text),
+    h("div", { class: "card" }, yes), h("div", { class: "card", style: "margin-top:10px" }, no)));
+}
+
+function pickSheet(item) {
+  const rows = item.options.map((o) => {
+    const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, o.label)), h("span", { class: "check", html: ICONS.check }));
+    r.addEventListener("click", () => { if (!eq(val(item.key), o.value)) setValue(item.key, o.value, `${titleOf(item)}: ${o.label}`); setTimeout(closeSheet, 180); sheetUpdater && sheetUpdater(); });
+    return { r, o };
+  });
+  sheetUpdater = () => rows.forEach(({ r, o }) => { r.classList.toggle("sel", eq(val(item.key), o.value)); r.disabled = !ok(o.enablement); });
+  updaters.add(sheetUpdater); sheetUpdater();
+  openSheet(h("div", {}, h("div", { class: "stitle" }, titleOf(item)), item.description ? h("div", { class: "sdesc" }, item.description) : null,
+    h("div", { class: "card" }, rows.map((x) => x.r))));
+}
+
+// ---------- views / navigation ----------
+const stack = [];
+function makeView(titleText, backText) {
+  const ntitle = h("div", { class: "ntitle" }, titleText);
+  const nav = h("div", { class: "nav" }, backText ? h("button", { class: "back", onclick: () => history.back() }, h("span", { html: BACK, style: "display:flex" }), backText) : h("div", { class: "spacer" }), ntitle, h("div", { class: "spacer" }));
+  const v = h("div", { class: "view" }, nav);
+  v.addEventListener("scroll", () => nav.classList.toggle("solid", v.scrollTop > 30), { passive: true });
+  return v;
+}
+let lastPush = -1e9;
+function pushView(v, fns, route) {
+  if (performance.now() - lastPush < 450) return false; // double tap
+  lastPush = performance.now();
+  const prev = stack[stack.length - 1];
+  v.classList.add("off", "shadowed"); $("#stack").append(v);
+  stack.push({ el: v, fns });
+  fns.forEach((f) => { updaters.add(f); f(null); });
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    v.classList.add("anim"); v.classList.remove("off");
+    if (prev) { prev.el.classList.add("anim", "below"); }
+  }));
+  if (route) history.pushState({ depth: stack.length }, "", route);
+  return true;
+}
+function popView(animated = true) {
+  if (stack.length <= 1) return;
+  const top = stack.pop(), prev = stack[stack.length - 1];
+  top.fns.forEach((f) => updaters.delete(f));
+  const done = () => top.el.remove();
+  if (animated) { top.el.classList.add("anim", "off"); prev.el.classList.add("anim"); prev.el.classList.remove("below"); setTimeout(done, 400); }
+  else { prev.el.classList.remove("below"); setTimeout(done, 400); } // swipe already slid it out: let it finish
+  closeSheet();
+}
+window.addEventListener("popstate", (e) => { const d = (e.state && e.state.depth) || 1; while (stack.length > d) popView(!swiping); swiping = false; });
+
+let swiping = false;
+(() => { // iOS-style edge swipe back
+  let x0 = null, y0 = 0, dx = 0, top = null, prev = null, decided = false;
+  document.addEventListener("touchstart", (e) => {
+    if (stack.length < 2 || $("#sheet").classList.contains("show")) return;
+    const t = e.touches[0]; if (t.clientX > 28) return;
+    x0 = t.clientX; y0 = t.clientY; dx = 0; decided = false; top = stack[stack.length - 1].el; prev = stack[stack.length - 2].el;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (x0 === null) return; const t = e.touches[0]; dx = Math.max(0, t.clientX - x0);
+    if (!decided) { if (Math.abs(t.clientY - y0) > 12 && Math.abs(t.clientY - y0) > dx) { x0 = null; return; } if (dx > 8) decided = true; else return; }
+    const w = innerWidth, p = Math.min(1, dx / w);
+    top.classList.remove("anim"); prev.classList.remove("anim");
+    top.style.transform = `translateX(${dx}px)`; prev.style.transform = `translateX(${-28 * (1 - p)}%)`; prev.style.filter = `brightness(${0.92 + 0.08 * p})`;
+  }, { passive: true });
+  document.addEventListener("touchend", () => {
+    if (x0 === null) return; x0 = null; if (!decided) return;
+    top.classList.add("anim"); prev.classList.add("anim");
+    top.style.transform = ""; prev.style.transform = ""; prev.style.filter = "";
+    if (dx > innerWidth * 0.33) { swiping = true; top.classList.add("off"); prev.classList.remove("below"); history.back(); }
+  });
+})();
+
+function sectionBlock(section, gates, parent, readonly) {
+  const fns = []; const card = h("div", { class: "card" });
+  const sGates = [...gates, section.visibility || []];
+  const sEnable = section.enablement || [];
+  const addItem = (item, sub, g) => {
+    const it = itemRow({ ...item, enablement: [...sEnable, ...(item.enablement || [])] }, g, { sub, readonly });
+    card.append(it.row); fns.push(it.update);
+    for (const s of item.sub_items || []) addItem(s, true, [...g, item.visibility || []]);
+  };
+  (section.items || []).forEach((it) => addItem(it, false, sGates));
+  for (const sp of section.sub_panels || []) {
+    const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, sp.label)), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", () => openSubPanel(sp, sGates, sEnable, section.title || parent, readonly));
+    card.append(r);
+    fns.push(() => { r.hidden = !(sGates.every(ok) && (!sp.trigger_condition || evalRule(sp.trigger_condition))); });
+  }
+  const titleEl = section.title ? h("div", { class: "group-title" }, section.title) : null;
+  const wrap = h("div", { style: titleEl ? null : "margin-top:22px" }, titleEl, card, section.description ? h("div", { class: "group-desc" }, section.description) : null);
+  fns.push(() => { wrap.hidden = !sGates.every(ok) || [...card.children].every((c) => c.hidden); });
+  return { el: wrap, fns };
+}
+
+function openPanel(panel, route) {
+  const v = makeView(panel.label, "Settings");
+  v.append(h("h1", {}, panel.label));
+  if (panel.description) v.append(h("div", { class: "hero-sub" }, panel.description));
+  const fns = [];
+  const ro = panel.remote_configurable === false;
+  for (const s of panel.sections || []) { const b = sectionBlock(s, [], panel.label, ro || !!s.attestation_required); v.append(b.el); fns.push(...b.fns); }
+  if (ro) v.append(h("div", { class: "foot" }, "This page is view-only on the phone."));
+  pushView(v, fns, route);
+}
+function openVehicle(brand, data, route) {
+  const label = data.title || "Vehicle";
+  const v = makeView(label, "Settings");
+  v.append(h("h1", {}, label));
+  const b = sectionBlock({ items: data.items || [], description: data.description }, [], label, false);
+  v.append(b.el); pushView(v, b.fns, route);
+}
+function openSubPanel(sp, gates, enable, backText, readonly) {
+  const v = makeView(sp.label, backText && backText.length < 14 ? backText : "Back");
+  v.append(h("h1", {}, sp.label));
+  const b = sectionBlock({ items: sp.items || [], enablement: enable }, [...gates, sp.trigger_condition ? [sp.trigger_condition] : []], sp.label, readonly);
+  v.append(b.el);
+  if (pushView(v, b.fns, null)) history.pushState({ depth: stack.length }, "", location.hash);
+}
+
+function statusCard() {
+  const ring = h("div", { class: "ring" }); const main = h("div", { class: "st-main" }); const sub = h("div", { class: "st-sub" });
+  const el = h("div", { class: "status" }, ring, h("div", {}, main, sub), h("div", { class: "live" }, h("span", { class: "dot" }), h("span", { class: "livetxt" }, "Live")));
+  const upd = () => {
+    const eng = !!state.values.IsEngaged, off = !!state.values.IsOffroad;
+    ring.style.background = eng ? "var(--green)" : off ? "#8e8e93" : "var(--accent)";
+    ring.innerHTML = eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
+    main.textContent = eng ? "Engaged" : off ? "Parked" : "Car on";
+    const brand = state.caps.brand ? state.caps.brand[0].toUpperCase() + state.caps.brand.slice(1) : "";
+    sub.textContent = [brand, eng ? "restart settings locked" : "all settings available"].filter(Boolean).join(" · ");
+  };
+  return { el, upd };
+}
+
+const GEAR = { park: "P", reverse: "R", neutral: "N", drive: "D", sport: "S", low: "L", brake: "B", eco: "E", manumatic: "M" };
+function liveCard() {
+  const spd = h("div", { class: "lv-spd" }), unit = h("div", { class: "lv-unit" }), set = h("div", { class: "lv-set" });
+  const chips = h("div", { class: "lv-chips" }), alert = h("div", { class: "lv-alert", hidden: true });
+  const el = h("div", { class: "lv", hidden: true }, h("div", { class: "lv-top" }, h("div", {}, spd, unit), set), chips, alert);
+  const upd = () => {
+    const L = state.live; el.hidden = !L; if (!L) return;
+    const metric = !!state.values.IsMetric;
+    spd.textContent = Math.round(Math.max(0, L.speed) * (metric ? 3.6 : 2.23694)); unit.textContent = metric ? "km/h" : "mph";
+    set.replaceChildren(h("div", { class: "lv-k" }, "SET"), h("div", { class: "lv-v" }, L.set_kph != null ? String(Math.round(metric ? L.set_kph : L.set_kph / 1.609344)) : "–"));
+    const chip = (t, on, color) => (t ? h("span", { class: "lv-chip" + (on ? " on" : ""), style: on ? `background:${color}` : "" }, t) : null);
+    const pers = L.personality ? L.personality[0].toUpperCase() + L.personality.slice(1) : "";
+    chips.replaceChildren(...[chip(L.enabled ? "Engaged" : "Not engaged", L.enabled, "var(--green)"), chip(L.mads ? "Steering on" : "Steering off", L.mads, "var(--accent)"),
+      chip(L.cruise ? "Cruise on" : "", false), chip(state.values.ExperimentalMode ? "Experimental" : "", true, "var(--orange)"), chip(pers, false), chip(GEAR[L.gear] ? `Gear ${GEAR[L.gear]}` : "", false)].filter(Boolean));
+    alert.hidden = !L.alert1;
+    if (L.alert1) {
+      alert.style.background = L.alert_status === "critical" ? "var(--red)" : L.alert_status === "userPrompt" ? "var(--orange)" : "var(--card2)";
+      alert.style.color = L.alert_status === "normal" ? "var(--text)" : "#fff";
+      alert.replaceChildren(L.alert1, L.alert2 ? h("small", {}, L.alert2) : "");
+    }
+  };
+  return { el, upd };
+}
+
+function home() {
+  const v = makeView("C4", null);
+  const pill = devicePill();
+  v.append(h("div", { class: "hdr" }, h("h1", {}, "C4"), pill.el));
+  const st = statusCard(); v.append(st.el);
+  const lv = liveCard(); v.append(lv.el);
+  const input = h("input", { type: "search", placeholder: "Search settings", autocomplete: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "search" });
+  const search = h("div", { class: "search" }, h("span", { html: ICONS.search, style: "display:flex" }), input,
+    h("button", { class: "clear", html: ICONS.x, onclick: () => { input.value = ""; runSearch(); input.blur(); } }));
+  v.append(search);
+  const list = h("div", {}); const results = h("div", { hidden: true }); v.append(list, results);
+  const fns = [st.upd, lv.upd, pill.upd];
+
+  const card = h("div", { class: "card" });
+  { const vr = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${PANEL_COLORS.vehicle}`, html: ICONS.vehicle }),
+      h("div", { class: "body" }, h("div", { class: "title" }, "Vehicle")), h("span", { class: "chev", html: CHEV }));
+    vr.addEventListener("click", vehicleView); card.append(vr); }
+  const panels = [...schema.panels].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  for (const p of panels) {
+    const ic = panelIcon(p);
+    if (p.id === "software") { // iPhone-style Software Update page, with a red badge when something is waiting
+      const swSub = h("div", { class: "desc", style: "-webkit-line-clamp:1" }), swBadge = h("span", { class: "badge", hidden: true }, "1");
+      const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${ic.color}`, html: ic.svg }),
+        h("div", { class: "body" }, h("div", { class: "title" }, p.label), swSub), swBadge, h("span", { class: "chev", html: CHEV }));
+      r.addEventListener("click", () => softwareView(p));
+      card.append(r);
+      const swHome = () => {
+        const ph = swPhase(sw);
+        swBadge.hidden = !(ph === "ready" || ph === "available" || ph === "failed");
+        swSub.textContent = { loading: "", checking: "Checking…", downloading: "Downloading…", ready: "Update ready to install", available: "Update available", failed: "Update failed", disabled: "Automatic updates off", uptodate: "Up to date" }[ph];
+      };
+      swListeners.add(swHome); swHome(); refreshSoftware();
+      if (!window.__swTimer) window.__swTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshSoftware(); }, 30000);
+      continue;
+    }
+    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${ic.color}`, html: ic.svg }),
+      h("div", { class: "body" }, h("div", { class: "title" }, p.label)), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", () => (p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)));
+    card.append(r);
+  }
+  list.append(card);
+  const ccard = h("div", { class: "card", style: "margin-top:22px" });
+  {
+    const sub = h("span", {}), dot = h("span", { class: "sdot" });
+    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#0a84ff", html: WIFI_ICON }),
+      h("div", { class: "body" }, h("div", { class: "title" }, "Network"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", networkView); ccard.append(r);
+    const upd = () => { const x = net; if (!x) return; const c = x.cell || {}; const td = usageSum(x.usage, (d) => d === x.today);
+      dot.classList.toggle("on", x.wifi.connected || !!c.connected);
+      sub.textContent = [x.wifi.connected ? `Wi-Fi ${x.wifi.ssid}` : c.connected ? `${c.operator || "Cellular"} ${(c.network_type || "").toUpperCase()}` : "Offline", `SIM today ${fmtB(td[0] + td[1])}`].join(" · "); };
+    netListeners.add(upd); upd(); refreshNet();
+    if (!window.__netTimer) window.__netTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshNet(); }, 15000);
+  }
+  for (const [svc, label, color] of [["konik", "Konik", "#30b0c7"], ["comma", "comma connect", "#48484a"]]) {
+    const sub = h("span", {}), dot = h("span", { class: "sdot" });
+    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${color}`, html: CLOUD_ICON }),
+      h("div", { class: "body" }, h("div", { class: "title" }, label), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", () => cloudView(svc));
+    ccard.append(r);
+    const upd = () => { const sm = cloudSummary(svc, cloud); dot.classList.toggle("on", sm.on); sub.textContent = sm.text; };
+    cloudListeners.add(upd); upd();
+  }
+  list.append(h("div", { class: "group-title" }, "Connectivity"), ccard);
+  { const dcard = h("div", { class: "card", style: "margin-top:22px" });
+    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#ff9f0a", html: ICONS.warn }),
+      h("div", { class: "body" }, h("div", { class: "title" }, "Diagnostics"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, "Processes and recent errors")), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", logsView); dcard.append(r); list.append(dcard); }
+  ccard.style.marginTop = "0";
+  refreshCloud();
+  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshCloud(); }, 15000);
+  const foot = h("div", { class: "foot" }); list.append(foot);
+  fns.push(() => { foot.textContent = state.values.ParamsVersion != null ? `Updates live from your C4` : ""; });
+
+  // search across every item
+  let searchFns = [];
+  function runSearch() {
+    const q = input.value.trim().toLowerCase();
+    search.classList.toggle("has", !!q);
+    searchFns.forEach((f) => updaters.delete(f)); searchFns = [];
+    if (!q) { results.hidden = true; list.hidden = false; results.replaceChildren(); return; }
+    list.hidden = true; results.hidden = false; results.replaceChildren();
+    const groups = [];
+    const scan = (label, items, gates, ro, enable = []) => {
+      const hits = [];
+      const walk = (arr, g) => arr.forEach((it) => {
+        if (!HIDDEN_KEYS.has(it.key) && `${it.title || ""} ${it.description || ""} ${it.key}`.toLowerCase().includes(q)) hits.push({ it: { ...it, enablement: [...enable, ...(it.enablement || [])] }, g });
+        if (it.sub_items) walk(it.sub_items, [...g, it.visibility || []]);
+      });
+      walk(items, gates);
+      if (hits.length) groups.push({ label, hits, ro });
+    };
+    for (const p of panels) for (const s of p.sections || []) {
+      const g = [s.visibility || []]; const ro = p.remote_configurable === false || !!s.attestation_required;
+      scan(`${p.label}${s.title ? " · " + s.title : ""}`, s.items || [], g, ro, s.enablement || []);
+      for (const sp of s.sub_panels || []) scan(`${p.label} · ${sp.label}`, sp.items || [], [...g, sp.trigger_condition ? [sp.trigger_condition] : []], ro, s.enablement || []);
+    }
+    for (const [brand, d] of Object.entries(schema.vehicle_settings || {})) scan(d.title || brand, d.items || [], [[{ type: "capability", field: "brand", equals: brand }]], false);
+    for (const gr of groups) {
+      const c = h("div", { class: "card" });
+      for (const { it, g } of gr.hits) { const r = itemRow(it, g, { readonly: gr.ro }); c.append(r.row); searchFns.push(r.update); }
+      const wrap = h("div", {}, h("div", { class: "group-title" }, gr.label), c);
+      results.append(wrap);
+      searchFns.push(() => { wrap.hidden = [...c.children].every((x) => x.hidden); });
+    }
+    const none = h("div", { class: "empty" }, "No settings match.");
+    results.append(none);
+    searchFns.push(() => { none.hidden = [...results.children].some((x) => x !== none && !x.hidden); });
+    searchFns.forEach((f) => { updaters.add(f); f(null); });
+  }
+  input.addEventListener("input", runSearch);
+  return { v, fns };
+}
+
+
+// ---------- software update ----------
+let sw = null; // last /api/software
+const swListeners = new Set();
+async function refreshSoftware() { try { sw = await api("/api/software"); swListeners.forEach((f) => f()); } catch (e) {} }
+function desc4(d) { const p = (d || "").split(" / ").map((x) => x.trim()); return p.length === 4 ? { version: p[0], branch: p[1], commit: p[2], date: p[3] } : null; }
+function ago(iso) {
+  if (!iso) return ""; const t = Date.parse(iso); if (!Number.isFinite(t)) return "";
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return "just now"; if (m < 60) return `${m} min ago`; const h = Math.round(m / 60); if (h < 24) return `${h} h ago`; return `${Math.round(h / 24)} d ago`;
+}
+function htmlText(html) { const d = new DOMParser().parseFromString(html || "", "text/html"); d.querySelectorAll("br,p,li,h1,h2,h3").forEach((e) => e.append("\n")); return (d.body.textContent || "").replace(/\n{3,}/g, "\n\n").trim(); }
+function swPhase(x) {
+  if (!x) return "loading";
+  const st = (x.UpdaterState || "idle").toLowerCase();
+  if (st.startsWith("checking")) return "checking";
+  if (st.startsWith("downloading") || st.startsWith("finalizing")) return "downloading";
+  if (x.UpdateAvailable) return "ready";
+  if (Number(x.UpdateFailedCount || 0) > 0) return "failed";
+  if (x.UpdaterFetchAvailable) return "available";
+  if (x.DisableUpdates) return "disabled";
+  return "uptodate";
+}
+async function swAction(body, okText) {
+  try { const r = await api("/api/software", body); sw = r.software; swListeners.forEach((f) => f()); toast(ICONS.check, r.message || okText || "Done"); }
+  catch (e) { if (e.data && e.data.software) { sw = e.data.software; swListeners.forEach((f) => f()); } toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
+}
+function softwareView(panel) {
+  const v = makeView("Software", "Settings");
+  v.append(h("h1", {}, "Software"));
+  const hero = h("div", { class: "hero" }); v.append(hero);
+  const curTitle = h("div", { class: "group-title" }, "This C4"); const cur = h("div", { class: "card" }); v.append(curTitle, cur);
+  const newWrap = h("div", {}); v.append(newWrap);
+  const moreTitle = h("div", { class: "group-title" }, "More"); const more = h("div", { class: "card" }); v.append(moreTitle, more);
+  const settingsFns = [];
+  for (const sec of (panel && panel.sections) || []) {
+    const items = (sec.items || []).filter((i) => i.widget !== "info" && !HIDDEN_KEYS.has(i.key));
+    if (!items.length && !(sec.sub_panels || []).length) continue;
+    const b = sectionBlock({ ...sec, title: sec.title || "Settings", items }, [], panel.label, false);
+    v.append(b.el); settingsFns.push(...b.fns);
+  }
+  const msg = h("div", { class: "foot" }); v.append(msg);
+  let lastPhase = null, lastSig = "";
+
+  const infoRow = (title, value, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, title)), h("div", { class: "val" }, value), extra || null);
+  const navRow = (title, value, onClick, red) => { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: red ? "color:var(--red)" : null }, title)), value ? h("div", { class: "val" }, value) : null, h("span", { class: "chev", html: CHEV })); r.addEventListener("click", onClick); return r; };
+
+  function renderHero(x, phase) {
+    const icon = h("div", { class: "appicon", html: ICONS.steering });
+    const nd = desc4(x.UpdaterNewDescription), cd = desc4(x.UpdaterCurrentDescription);
+    const off = !!x.IsOffroad;
+    const kids = [];
+    if (phase === "checking" || phase === "loading") kids.push(h("div", { class: "spinner" }), h("div", { class: "htitle" }, "Checking for Update…"), h("div", { class: "hsub" }, cd ? `${cd.branch}` : ""));
+    else if (phase === "downloading") kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Downloading…"), h("div", { class: "hsub" }, x.UpdaterState.replace(/\.+$/, "") + "…"), h("div", { class: "progress" }, h("i")), h("div", { class: "hmeta" }, "Keep the C4 on Wi-Fi. When it's done, press Install Now (or it installs on the next start)."));
+    else if (phase === "ready") {
+      const b = h("button", { class: "btn", disabled: !off }, off ? "Install Now" : "Park to Install");
+      b.addEventListener("click", () => confirmSheet("Install update?", `Your C4 restarts and updates to ${nd ? nd.version + " (" + nd.commit + ")" : "the new version"}. Takes a few minutes; don't drive until it's back.`, "Install Now", () => swAction({ action: "install" })));
+      kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Update ready"), h("div", { class: "hsub" }, nd ? `${nd.branch} · ${nd.commit} · ${nd.date}` : "Downloaded"), h("div", { class: "hmeta" }, "Downloaded and ready to install"), b);
+    } else if (phase === "available") {
+      const b = h("button", { class: "btn", disabled: !x.IsOffroad }, x.IsOffroad ? "Download Update" : "Park to Download"); b.addEventListener("click", () => swAction({ action: "download" }));
+      kids.push(icon, h("div", { class: "htitle" }, "Update Available"), h("div", { class: "hsub" }, newCommits(x).length ? `${newCommits(x).length} new change${newCommits(x).length > 1 ? "s" : ""} on ${x.UpdaterTargetBranch || "your branch"}` : (x.UpdaterTargetBranch || "")), b);
+    } else if (phase === "failed") {
+      const b = h("button", { class: "btn", disabled: !x.IsOffroad }, x.IsOffroad ? "Try Again" : "Park to Retry"); b.addEventListener("click", () => swAction({ action: "download" }));
+      kids.push(h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff453a,#ff9f0a)", html: ICONS.warn }), h("div", { class: "htitle" }, "Update Failed"), h("div", { class: "hsub" }, `${x.UpdateFailedCount} failed tr${Number(x.UpdateFailedCount) > 1 ? "ies" : "y"}. Check the C4's internet.`), b);
+    } else {
+      icon.append(h("span", { class: "ok", html: ICONS.check }));
+      const b = h("button", { class: "btn secondary" }, "Check for Updates"); b.addEventListener("click", () => { swAction({ action: "check" }); });
+      kids.push(icon, h("div", { class: "htitle" }, phase === "disabled" ? "Automatic Updates Off" : "Up to Date"), h("div", { class: "hsub" }, cd ? `${cd.version} · ${cd.branch}` : (x.Version || "")),
+        h("div", { class: "hmeta" }, x.LastUpdateTime ? `Checked ${ago(x.LastUpdateTime)}` : ""), b);
+    }
+    if (!x.UpdaterRunning && x.UpdaterRunning !== undefined && phase !== "loading") kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "The updater isn't running on the C4 right now."));
+    hero.replaceChildren(...kids);
+  }
+  function newCommits(x) {
+    const list = Array.isArray(x.UpdaterCommitList) ? x.UpdaterCommitList : [];
+    const i = list.findIndex((c) => c.sha === x.GitCommit);
+    return i > 0 ? list.slice(0, i) : [];
+  }
+  function commitRow(c, x) {
+    const tags = [];
+    if (c.sha === x.GitCommit) tags.push(h("span", { class: "tag green" }, "running"));
+    if (c.sha === x.UpdaterTargetCommit) tags.push(h("span", { class: "tag blue" }, "pinned"));
+    return h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:15px" }, c.title, ...tags), h("div", { class: "desc mono" }, `${c.date} · ${c.sha.slice(0, 7)}`)));
+  }
+  function versionsSheet(x) {
+    const list = Array.isArray(x.UpdaterCommitList) ? x.UpdaterCommitList : [];
+    if (!list.length) return toast(ICONS.warn, "No version list yet. Check for updates first.", true);
+    const rows = list.map((c, i) => {
+      const r = commitRow(c, x); r.classList.add("tap");
+      r.addEventListener("click", () => { closeSheet(); setTimeout(() => confirmSheet(i === 0 ? "Follow latest?" : `Go to ${c.sha.slice(0, 7)}?`,
+        i === 0 ? "Stops pinning and follows the newest version of the branch." : `Pins your C4 to "${c.title}" (${c.date}). It downloads now and installs like an update.`,
+        i === 0 ? "Follow Latest" : "Download", () => swAction(i === 0 ? { action: "latest" } : { action: "pin", sha: c.sha })), 300); });
+      return r;
+    });
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Versions"), h("div", { class: "sdesc" }, `Recent versions of ${x.UpdaterTargetBranch || "your branch"}, newest first`), h("div", { class: "card" }, rows)));
+  }
+  function branchSheet(x) {
+    const branches = (x.UpdaterAvailableBranches || "").split(",").filter(Boolean).sort();
+    if (!branches.length) return toast(ICONS.warn, "No branch list yet. Check for updates first.", true);
+    const rows = branches.map((b) => {
+      const r = h("button", { class: "row tap" + (b === x.UpdaterTargetBranch ? " sel" : "") }, h("div", { class: "body" }, h("div", { class: "title" }, b)), h("span", { class: "check", html: ICONS.check }));
+      r.addEventListener("click", () => { if (b === x.UpdaterTargetBranch) return closeSheet(); closeSheet(); setTimeout(() => confirmSheet(`Switch to ${b}?`, "Your C4 will download and install this branch's latest version like an update.", "Switch", () => swAction({ action: "branch", branch: b })), 300); });
+      return r;
+    });
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Update Branch"), h("div", { class: "card" }, rows)));
+  }
+  function render() {
+    const x = sw; const phase = swPhase(x);
+    if (!x) { renderHero({}, "loading"); return; }
+    const sig = JSON.stringify([phase, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
+    if (sig === lastSig) return; lastSig = sig;
+    if (phase !== lastPhase) { hero.animate([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "ease-out" }); lastPhase = phase; }
+    renderHero(x, phase);
+    const cd = desc4(x.UpdaterCurrentDescription);
+    const proven = x.UpdaterCurrentProven === "proven good";
+    cur.replaceChildren(
+      infoRow("Version", cd ? cd.version : (x.Version || "–")),
+      infoRow("Branch", cd ? cd.branch : (x.GitBranch || "–")),
+      infoRow("Commit", cd ? `${cd.commit} · ${cd.date}` : (x.GitCommit || "").slice(0, 7)),
+      infoRow("Drove clean", x.UpdaterCurrentProven ? (proven ? "Yes" : "Not yet") : "–", null));
+    if (x.UpdaterCurrentReleaseNotes) {
+      cur.append(navRow("Release Notes", "", () => openSheet(h("div", {}, h("div", { class: "stitle" }, "Release Notes"), h("div", { class: "card" }, h("div", { class: "notes" }, htmlText(x.UpdaterCurrentReleaseNotes)))))));
+    }
+    const nc = newCommits(x);
+    const notes = htmlText(x.UpdaterNewReleaseNotes);
+    newWrap.replaceChildren();
+    if (nc.length || (phase === "ready" && notes)) {
+      newWrap.append(h("div", { class: "group-title" }, "What's New"));
+      const c = h("div", { class: "card" }); nc.slice(0, 15).forEach((cm) => c.append(commitRow(cm, x)));
+      if (!nc.length && notes) c.append(h("div", { class: "notes" }, notes));
+      if (nc.length > 15) c.append(h("div", { class: "row" }, h("div", { class: "body desc" }, `and ${nc.length - 15} more`)));
+      newWrap.append(c);
+    }
+    const rb = x.UpdaterRollbackDescription || "none"; const rbd = desc4(rb.split(" - ")[0]);
+    more.replaceChildren(
+      navRow("Versions", x.UpdaterTargetCommit ? `pinned ${x.UpdaterTargetCommit.slice(0, 7)}` : "latest", () => versionsSheet(x)),
+      navRow("Branch", x.UpdaterTargetBranch || "–", () => branchSheet(x)));
+    if (rb !== "none") {
+      const blocked = rb.includes(" - not possible: ");
+      more.append(navRow("Roll Back", blocked ? "not possible" : (rbd ? `${rbd.commit} · ${rbd.date}` : ""), () => {
+        if (blocked) return toast(ICONS.warn, "Roll back not possible: " + rb.split(" - not possible: ")[1], true);
+        if (!x.IsOffroad) return toast(ICONS.warn, "Park and turn the car off first", true);
+        confirmSheet("Roll back?", `Your C4 restarts into the version it ran before the last update${rbd ? " (" + rbd.commit + ", " + rbd.date + ")" : ""}.`, "Roll Back", () => swAction({ action: "rollback" }));
+      }, true));
+    }
+    msg.textContent = x.UpdaterCheckResult || "";
+  }
+  swListeners.add(render); render();
+  let t = null; const loop = async () => { if (!v.isConnected) { swListeners.delete(render); return; } if (!document.hidden) await refreshSoftware(); t = setTimeout(loop, swPhase(sw) === "checking" || swPhase(sw) === "downloading" ? 1000 : 2500); };
+  if (pushView(v, settingsFns, "#/p/software")) loop(); else swListeners.delete(render);
+}
+
+
+// ---------- cloud: Konik and comma connect ----------
+let cloud = null; const cloudListeners = new Set();
+async function refreshCloud() { try { cloud = await api("/api/cloud"); cloudListeners.forEach((f) => f()); } catch (e) {} }
+const CLOUD_ICON = P('<path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4.3 12.6 3.5 3.5 0 0 0 6 19z"/>');
+function fmtBytes(b) { return b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`; }
+function fmtWhen(t) { const d = new Date(t * 1000); const today = new Date(); const y = new Date(Date.now() - 864e5);
+  const day = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`; }
+function ageText(sec) { if (sec == null) return "never"; if (sec < 60) return "just now"; if (sec < 3600) return `${Math.round(sec / 60)} min ago`; return `${Math.round(sec / 3600)} h ago`; }
+function cloudSummary(svc, c) {
+  if (!c) return { on: false, text: "" };
+  if (svc === "konik") {
+    const k = c.konik;
+    if (!k.enabled) return { on: false, text: "Backups off" };
+    return { on: k.online, text: k.online ? (k.upload_status || "Connected") : (k.connection || "Offline") };
+  }
+  const m = c.comma; return { on: m.online, text: m.online ? "Connected" : `Offline · last seen ${ageText(m.ping_age)}` };
+}
+function driveProgress(svc, d) {
+  const done = svc === "konik" ? d.konik_done : d.comma_qlog_done, total = svc === "konik" ? d.konik_total : d.segments;
+  return { done, total, pct: total ? done / total : 0 };
+}
+function playVideo(title, src) {
+  const vid = h("video", { controls: true, playsinline: true, autoplay: true, "webkit-playsinline": true, style: "width:100%;aspect-ratio:526/330;background:#000;border-radius:12px;display:block" });
+  const note = h("div", { class: "sdesc", style: "margin-top:10px" }, "Road camera preview");
+  openSheet(h("div", {}, h("div", { class: "stitle" }, title), vid, note));
+  let hls = null;
+  const done = () => { if (hls) { hls.destroy(); hls = null; } vid.pause(); vid.removeAttribute("src"); vid.load(); };
+  const watch = () => { if ($("#sheet").classList.contains("show")) setTimeout(watch, 400); else done(); }; setTimeout(watch, 800);
+  vid.addEventListener("error", () => { note.textContent = "Couldn't play this video."; note.style.color = "var(--red)"; });
+  if (vid.canPlayType("application/vnd.apple.mpegurl")) { vid.src = src; return; } // iPhone Safari: native HLS
+  const go = () => { hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid); hls.on(window.Hls.Events.ERROR, (_, d) => { if (d.fatal) { note.textContent = "Couldn't play this video."; note.style.color = "var(--red)"; } }); };
+  if (window.Hls) return go();
+  const sc = document.createElement("script"); sc.src = "/hls.min.js"; sc.onload = go;  // served by the C4: no CDN, works on the hotspot
+  sc.onerror = () => { note.textContent = "This browser can't play the video (works on iPhone)."; }; document.head.append(sc);
+}
+function fmtRange(a, b) { const o = { hour: "numeric", minute: "2-digit" }; return `${new Date(a * 1000).toLocaleTimeString(undefined, o)} to ${new Date(b * 1000).toLocaleTimeString(undefined, o)}`; }
+function dayLabel(t) { const d = new Date(t * 1000), now = new Date(), y = new Date(Date.now() - 864e5);
+  const full = d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+  return d.toDateString() === now.toDateString() ? `Today – ${full}` : d.toDateString() === y.toDateString() ? `Yesterday – ${full}` : full; }
+const PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
+function cloudView(svc) {
+  const name = svc === "konik" ? "Konik" : "comma connect";
+  const v = makeView(name, "Settings"); v.append(h("h1", {}, name));
+  const hero = h("div", { class: "hero" }); const pairWrap = h("div", {}); const loginWrap = h("div", {});
+  const info = h("div", { class: "card" }); const statsWrap = h("div", {}); const vehWrap = h("div", {}); const drivesWrap = h("div", {}); const localWrap = h("div", {});
+  v.append(hero, pairWrap, loginWrap, statsWrap, vehWrap, h("div", { class: "group-title" }, "Status"), info, drivesWrap, localWrap);
+  const ring = h("div", { class: "cring" }, h("span", { class: "wave" }), h("span", { class: "wave" }), h("span", { class: "core", html: CLOUD_ICON }));
+  const htitle = h("div", { class: "htitle" }), hsub = h("div", { class: "hsub" }), hmeta = h("div", { class: "hmeta" });
+  hero.append(ring, htitle, hsub, hmeta);
+  let remote = null, statsMode = "all", lastSig = "", remoteSig = "";
+  // engaged stretches per cloud drive, loaded as rows scroll into view, two at a time
+  const tlCache = new Map(), tlQ = [], tlWait = new Map(); let tlBusy = 0;
+  const drawTl = (bar, tl) => { if (!tl || !tl.duration) { bar.remove(); return; }
+    bar.replaceChildren(...tl.engaged.map(([a, b]) => h("i", { style: `left:${(a / tl.duration) * 100}%;width:${Math.max(0.6, ((b - a) / tl.duration) * 100)}%` }))); };
+  const tlPump = () => { while (tlBusy < 2 && tlQ.length) { const [bar, name] = tlQ.shift(); if (!bar.isConnected) continue; tlBusy++;
+    if (tlWait.has(name)) { tlWait.get(name).push(bar); tlBusy--; continue; }
+    tlWait.set(name, [bar]);
+    const done = (tl) => { tlCache.set(name, tl); (tlWait.get(name) || []).forEach((b) => (tl ? drawTl(b, tl) : b.remove())); tlWait.delete(name); };
+    api(`/api/timeline?svc=${svc}&route=${encodeURIComponent(name)}`).then(done).catch(() => done(null)).finally(() => { tlBusy--; tlPump(); }); } };
+  const tlObs = "IntersectionObserver" in window ? new IntersectionObserver((ents) => ents.forEach((en) => { if (!en.isIntersecting) return; tlObs.unobserve(en.target); tlQ.push([en.target, en.target.dataset.route]); tlPump(); }), { rootMargin: "200px" }) : null;
+  const infoRow = (t, val, mono) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val" + (mono ? " mono" : ""), style: "max-width:62%;overflow:hidden;text-overflow:ellipsis" }, val || "–"));
+  const loadRemote = async () => { try { remote = await api(`/api/drives?svc=${svc}`); } catch (e) { remote = { ok: false, error: netErr(e) ? "Couldn't reach your C4" : e.message, drives: [] }; } renderRemote(); };
+  async function pairNow() {
+    try { const r = await api("/api/cloud", { action: "pair", service: svc }); window.open(r.url, "_blank"); }
+    catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
+  }
+  function renderPair(c) {
+    const paired = c.paired ? c.paired[svc] : null;
+    if (paired !== false) { pairWrap.replaceChildren(); return; }
+    const site = svc === "konik" ? "stable.konik.ai" : "connect.comma.ai";
+    const b = h("button", { class: "btn" }, `Pair Now`); b.addEventListener("click", pairNow);
+    pairWrap.replaceChildren(h("div", { class: "group-title" }, "Not paired"), h("div", { class: "card" },
+      h("div", { class: "notes" }, `Pair this C4 with your ${name} account to see drives and live status on ${site}.\n\n1. Sign in to ${site} on this phone.\n2. Tap Pair Now below. It opens ${site} with this C4's one-time pairing code (the same as the QR code on the C4).\n3. Confirm in ${site}. This page updates within a few minutes.`),
+      h("div", { style: "padding:0 16px 16px" }, b)));
+  }
+  function renderLogin(c) {
+    const has = !!(c.login && c.login[svc]);
+    if (has && !(remote && remote.ok === false && /login/.test(remote.error || ""))) { loginWrap.replaceChildren(); return; }
+    const site = svc === "konik" ? "stable.konik.ai" : "connect.comma.ai";
+    const ta = h("textarea", { rows: 3, placeholder: `Paste your ${name} login`, style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card2);color:var(--text);font:13px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
+    const save = h("button", { class: "btn" }, "Save Login");
+    save.addEventListener("click", async () => { try { const r = await api("/api/cloud", { action: "token", service: svc, token: ta.value }); toast(ICONS.check, r.message); ta.value = ""; await refreshCloud(); loadRemote(); } catch (e) { toast(ICONS.warn, e.message, true); } });
+    loginWrap.replaceChildren(h("div", { class: "group-title" }, remote && remote.ok === false && has ? `${name} login expired` : `All your ${name} drives`), h("div", { class: "card" },
+      h("div", { class: "notes" }, `${name} lists your cloud drives only to your account. Paste your login once; it stays on the C4 and is never sent anywhere else.\n\n1. On a computer, open ${site} and sign in.\n2. Press F12 → Application → Local storage → https://${site}.\n3. Click the key ai.comma.api.authorization, copy its value, and paste it here.`),
+      h("div", { style: "padding:0 16px 16px" }, ta, save)));
+  }
+  function renderRemote() {
+    const c = cloud || {}; renderLogin(c);
+    const sig = JSON.stringify([remote, statsMode, c.device, (c.konik || {}).dongle_id, (c.comma || {}).dongle_id]); if (sig === remoteSig) return; remoteSig = sig;
+    if (!remote) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "skeleton" }), h("div", { class: "skeleton" })); return; }
+    // stats
+    const st = remote.stats && (remote.stats[statsMode] || remote.stats[statsMode === "all" ? "all" : "week"]);
+    if (st) {
+      const seg = h("div", { class: "seg", style: "margin:0 0 8px;width:160px;margin-left:auto" });
+      for (const [k, l] of [["all", "All"], ["week", "Weekly"]]) { const bt = h("button", { class: k === statsMode ? "sel" : "", style: k === statsMode ? "background:var(--card);border-radius:7px" : "" }, l); bt.addEventListener("click", () => { statsMode = k; renderRemote(); }); seg.append(bt); }
+      const mins = st.minutes || 0;
+      statsWrap.replaceChildren(h("div", { class: "group-title", style: "display:flex;align-items:center" }, "Statistics"), seg, h("div", { class: "card" },
+        infoRow("Distance", `${Math.round((st.distance || 0) * 10) / 10} mi`), infoRow("Time", `${Math.floor(mins / 60)} hr ${mins % 60} min`), infoRow("Drives", String(st.routes ?? "–"))));
+    } else statsWrap.replaceChildren();
+    const latest = (remote.drives || [])[0];
+    const did = svc === "konik" ? (c.konik || {}).dongle_id : (c.comma || {}).dongle_id;
+    vehWrap.replaceChildren(h("div", { class: "group-title" }, "Vehicle info"), h("div", { class: "card" },
+      infoRow("Dongle ID", did, true), infoRow("Vehicle", (c.device || {}).car || (latest && latest.platform), true),
+      infoRow("Branch", (c.device || {}).branch || (latest && latest.git_branch), true), infoRow("Commit", (c.device || {}).commit || (latest && latest.git_commit), true)));
+    if (!remote.ok) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "empty" }, remote.error || "Couldn't load drives")); return; }
+    const localNames = new Set(((cloud || {}).drives || []).map((d) => d.route));
+    const out = [h("div", { class: "group-title" }, "Drives")];
+    let day = "", card = null;
+    if (tlObs) tlObs.disconnect(); // old rows are about to be replaced
+    for (const d of remote.drives) {
+      const dl = dayLabel(d.start); if (dl !== day) { day = dl; card = h("div", { class: "card", style: "margin-bottom:12px" }); out.push(h("div", { style: "font-size:20px;font-weight:700;margin:14px 4px 8px" }, dl), card); }
+      const short = (d.fullname || "").split("|")[1] || d.fullname, onC4 = localNames.has(short);
+      const mins = Math.max(1, Math.round((d.end - d.start) / 60));
+      const play = h("span", { style: "width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:20px;height:20px;display:flex;margin-left:3px" }));
+      const thumb = d.thumb ? h("img", { src: d.thumb, loading: "lazy", alt: "", class: "dthumb", referrerpolicy: "no-referrer" }) : null;
+      if (thumb) thumb.addEventListener("error", () => thumb.remove());
+      const bar = h("div", { class: "ebar", "data-route": d.fullname, "aria-label": "Engaged parts of the drive" });
+      if (tlCache.has(d.fullname)) drawTl(bar, tlCache.get(d.fullname)); else if (tlObs) tlObs.observe(bar); else bar.remove();
+      const r = h("button", { class: "row tap", style: "padding:14px 16px" }, thumb, h("div", { class: "body" }, h("div", { class: "title", style: "font-weight:600" }, fmtRange(d.start, d.end), onC4 ? h("span", { class: "tag green" }, "on C4") : null),
+        h("div", { style: "display:flex;gap:22px;margin-top:8px" }, ...[["Distance", d.distance_mi != null ? `${(Math.round(d.distance_mi * 10) / 10)} mi` : "–"], ["Duration", `${mins} min`]].map(([k, x]) => h("div", {}, h("div", { class: "desc", style: "margin:0" }, k), h("div", { class: "mono", style: "color:var(--text);font-size:14px" }, x)))), bar), play);
+      r.addEventListener("click", () => playVideo(fmtRange(d.start, d.end), onC4 ? `/api/local/${encodeURIComponent(short)}.m3u8` : `/api/video/${svc}/${encodeURIComponent(d.fullname)}.m3u8`));
+      card.append(r);
+    }
+    if (!remote.drives.length) out.push(h("div", { class: "empty" }, "No drives in the last 60 days."));
+    drivesWrap.replaceChildren(...out);
+  }
+  const render = () => {
+    const c = cloud; if (!c) { htitle.textContent = "Loading…"; return; }
+    const sum = cloudSummary(svc, c); const x = svc === "konik" ? c.konik : c.comma;
+    ring.classList.toggle("on", sum.on); ring.lastChild.style.background = sum.on ? "var(--green)" : "#8e8e93";
+    htitle.textContent = sum.on ? "Online" : (svc === "konik" && !x.enabled ? "Backups Off" : "Offline");
+    const paired = c.paired ? c.paired[svc] : null;
+    hsub.textContent = [paired === true ? "Paired" : paired === false ? "Not paired" : "", svc === "comma" ? (x.prime_type > 0 ? "comma prime" : "No prime") : ""].filter(Boolean).join(" · ");
+    hmeta.textContent = x.ping_age != null ? `Last heard ${ageText(x.ping_age)}` : "";
+    renderPair(c); renderLogin(c);
+    const sig = JSON.stringify([c, sum]); if (sig === lastSig) return; lastSig = sig;
+    const rows = [];
+    if (svc === "konik") {
+      const tg = h("button", { class: "sw ctrl" + (x.enabled ? " on" : "") });
+      tg.addEventListener("click", () => {
+        const en = !x.enabled;
+        confirmSheet(en ? "Turn on Konik backups?" : "Turn off Konik backups?", en ? "Konik online status and parked live view turn on, and drives back up on parked Wi-Fi. comma stays connected." : "Drives stop backing up to Konik.",
+          en ? "Turn On" : "Turn Off", async () => { try { const r = await api("/api/cloud", { action: "konik_backups", enabled: en }); toast(ICONS.check, r.message); refreshCloud(); } catch (e) { toast(ICONS.warn, e.message, true); } });
+      });
+      rows.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Konik Backups"), h("div", { class: "desc" }, "Back up drives on parked Wi-Fi")), tg));
+      rows.push(infoRow("Upload status", x.upload_status));
+      if (x.current && x.current.path) {
+        const pct = Math.round((x.current.progress || 0) * 100);
+        rows.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Uploading now"), h("div", { class: "desc mono" }, x.current.path),
+          h("div", { class: "minibar" }, h("i", { style: `width:${pct}%` }))), h("div", { class: "val" }, `${pct}%`)));
+      }
+    } else {
+      rows.push(infoRow("Upload while driving", x.onroad_uploads ? "On" : "Off"));
+    }
+    if (c.login && c.login[svc]) { const lo = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--red)" }, `Remove ${name} login`)));
+      lo.addEventListener("click", () => confirmSheet(`Remove ${name} login?`, "Cloud drives stop showing until you paste it again.", "Remove", async () => { await api("/api/cloud", { action: "token", service: svc, token: "" }).catch(() => {}); refreshCloud(); loadRemote(); }));
+      rows.push(lo); }
+    info.replaceChildren(...rows);
+    // drives still on the C4, with upload progress
+    const ds = c.drives || [];
+    const lc = h("div", { class: "card" });
+    for (const d of ds) {
+      const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
+      const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)),
+        h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), h("div", { class: "minibar" + (done ? " done" : "") }, h("i", { style: `width:${Math.round(p.pct * 100)}%` }))), chip);
+      r.addEventListener("click", () => playVideo(fmtWhen(d.start), `/api/local/${encodeURIComponent(d.route)}.m3u8`));
+      lc.append(r);
+    }
+    const up = ds.filter((d) => { const p = driveProgress(svc, d); return p.total && p.done >= p.total; }).length;
+    localWrap.replaceChildren(h("div", { class: "group-title" }, `On this C4 · ${up} of ${ds.length} ${svc === "konik" ? "backed up" : "uploaded"}`), ds.length ? lc : h("div", { class: "empty" }, "No drives on the C4."),
+      h("div", { class: "group-desc" }, "Tap to play straight from the C4 (works on its hotspot without internet)."));
+    renderRemote();
+  };
+  cloudListeners.add(render); render();
+  const loop = async () => { if (!v.isConnected) { cloudListeners.delete(render); return; } if (!document.hidden) await refreshCloud(); setTimeout(loop, 3000); };
+  if (pushView(v, [], `#/c/${svc}`)) { loop(); loadRemote(); } else cloudListeners.delete(render);
+}
+
+// ---------- network ----------
+let net = null; const netListeners = new Set();
+async function refreshNet() { try { net = await api("/api/network"); netListeners.forEach((f) => f()); } catch (e) {} }
+const WIFI_ICON = P('<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>');
+const CELL_ICON = P('<path d="M4 20v-3M9 20v-7M14 20V9M19 20V4"/>');
+function fmtB(b) { if (b == null || b < 0) return "–"; if (b < 1e6) return `${Math.round(b / 1e3)} KB`; if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`; return `${(b / 1e9).toFixed(2)} GB`; }
+function barsEl(q) { const n = q == null ? 0 : Math.max(0, Math.min(4, Math.round(q / 25))); return h("span", { class: "bars" }, [5, 8, 11, 14].map((ht, i) => h("i", { class: i < n ? "on" : "", style: `height:${ht}px` }))); }
+function usageSum(days, pred) { let t = [0, 0, 0, 0]; for (const [d, r] of Object.entries(days || {})) if (pred(d)) t = t.map((x, i) => x + (r[i] || 0)); return t; }
+function chartSvg(days, today, onPick) {
+  const n = 14, list = [];
+  const base = new Date(today + "T12:00:00");
+  for (let i = n - 1; i >= 0; i--) { const d = new Date(base - i * 864e5); const k = d.toISOString().slice(0, 10); list.push({ k, d, r: days[k] || [0, 0, 0, 0] }); }
+  const max = Math.max(1, ...list.map((x) => x.r[0] + x.r[1]));
+  const W = 320, H = 150, pad = 18, bw = (W - 8) / n;
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const mk = (tag, a) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
+  list.forEach((x, i) => {
+    const total = x.r[0] + x.r[1], hRx = (x.r[1] / max) * (H - pad - 6), hTx = (x.r[0] / max) * (H - pad - 6);
+    const gx = 4 + i * bw + bw * 0.18, w = bw * 0.64, y0 = H - pad;
+    const g = mk("g", { style: "cursor:pointer" });
+    g.append(mk("rect", { x: 4 + i * bw, y: 0, width: bw, height: H, fill: "transparent" }));
+    if (total > 0) {
+      g.append(mk("rect", { x: gx, y: y0 - hRx, width: w, height: Math.max(hRx, 0.5), rx: 2, fill: "var(--accent)" }));
+      g.append(mk("rect", { x: gx, y: y0 - hRx - hTx - (hTx > 0 ? 1.5 : 0), width: w, height: Math.max(hTx, hTx > 0 ? 1 : 0), rx: 2, fill: "#bf5af2" }));
+    } else g.append(mk("rect", { x: gx, y: y0 - 1.5, width: w, height: 1.5, rx: 1, fill: "var(--track)" }));
+    const t = mk("text", { x: gx + w / 2, y: H - 4, "text-anchor": "middle", "font-size": 9, fill: x.k === today ? "var(--text)" : "var(--sub)", "font-weight": x.k === today ? 700 : 400 });
+    t.textContent = x.d.toLocaleDateString(undefined, { weekday: "narrow" }); g.append(t);
+    g.addEventListener("click", () => onPick(x));
+    svg.append(g);
+  });
+  return { svg, list };
+}
+async function netAction(op, value) {
+  try { const r = await api("/api/network", { op, value }); toast(ICONS.check, r.message); setTimeout(refreshNet, 1500); setTimeout(refreshNet, 4000); }
+  catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4 (it may be restarting the hotspot)" : e.message, true); }
+}
+function passwordSheet(current, warn) {
+  const inp = h("input", { type: "password", value: current, autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: 63,
+    style: "width:100%;border:0;outline:0;border-radius:10px;padding:12px;background:var(--card);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text" });
+  const show = h("button", { style: "color:var(--accent);font-size:15px;margin:8px 4px" }, "Show");
+  show.addEventListener("click", () => { inp.type = inp.type === "password" ? "text" : "password"; show.textContent = inp.type === "password" ? "Show" : "Hide"; });
+  const save = h("button", { class: "btn" }, "Save Password");
+  save.addEventListener("click", () => { const v = inp.value; if (v.length < 8 || v.length > 63) return toast(ICONS.warn, "Password must be 8-63 characters", true); if (v === current) return closeSheet(); closeSheet(); netAction("password", v); });
+  openSheet(h("div", {}, h("div", { class: "stitle" }, "Hotspot Password"), h("div", { class: "sdesc" }, warn), inp, show, save));
+}
+function networkView() {
+  const v = makeView("Network", "Settings"); v.append(h("h1", {}, "Network"));
+  const hero = h("div", { class: "hero" }); v.append(hero);
+  const usageWrap = h("div", {}); v.append(h("div", { class: "group-title" }, "SIM Data"), usageWrap);
+  const cellCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Cellular"), cellCard);
+  // Cellular Metered / Roaming switches from the schema
+  const fns = [];
+  for (const p of schema.panels) for (const sec of p.sections || []) if (sec.id === "network") { const b = sectionBlock({ ...sec, title: "Cellular Settings" }, [], p.label, false); v.append(b.el); fns.push(...b.fns); }
+  const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi & Hotspot"), wifiCard);
+  v.append(h("div", { class: "group-desc" }, "SIM data counts everything over the C4's cellular link, including phones on its hotspot. Totals are kept on the C4 from when this app was installed."));
+  let picked = null, lastSig = "";
+  const row = (t, val, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), extra || null, h("div", { class: "val" }, val ?? "–"));
+  const render = () => {
+    const x = net; if (!x) { hero.replaceChildren(h("div", { class: "spinner" })); return; }
+    const sig = JSON.stringify([x, picked && picked.k]); if (sig === lastSig) return; lastSig = sig;
+    const c = x.cell || {};
+    const kind = x.wifi.connected ? "wifi" : c.connected ? "cell" : "none";
+    const ring = h("div", { class: "cring" + (kind !== "none" ? " on" : "") }, h("span", { class: "wave" }), h("span", { class: "wave" }),
+      h("span", { class: "core", style: `background:${kind === "wifi" ? "var(--accent)" : kind === "cell" ? "var(--green)" : "#8e8e93"}`, html: kind === "wifi" ? WIFI_ICON : CELL_ICON }));
+    hero.replaceChildren(ring, h("div", { class: "htitle" }, kind === "wifi" ? x.wifi.ssid : kind === "cell" ? `${c.operator || "Cellular"}` : "No Connection"),
+      h("div", { class: "hsub" }, kind === "wifi" ? "Wi-Fi" + (c.connected ? ` · cellular standby (${c.operator || "SIM"})` : "") : kind === "cell" ? `${(c.network_type || "").toUpperCase()} · ${c.band || ""}` : ""),
+      h("div", { class: "hmeta" }, x.hotspot.on ? `Hotspot on · ${x.hotspot.clients} device${x.hotspot.clients === 1 ? "" : "s"} connected` : ""));
+    // usage
+    const days = x.usage || {}, month = x.today.slice(0, 7);
+    const td = usageSum(days, (d) => d === x.today), mo = usageSum(days, (d) => d.startsWith(month));
+    const stat = (k, t) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, fmtB(t[0] + t[1])),
+      h("div", { class: "d" }, h("b", { class: "dn" }, "↓ "), fmtB(t[1]), "  ", h("b", { class: "up" }, "↑ "), fmtB(t[0])),
+      h("div", { class: "d" }, `Driving ${fmtB(t[2] + t[3])}`));
+    const cap = h("div", { class: "cap" });
+    const ch = chartSvg(days, x.today, (d) => { picked = d; cap.textContent = `${d.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ↓ ${fmtB(d.r[1])}  ↑ ${fmtB(d.r[0])}`; });
+    const sel = picked ? ch.list.find((y) => y.k === picked.k) : ch.list[ch.list.length - 1];
+    cap.textContent = `${sel.k === x.today ? "Today" : sel.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ↓ ${fmtB(sel.r[1])}  ↑ ${fmtB(sel.r[0])}`;
+    usageWrap.replaceChildren(h("div", { class: "bigstats" }, stat("Today", td), stat(new Date(x.today + "T12:00:00").toLocaleDateString(undefined, { month: "long" }), mo)),
+      h("div", { class: "chart" }, ch.svg, cap, h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--accent)" }), "Download"), h("span", {}, h("i", { style: "background:#bf5af2" }), "Upload"))));
+    // cellular
+    const temp = Array.isArray(c.temperatures) && c.temperatures.length ? `${Math.round(Math.max(...c.temperatures))} °C` : "–";
+    cellCard.replaceChildren(
+      row("Status", c.connected ? "Connected" : (c.state ? c.state.toLowerCase() : "No SIM / modem")),
+      row("Carrier", c.operator || "–"),
+      row("Network", c.network_type ? `${c.network_type.toUpperCase()}${c.band ? " · " + c.band.replace(/^LTE /, "") : ""}` : "–"),
+      row("Signal", c.signal_quality != null ? `${c.signal_quality}%` : "–", c.signal_quality != null ? barsEl(c.signal_quality) : null),
+      row("Registration", c.registration ? (c.registration === "home" ? "Home" : c.registration[0].toUpperCase() + c.registration.slice(1)) : "–"),
+      row("Since connect", x.cell_bytes[0] >= 0 ? `↓ ${fmtB(x.cell_bytes[1])}  ↑ ${fmtB(x.cell_bytes[0])}` : "–"),
+      row("Modem temperature", temp));
+    const t = x.tether;
+    const kids = [row("Wi-Fi", x.wifi.connected ? x.wifi.ssid : "Not connected"),
+      row("Wi-Fi data since boot", x.wifi.rx >= 0 ? `↓ ${fmtB(x.wifi.rx)}  ↑ ${fmtB(x.wifi.tx)}` : "–")];
+    if (t) {
+      const drop = "If this phone is connected through the C4's hotspot, it disconnects for a moment.";
+      const sw = h("button", { class: "sw ctrl" + (t.active ? " on" : "") });
+      sw.addEventListener("click", () => { const on = !t.active;
+        const go = () => netAction("tethering", on);
+        on ? go() : confirmSheet("Turn off the hotspot?", "Phones and devices on the C4's hotspot lose their connection.", "Turn Off", go); });
+      kids.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Hotspot"), h("div", { class: "desc" }, t.active ? `${t.ssid} · ${x.hotspot.clients} connected` : "Share the C4's internet over Wi-Fi")), sw));
+      const seg = h("div", { class: "seg ctrl", style: "margin-top:10px" });
+      for (const [val, lab] of [["bg", "2.4 GHz"], ["a", "5 GHz"]]) { const bt = h("button", { class: t.band === val ? "sel" : "", style: t.band === val ? "background:var(--card);border-radius:7px" : "" }, lab);
+        bt.addEventListener("click", () => { if (t.band !== val) confirmSheet(`Move the hotspot to ${lab}?`, `${drop} Some older devices can't see 5 GHz.`, "Change Band", () => netAction("band", val)); }); seg.append(bt); }
+      kids.push(h("div", { class: "row vertical" }, h("div", { class: "body" }, h("div", { class: "title" }, "Hotspot band")), seg));
+      const pw = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Hotspot password")), h("div", { class: "val mono" }, "••••••••"), h("span", { class: "chev", html: CHEV }));
+      pw.addEventListener("click", () => passwordSheet(t.password || "", drop));
+      kids.push(pw);
+      if (x.wifi.connected) {
+        const ms = h("div", { class: "seg ctrl", style: "margin-top:10px" });
+        for (const [val, lab] of [[0, "Default"], [1, "Metered"], [2, "Unmetered"]]) { const bt = h("button", { class: t.metered === val ? "sel" : "", style: t.metered === val ? "background:var(--card);border-radius:7px" : "" }, lab);
+          bt.addEventListener("click", () => { if (t.metered !== val) netAction("metered", val); }); ms.append(bt); }
+        kids.push(h("div", { class: "row vertical" }, h("div", { class: "body" }, h("div", { class: "title" }, `Usage on ${x.wifi.ssid}`), h("div", { class: "desc" }, "Metered Wi-Fi skips big uploads, like cellular")), ms));
+      }
+    } else kids.push(row("Hotspot", x.hotspot.on ? `On · ${x.hotspot.clients} connected` : "Off"));
+    wifiCard.replaceChildren(...kids);
+  };
+  netListeners.add(render); render();
+  const loop = async () => { if (!v.isConnected) { netListeners.delete(render); return; } if (!document.hidden) await refreshNet(); setTimeout(loop, 3000); };
+  if (pushView(v, fns, "#/n/net")) loop(); else netListeners.delete(render);
+}
+
+
+
+
+// ---------- device health (header pill + sheet) ----------
+const DI = {
+  temp: P('<path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/>'),
+  volt: P('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
+  cpu: P('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'),
+  gpu: P('<rect x="2" y="7" width="20" height="10" rx="2"/><circle cx="8" cy="12" r="2"/><path d="M14 10h4M14 14h4"/>'),
+  mem: P('<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 7v10M11 7v10M15 7v10M3 20h18"/>'),
+  disk: P('<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>'),
+  fan: P('<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s2 5-2 7M14 12c4 0 7 1 7 4s-5 2-7-2M12 14c0 4-1 7-4 7s-2-5 2-7M10 12c-4 0-7-1-7-4s5-2 7 2"/>'),
+  power: P('<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/>'),
+  key: P('<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17 6l3 3M14 9l2 2"/>'),
+};
+const lvl = (v, warn, bad) => (v == null ? "var(--sub)" : v >= bad ? "var(--red)" : v >= warn ? "var(--orange)" : "var(--green)");
+// under 7 V = powered over USB (bench), not the car battery: no low-battery color
+const voltColor = (v) => (v == null || v < 7 ? "var(--sub)" : v < 11.8 ? "var(--red)" : v < 12.2 ? "var(--orange)" : "var(--green)");
+function devicePill() {
+  const t = h("span", {}), vv = h("span", {});
+  const el = h("button", { class: "dpill", "aria-label": "Device status" }, t, vv);
+  el.addEventListener("click", deviceSheet);
+  const upd = () => {
+    const d = state.device;
+    t.replaceChildren(h("span", { html: DI.temp, style: `color:${lvl(d && d.temp, 70, 85)};display:flex` }), d ? `${d.temp}°` : "–");
+    vv.replaceChildren(h("span", { html: DI.volt, style: `color:${voltColor(d && d.voltage)};display:flex` }), d && d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–");
+  };
+  return { el, upd };
+}
+let devSheetUpd = null;
+function deviceSheet() {
+  const grid = h("div", { class: "tiles" });
+  const note = h("div", { class: "sdesc", style: "margin-top:12px" });
+  const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
+  const rb = h("button", { class: "btn secondary" }, "Restart C4"), po = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Power Off");
+  const pnote = h("div", { class: "sdesc", style: "margin-top:8px;text-align:center" });
+  rb.addEventListener("click", () => confirmSheet("Restart the C4?", "openpilot stops and starts again in about a minute.", "Restart", () => power("reboot")));
+  po.addEventListener("click", () => confirmSheet("Power off the C4?", "To turn it back on, unplug it and plug it back in.", "Power Off", () => power("poweroff")));
+  const tile = (icon, k, val, pct, color) => h("div", { class: "tile" }, h("div", { class: "tk" }, h("span", { html: icon, style: `display:flex;color:${color}` }), k),
+    h("div", { class: "tv" }, val), pct != null ? h("div", { class: "bar" }, h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%;background:${color}` })) : null);
+  devSheetUpd = () => {
+    const parked = !!state.values.IsOffroad; rb.disabled = po.disabled = !parked;
+    pnote.textContent = parked ? "" : "Turn the car off to restart or power off.";
+    const d = state.device;
+    if (!d) { grid.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "Waiting for the C4…")); return; }
+    const used = 100 - d.storage_free, thermal = (d.thermal || "").replace(/^\w/, (c) => c.toUpperCase());
+    grid.replaceChildren(
+      tile(DI.temp, "Temperature", `${d.temp} °C`, (d.temp / 100) * 100, lvl(d.temp, 70, 85)),
+      tile(DI.volt, d.voltage != null && d.voltage < 7 ? "Supply (USB)" : "Car battery", d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–", null, voltColor(d.voltage)),
+      tile(DI.cpu, "CPU", `${d.cpu ?? "–"}%`, d.cpu, lvl(d.cpu, 75, 90)),
+      tile(DI.gpu, "GPU", `${d.gpu}%`, d.gpu, lvl(d.gpu, 80, 95)),
+      tile(DI.mem, "Memory", `${d.mem}%`, d.mem, lvl(d.mem, 80, 92)),
+      tile(DI.disk, "Storage used", `${used}%`, used, lvl(used, 80, 92)),
+      tile(DI.fan, "Fan", `${d.fan}%`, d.fan, "var(--accent)"),
+      tile(DI.power, "Power draw", `${d.power_w} W`, null, "var(--accent)"));
+    note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
+  };
+  updaters.add(devSheetUpd); devSheetUpd();
+  openSheet(h("div", {}, h("div", { class: "stitle" }, "Device"), h("div", { class: "sdesc" }, "Live from your C4"), grid, note, rb, po, pnote));
+  const s = $("#sheet"); const off = () => { if (!s.classList.contains("show")) { updaters.delete(devSheetUpd); devSheetUpd = null; } else setTimeout(off, 500); }; setTimeout(off, 600);
+}
+
+// ---------- diagnostics ----------
+function logsView() {
+  const v = makeView("Diagnostics", "Settings"); v.append(h("h1", {}, "Diagnostics"));
+  const procWrap = h("div", {}), errWrap = h("div", {});
+  v.append(procWrap, errWrap);
+  let lg = null, sig = "";
+  const load = async () => { try { lg = await api("/api/logs"); } catch (e) { if (!lg) lg = { error: netErr(e) ? "Couldn't reach your C4" : e.message }; } render(); };
+  const line = (t, d, val, color) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title", style: color ? `color:${color}` : "" }, t), d ? h("div", { class: "desc" }, d) : null), val != null ? h("div", { class: "val" }, val) : null);
+  function errSheet(e) {
+    openSheet(h("div", {}, h("div", { class: "stitle" }, e.module || "Error"), h("div", { class: "sdesc" }, `${e.level || "ERROR"} · ${e.t ? ageText(Date.now() / 1000 - e.t) : "time unknown"}${e.count > 1 ? ` · ${e.count}× in a row` : ""}`),
+      h("pre", { class: "logpre" }, [e.msg, e.exc].filter(Boolean).join("\n\n"))));
+  }
+  function render() {
+    const s2 = JSON.stringify(lg); if (s2 === sig) return; sig = s2;
+    if (lg.error) { procWrap.replaceChildren(h("div", { class: "empty" }, lg.error)); errWrap.replaceChildren(); return; }
+    const running = lg.procs.filter((p) => p.running).length;
+    const rows = !lg.procs_live ? [line("Process list unavailable", "openpilot's manager isn't reporting")]
+      : lg.down.length ? lg.down.map((p) => line(p.name, "Should be running but stopped", `exit ${p.exit}`, "var(--red)"))
+      : [line("Everything is running", lg.offroad ? "Parked: driving processes start with the car" : "", `${running} running`, "var(--green)")];
+    procWrap.replaceChildren(h("div", { class: "group-title" }, lg.down.length ? `Stopped processes · ${lg.down.length}` : "Processes"), h("div", { class: "card" }, ...rows));
+    const errs = lg.errors.map((e) => {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, e.module || "openpilot", e.count > 1 ? h("span", { class: "tag" }, `${e.count}×`) : null),
+        h("div", { class: "desc", style: "-webkit-line-clamp:2" }, e.msg || (e.exc || "").split("\n").pop())), h("div", { class: "val", style: "font-size:13px" }, e.t ? ageText(Date.now() / 1000 - e.t) : ""));
+      r.addEventListener("click", () => errSheet(e)); return r;
+    });
+    errWrap.replaceChildren(h("div", { class: "group-title" }, "Recent errors"), errs.length ? h("div", { class: "card" }, ...errs) : h("div", { class: "empty" }, "No errors in the recent logs."));
+  }
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 5000); };
+  if (pushView(v, [], "#/d/logs")) loop();
+}
+
+// ---------- driving models ----------
+const STAR = (on) => `<svg viewBox="0 0 24 24" fill="${on ? "#ffd60a" : "none"}" stroke="${on ? "#ffd60a" : "currentColor"}" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>`;
+function modelsView(panel) {
+  const v = makeView("Models", "Settings"); v.append(h("h1", {}, "Models"));
+  const hero = h("div", { class: "hero" }); const srcWrap = h("div", {}); const tools = h("div", { class: "card" });
+  v.append(hero, srcWrap, h("div", { class: "group-title" }, "Model list"), tools);
+  const fns = [];
+  for (const sec of (panel && panel.sections) || []) { const b = sectionBlock(sec, [], panel.label, false); v.append(b.el); fns.push(...b.fns); }
+  let ms = null, lastSig = "";
+  const load = async () => { try { ms = await api("/api/models"); render(); } catch (e) { if (!ms) hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  const act = async (body) => { try { const r = await api("/api/models", body); toast(ICONS.check, r.message); load(); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
+  function chooser(src) {
+    const favs = new Set(ms.favorites);
+    const folders = {};
+    for (const b of src.bundles) (folders[b.folder || "Other"] = folders[b.folder || "Other"] || []).push(b);
+    const order = Object.keys(folders).sort((a, b) => Math.max(...folders[b].map((x) => x.index)) - Math.max(...folders[a].map((x) => x.index)));
+    const favList = src.bundles.filter((b) => favs.has(b.ref));
+    const rowFor = (b) => {
+      const star = h("button", { html: STAR(favs.has(b.ref)), style: "width:26px;height:26px;flex:none;color:var(--sub)" });
+      star.addEventListener("click", (e) => { e.stopPropagation(); favs.has(b.ref) ? favs.delete(b.ref) : favs.add(b.ref); star.innerHTML = STAR(favs.has(b.ref)); act({ action: "favorite", ref: b.ref }); });
+      const sel = src.selected && src.selected.ref === b.ref;
+      const r = h("button", { class: "row tap" + (sel ? " sel" : "") }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, b.name)), star, h("span", { class: "check", html: ICONS.check }));
+      r.addEventListener("click", () => { if (sel) return closeSheet(); closeSheet(); setTimeout(() => confirmSheet(`Use ${b.name}?`, `${src.label.replace(/s$/, "")} downloads now and drives from the next start.`, "Download", () => act({ action: "select", source: src.source, ref: b.ref })), 300); });
+      return r;
+    };
+    const def = h("button", { class: "row tap" + (!src.selected ? " sel" : "") }, h("div", { class: "body" }, h("div", { class: "title" }, `${src.default || "Default"} (Default)`)), h("span", { class: "check", html: ICONS.check }));
+    def.addEventListener("click", () => { closeSheet(); if (src.selected) act({ action: "default", source: src.source }); });
+    const body = [h("div", { class: "card" }, def)];
+    if (favList.length) body.push(h("div", { class: "group-title" }, "★ Favorites"), h("div", { class: "card" }, favList.sort((a, b) => b.index - a.index).map(rowFor)));
+    for (const f of order) {
+      const list = h("div", { class: "card", hidden: true }, folders[f].sort((a, b) => b.index - a.index).map(rowFor));
+      const head = h("button", { class: "row tap", style: "margin-top:10px;background:var(--card);border-radius:12px" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-weight:600" }, f), h("div", { class: "desc" }, `${folders[f].length} model${folders[f].length > 1 ? "s" : ""}`)), h("span", { class: "chev", html: CHEV }));
+      head.addEventListener("click", () => { list.hidden = !list.hidden; head.querySelector(".chev").style.transform = list.hidden ? "" : "rotate(90deg)"; });
+      body.push(head, list);
+    }
+    if (!src.bundles.length) body.push(h("div", { class: "empty" }, "No models listed yet. Refresh the list on Wi-Fi."));
+    openSheet(h("div", {}, h("div", { class: "stitle" }, src.label), h("div", { class: "sdesc" }, "Tap a folder, then a model. ★ adds it to favorites."), ...body));
+  }
+  function render() {
+    const sig = JSON.stringify(ms); if (sig === lastSig) return; lastSig = sig;
+    const act0 = ms.sources.find((x) => x.active) || ms.sources[0];
+    const p = ms.progress, dl = ms.downloading;
+    const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#bf5af2,#5e5ce6)", html: ICONS.models }),
+      h("div", { class: "htitle" }, act0.selected ? act0.selected.name : `${act0.default} (Default)`), h("div", { class: "hsub" }, `Driving now · ${act0.label.replace(/s$/, "").toLowerCase()}`)];
+    if (dl) {
+      const name = (p && p.ref === dl && p.name) || (ms.sources.flatMap((x) => x.bundles).find((b) => b.ref === dl) || {}).name || "model";
+      const frac = p && p.ref === dl ? p.progress : 0;
+      const cancel = h("button", { class: "btn secondary" }, "Cancel Download"); cancel.addEventListener("click", () => act({ action: "cancel" }));
+      const paused = !!(p && p.paused) || !ms.offroad;
+      kids.push(h("div", { class: "hmeta" }, paused ? `${name} · paused at ${Math.round(frac * 100)}% · resumes when the car is off` : `Downloading ${name} · ${Math.round(frac * 100)}%`),
+        h("div", { class: "progress" }, h("i", { style: frac > 0 || paused ? `width:${Math.round(frac * 100)}%;animation:none;transform:none${paused ? ";background:var(--sub)" : ""}` : "" })), cancel);
+    }
+    if (!ms.offroad) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "Park and turn the car off to change models."));
+    hero.replaceChildren(...kids);
+    srcWrap.replaceChildren(...ms.sources.map((src) => {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, src.label, src.active ? h("span", { class: "tag green" }, "driving") : null),
+        h("div", { class: "desc" }, src.selected ? src.selected.name : `${src.default || "Default"} (Default)`)), h("div", { class: "val" }, `${src.bundles.length}`), h("span", { class: "chev", html: CHEV }));
+      r.addEventListener("click", () => chooser(src));
+      return h("div", {}, h("div", { class: "group-title" }, src.label), h("div", { class: "card" }, r));
+    }));
+    const refresh = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Refresh model list")));
+    refresh.addEventListener("click", () => act({ action: "refresh" }));
+    const clear = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--red)" }, "Clear downloaded models")));
+    clear.addEventListener("click", () => confirmSheet("Clear downloaded models?", "Deletes downloaded models from the C4. The selected model downloads again when needed.", "Clear", () => act({ action: "clear_cache" })));
+    tools.replaceChildren(refresh, clear);
+  }
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, ms && ms.downloading ? 1500 : 4000); };
+  if (pushView(v, fns, "#/p/models")) loop();
+}
+
+// ---------- vehicle ----------
+function vehicleView() {
+  const v = makeView("Vehicle", "Settings"); v.append(h("h1", {}, "Vehicle"));
+  const hero = h("div", { class: "hero" }); const carCard = h("div", { class: "card" }); const capCard = h("div", { class: "card" });
+  v.append(hero, h("div", { class: "group-title" }, "Car"), carCard, h("div", { class: "group-title" }, "What this car supports"), capCard);
+  const fns = [];
+  let veh = null;
+  const load = async () => { try { veh = await api("/api/vehicle"); render(); } catch (e) { hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  const act = async (body) => { try { const r = await api("/api/vehicle", body); toast(ICONS.check, r.message); load(); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
+  function picker() {
+    const q = h("input", { type: "search", placeholder: "Search make, model or year", autocomplete: "off", style: "width:100%;border:0;outline:0;border-radius:10px;padding:10px 12px;background:var(--card);color:var(--text);font:inherit;margin-bottom:12px;-webkit-user-select:text;user-select:text" });
+    const list = h("div", {});
+    const draw = () => {
+      const t = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const hits = veh.cars.filter((c) => { const hay = `${c.name} ${c.make} ${c.model} ${c.platform} ${(c.year || []).join(" ")}`.toLowerCase(); return t.every((w) => hay.includes(w)); }).slice(0, 120);
+      const groups = {};
+      for (const c of hits) (groups[c.make] = groups[c.make] || []).push(c);
+      list.replaceChildren(...Object.entries(groups).map(([make, cs]) => h("div", {}, h("div", { class: "group-title" }, make), h("div", { class: "card" }, cs.map((c) => {
+        const r = h("button", { class: "row tap" + (c.name === veh.selected ? " sel" : "") }, h("div", { class: "body" }, h("div", { class: "title" }, c.name), h("div", { class: "desc mono" }, c.platform)), h("span", { class: "check", html: ICONS.check }));
+        r.addEventListener("click", () => { closeSheet(); setTimeout(() => confirmSheet(`Use ${c.name}?`, veh.offroad ? "openpilot treats the car as this model from now on. Use it only if the car isn't recognized." : "Takes effect when the car is turned off.", "Use This Car", () => act({ action: "set", name: c.name })), 300); });
+        return r;
+      })))), hits.length ? null : h("div", { class: "empty" }, "No cars match."));
+    };
+    q.addEventListener("input", draw); draw();
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Select your car"), h("div", { class: "sdesc" }, "Only needed if the car isn't recognized automatically"), q, list));
+    setTimeout(() => q.focus(), 350);
+  }
+  function render() {
+    const x = veh, c = x.caps || {};
+    const name = x.selected || x.detected || "No car detected yet";
+    hero.replaceChildren(h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff6b22,#ff9f0a)", html: ICONS.vehicle }),
+      h("div", { class: "htitle" }, name), h("div", { class: "hsub" }, x.selected ? `Selected manually · ${x.selected_platform}` : x.detected ? "Detected automatically" : "Drive once to detect the car"));
+    const pick = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, x.selected ? "Change car" : "Select car manually")), h("div", { class: "val" }, x.selected ? "" : "Auto"), h("span", { class: "chev", html: CHEV }));
+    pick.addEventListener("click", picker);
+    const rows = [h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Detected")), h("div", { class: "val mono" }, x.detected || "–")), pick];
+    if (x.selected) { const clr = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Use detected car")));
+      clr.addEventListener("click", () => confirmSheet("Use the detected car?", "openpilot goes back to recognizing the car by itself.", "Use Detected", () => act({ action: "clear" }))); rows.push(clr); }
+    carCard.replaceChildren(...rows);
+    const yes = (b) => h("span", { class: "tag " + (b ? "green" : "") }, b ? "Yes" : "No");
+    const cap = (t, b) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), yes(!!b));
+    capCard.replaceChildren(cap("openpilot gas & brake (alpha)", c.alpha_long_available || c.has_longitudinal_control), cap("Using openpilot gas & brake now", c.has_longitudinal_control && !c.stock_longitudinal),
+      cap("Blind spot monitoring", c.has_bsm), cap("Stop and go", c.has_stop_and_go), cap("Car's own speed limit", c.has_speed_limit),
+      h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Steering control")), h("div", { class: "val" }, c.steer_control_type || "–")));
+  }
+  // the car brand's settings, wherever the C4 menu keeps them
+  const brand = (state.caps.brand || "").toLowerCase();
+  if (brand) {
+    for (const p of schema.panels) for (const sec of p.sections || [])
+      if ((sec.title || "").toLowerCase() === brand) { const b = sectionBlock({ ...sec, title: `${sec.title} settings` }, [], p.label, false); v.append(b.el); fns.push(...b.fns); }
+    const vs = (schema.vehicle_settings || {})[brand];
+    if (vs) { const b = sectionBlock({ items: vs.items || [], title: vs.title, description: vs.description }, [], "Vehicle", false); v.append(b.el); fns.push(...b.fns); }
+  }
+  if (pushView(v, fns, "#/x/vehicle")) load();
+}
+
+// ---------- boot ----------
+async function boot() {
+  const st = $("#stack"); st.replaceChildren(h("div", { class: "view", style: "padding-top:calc(env(safe-area-inset-top) + 60px)" },
+    h("h1", {}, "C4"), ...Array.from({ length: 7 }, () => h("div", { class: "skeleton" }))));
+  try {
+    const [sc, s] = await Promise.all([api("/api/schema"), api("/api/state")]);
+    schema = sc; state = s; setOnline(true);
+    (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
+  } catch (e) {
+    st.replaceChildren(h("div", { class: "view" }, h("div", { class: "empty", style: "padding-top:40vh" }, "Can't reach your C4.", h("br"), h("small", {}, "Join its hotspot or the same Wi-Fi. Retrying…"))));
+    setTimeout(boot, 3000); return;
+  }
+  const deep = location.hash || "";
+  st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
+  const hm = home();
+  hm.v.classList.remove("off");
+  st.append(hm.v); stack.push({ el: hm.v, fns: hm.fns }); hm.fns.forEach((f) => { updaters.add(f); f(null); });
+  history.replaceState({ depth: 1 }, "", location.pathname);
+  // restore deep link
+  const m = deep.match(/^#\/(p|v|c|n|x|d)\/(\w+)/);
+  if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }
+  if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
+  if (m && m[1] === "n") networkView();
+  if (m && m[1] === "x") vehicleView();
+  if (m && m[1] === "d") logsView();
+  if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
+  poll();
+}
+boot();
+</script>
+</body>
+</html>

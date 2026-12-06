@@ -173,6 +173,7 @@ procs = [
   PythonProcess("konik_uploader", "openpilot.system.loggerd.konik", konik_uploads_ready),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", uploader_ready),
   PythonProcess("statsd", "openpilot.sunnypilot.system.statsd", always_run),
+  PythonProcess("settings_web", "openpilot.system.settings_web.settings_web", always_run),
 
   # debug procs
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),
