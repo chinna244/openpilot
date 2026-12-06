@@ -13,10 +13,12 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from glob import glob
+from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -366,6 +368,78 @@ class Jetlink:
 
 
 JETLINK = Jetlink()
+
+
+# ---------- wake / release: the same hold as the PC's `jetlink wake` / `jetlink release` ----------
+REPO = Path(__file__).resolve().parents[3]
+HOLD_SCRIPT = REPO / "jetlink_repo" / "scripts" / "comma" / "jetlink_hold.py"
+HOLD_PATTERN = "[j]etlink_hold.py"  # ours and one started from the PC; the [j] keeps pgrep/pkill off themselves
+HOLD_SECS = 600
+# the loan keeps modeld off the Jetson, so the hold's child ends it as soon as the car goes onroad
+UNTIL_ONROAD = """import sys, time
+from openpilot.common.params import Params
+p, end = Params(), time.monotonic() + float(sys.argv[1])
+while time.monotonic() < end and p.get_bool('IsOffroad'):
+  time.sleep(1)
+"""
+
+
+class Hold:
+  def __init__(self):
+    self.lock = threading.Lock()
+    self.proc: subprocess.Popen | None = None
+    self.until = 0.0
+
+  def _ours(self) -> bool:
+    return self.proc is not None and self.proc.poll() is None
+
+  def state(self) -> dict:
+    with self.lock:
+      ours = self._ours()
+      running = ours or subprocess.run(["pgrep", "-f", HOLD_PATTERN], capture_output=True).returncode == 0
+    usb = ""
+    for f in glob("/sys/class/udc/*/state"):
+      try:
+        usb = open(f).read().strip()
+      except OSError:
+        pass
+    return {"running": running, "left": max(0, round(self.until - time.monotonic())) if ours else None, "usb": usb}
+
+  def wake(self, parked: bool, secs: int = HOLD_SECS) -> tuple[bool, str]:
+    if not parked:
+      return False, "Park the car first (the hold would keep the driving model off the Jetson)"
+    with self.lock:
+      self._release()
+      env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (str(REPO), os.environ.get("PYTHONPATH"))))}
+      self.proc = subprocess.Popen([sys.executable, str(HOLD_SCRIPT), "--", sys.executable, "-c", UNTIL_ONROAD, str(secs)], cwd=REPO, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+      try:
+        self.proc.wait(timeout=1.5)  # no owner (jetlinkd down) or the loan refused: it gives up at once
+        self.proc, self.until = None, 0.0
+        return False, "Couldn't wake the Jetson (is Jetlink running on the C4?)"
+      except subprocess.TimeoutExpired:
+        self.until = time.monotonic() + secs
+    return True, f"Waking the Jetson; it stays up {secs // 60} min"
+
+  def release(self) -> tuple[bool, str]:
+    with self.lock:
+      had = self._release()
+    return True, "Released; the Jetson sleeps in about 5 min" if had else "No hold was running"
+
+  def _release(self) -> bool:
+    had = subprocess.run(["pkill", "-f", HOLD_PATTERN], capture_output=True).returncode == 0
+    if self.proc is not None:
+      try:
+        self.proc.wait(timeout=5)
+      except subprocess.TimeoutExpired:
+        os.killpg(self.proc.pid, 9)  # the hold leads its own session: its child goes too
+        self.proc.wait()
+      self.proc = None
+    self.until = 0.0
+    return had
+
+
+HOLD = Hold()
 
 
 # ---------- the proxy, called from settings_web's handler ----------

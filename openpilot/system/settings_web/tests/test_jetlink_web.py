@@ -85,7 +85,7 @@ class FakeJetlink(BaseHTTPRequestHandler):
     self._out(404, {"error": "not found"})
 
 
-class TestJetlinkWeb(OpenpilotTestCase):
+class JetlinkCase(OpenpilotTestCase):
   def setup_method(self):
     sw.params = jetlink_web.params = self.params = Params()
     self.params.remove(jetlink_web.PASSWORD_KEY)
@@ -118,6 +118,8 @@ class TestJetlinkWeb(OpenpilotTestCase):
   def post(self, path, body, **hd):
     return self.req(path, body, {"Content-Type": "application/json", "X-Jetlink": "1"} | hd)
 
+
+class TestJetlinkWeb(JetlinkCase):
   def test_page_framed_same_origin_only(self):
     code, hd, body = self.req("/jetlink/")
     assert code == 200 and body == b"<html>jetlink</html>"
@@ -225,3 +227,81 @@ class TestJetlinkWeb(OpenpilotTestCase):
     likely, sweep = jl.candidates()
     assert likely == ["192.168.43.90", "192.168.43.87"]
     assert sweep and all(h.startswith("192.168.43.") for h in sweep) and "192.168.43.1" not in sweep
+
+
+FAKE_HOLD = """import json, signal, subprocess, sys
+open(sys.argv[0] + ".args", "w").write(json.dumps(sys.argv[1:]))
+child = subprocess.Popen(sys.argv[sys.argv.index("--") + 1:])
+signal.signal(signal.SIGTERM, lambda *a: (child.terminate(), sys.exit(0)))
+sys.exit(child.wait())
+"""
+
+
+class TestJetlinkHold(JetlinkCase):
+  def setup_method(self):
+    JetlinkCase.openpilot_setup_method(self)
+    import tempfile
+    from pathlib import Path
+    self.tmp = Path(tempfile.mkdtemp())
+    script = self.tmp / "fake_hold_xq.py"
+    script.write_text(FAKE_HOLD)
+    self.old = jetlink_web.HOLD_SCRIPT, jetlink_web.HOLD_PATTERN, jetlink_web.HOLD, sw.parked
+    jetlink_web.HOLD_SCRIPT, jetlink_web.HOLD_PATTERN, jetlink_web.HOLD = script, "[f]ake_hold_xq.py", jetlink_web.Hold()
+    self.parked = True
+    sw.parked = lambda: self.parked
+    self.params.put_bool("IsOffroad", True, block=True)
+
+  def teardown_method(self):
+    jetlink_web.HOLD.release()
+    jetlink_web.HOLD_SCRIPT, jetlink_web.HOLD_PATTERN, jetlink_web.HOLD, sw.parked = self.old
+    self.params.remove("IsOffroad")
+    JetlinkCase.openpilot_teardown_method(self)
+
+  def act(self, action, **hd):
+    code, _, body = self.req("/api/jetlink", {"action": action}, {"Content-Type": "application/json", "X-C4": "1"} | hd)
+    return code, json.loads(body)
+
+  def hold(self):
+    return json.loads(self.req("/api/jetlink")[2])["hold"]
+
+  def test_wake_and_release(self):
+    assert self.hold()["running"] is False
+    code, r = self.act("wake")
+    assert code == 200 and r["ok"]
+    for _ in range(50):
+      if (self.tmp / "fake_hold_xq.py.args").exists():
+        break
+      time.sleep(0.1)
+    args = json.loads((self.tmp / "fake_hold_xq.py.args").read_text())
+    assert args[0] == "--" and args[-1] == "600" and "IsOffroad" in args[-2]
+    hd = self.hold()
+    assert hd["running"] and 590 <= hd["left"] <= 600
+    code, r = self.act("release")
+    assert code == 200 and r["message"].startswith("Released")
+    assert self.hold()["running"] is False
+    assert self.act("release")[1]["message"] == "No hold was running"
+
+  def test_wake_refused_while_driving(self):
+    self.parked = False
+    code, r = self.act("wake")
+    assert code == 409 and "Park" in r["error"] and self.hold()["running"] is False
+
+  def test_hold_ends_when_car_goes_onroad(self):
+    assert self.act("wake")[0] == 200
+    time.sleep(0.5)
+    self.params.put_bool("IsOffroad", False, block=True)
+    for _ in range(50):
+      if not self.hold()["running"]:
+        break
+      time.sleep(0.1)
+    assert self.hold()["running"] is False
+
+  def test_bad_requests(self):
+    assert self.act("reboot")[0] == 400
+    assert self.req("/api/jetlink", {"action": "wake"}, {"Content-Type": "application/json"})[0] == 403  # no X-C4
+    assert self.hold()["running"] is False
+
+  def test_failed_hold_reported(self):
+    jetlink_web.HOLD_SCRIPT.write_text("import sys\nsys.exit(1)\n")  # like no jetlinkd to borrow from
+    code, r = self.act("wake")
+    assert code == 409 and "Couldn't wake" in r["error"] and self.hold()["running"] is False

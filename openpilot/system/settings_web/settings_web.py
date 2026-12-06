@@ -1837,7 +1837,7 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/jetlink":
-        return self._json(HTTPStatus.OK, jetlink_web.JETLINK.status())
+        return self._json(HTTPStatus.OK, {**jetlink_web.JETLINK.status(), "hold": jetlink_web.HOLD.state(), "parked": parked()})
       if path == "/api/backup":
         if parse_qs(urlsplit(self.path).query).get("status"):
           return self._json(HTTPStatus.OK, backup_status())
@@ -1930,6 +1930,12 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/api/vehicle":
       with _write_lock:
         ok, msg = vehicle_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/jetlink":
+      act = body.get("action")
+      if act not in ("wake", "release"):
+        return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+      ok, msg = jetlink_web.HOLD.wake(parked()) if act == "wake" else jetlink_web.HOLD.release()
       return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
     if path == "/api/network":
       ok, msg = network_action(body)

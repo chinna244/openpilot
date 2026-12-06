@@ -1760,6 +1760,19 @@ function jetlinkView() {
   const body = h("div", {}); v.append(body);
   const line = (t, val, color) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val", style: color ? `color:${color}` : "" }, val ?? "–"));
   let sig = "";
+  const jetAct = async (action) => { try { const r = await api("/api/jetlink", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } loadJet(true); };
+  const holdPart = (x) => {
+    if (!("hold" in x)) return [];
+    const hd = x.hold || {}, mins = hd.left != null ? ` · ${Math.ceil(hd.left / 60)} min left` : "";
+    const val = hd.running ? (hd.usb === "configured" ? `Awake${mins}` : `Waking…${mins}`) : "None (sleeps when parked)";
+    const wake = h("button", { class: "btn secondary", style: "margin-top:10px" }, hd.running ? "Wake for 10 More Minutes" : "Wake Jetson (10 min)");
+    const rel = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Release Jetson");
+    wake.disabled = !x.parked; rel.disabled = !hd.running;
+    const go = (b, a) => async () => { b.disabled = true; await jetAct(a); };
+    wake.addEventListener("click", go(wake, "wake")); rel.addEventListener("click", go(rel, "release"));
+    return [h("div", { class: "group-title" }, "Keep Awake"), h("div", { class: "card" }, line("Hold", val, hd.running ? "var(--green)" : null)), wake, rel,
+      h("div", { class: "group-desc" }, x.parked ? "Same as jetlink wake / release on the PC. The hold ends by itself after 10 min or when the car turns on." : "Turn the car off to wake the Jetson from here.")];
+  };
   const render = () => {
     const x = jet, s2 = JSON.stringify(x); if (s2 === sig) return; sig = s2;
     if (!x) return body.replaceChildren(h("div", { class: "empty" }, "Looking for the Jetson…"));
@@ -1767,7 +1780,7 @@ function jetlinkView() {
     open.disabled = !x.found; open.addEventListener("click", jetlinkPage);
     if (!x.found) {
       return body.replaceChildren(h("div", { class: "card" }, line("Jetson", x.error || "Not found", "var(--red)")), open,
-        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot. Turn the hotspot on, wake the Jetson (plug it into the comma) and let it join the C4's hotspot."));
+        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot. Turn the hotspot on and wake the Jetson below; it joins the C4's hotspot in about a minute."), ...holdPart(x));
     }
     const l = x.link || {}, e = x.engine || {}, s = x.stats, sy = x.system || {};
     const rows = [line("Jetson", x.error || `Found · ${x.host}`, x.error ? "var(--red)" : "var(--green)")];
@@ -1781,7 +1794,7 @@ function jetlinkView() {
     }
     body.replaceChildren(h("div", { class: "card" }, ...rows), open,
       h("div", { class: "group-desc" }, x.auth === "required" && !x.signed_in ? "Open Jetlink and sign in with its password once. The C4 keeps it, so you won't be asked again (signing out there makes the C4 forget it)."
-        : "Models, speed test, settings, updates and logs. Settings, updates and model changes need the car parked."));
+        : "Models, speed test, settings, updates and logs. Settings, updates and model changes need the car parked."), ...holdPart(x));
   };
   jetListeners.add(render); render(); loadJet(true);
   const loop = () => { if (!v.isConnected) return jetListeners.delete(render); if (!document.hidden && stack[stack.length - 1].el === v) loadJet(true); setTimeout(loop, 5000); };
