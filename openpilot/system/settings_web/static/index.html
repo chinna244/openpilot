@@ -209,6 +209,11 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .chart { background: var(--card); border-radius: 14px; padding: 14px 12px 10px; }
 .chart svg { width: 100%; height: auto; display: block; }
 .chart .cap { font-size: 13px; color: var(--sub); text-align: center; margin-top: 6px; min-height: 18px; font-variant-numeric: tabular-nums; }
+.useg button { flex: 1; min-width: 0; } .useg button.sel { background: var(--card); box-shadow: 0 3px 8px rgba(0,0,0,.12); }
+:root[data-theme="dark"] .useg button.sel { background: #636366; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .useg button.sel { background: #636366; } }
+.drange { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; font-size: 13px; color: var(--sub); }
+.dinp { flex: 1; min-width: 0; border: 0; border-radius: 8px; padding: 7px 8px; background: var(--track); color: var(--text); font: 15px -apple-system, system-ui, sans-serif; }
 .legend { display: flex; gap: 14px; justify-content: center; font-size: 12px; color: var(--sub); margin-top: 4px; }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; margin-right: 8px; vertical-align: -2px; }
@@ -1489,10 +1494,22 @@ const CELL_ICON = P('<path d="M4 20v-3M9 20v-7M14 20V9M19 20V4"/>');
 function fmtB(b) { if (b == null || b < 0) return "–"; if (b < 1e6) return `${Math.round(b / 1e3)} KB`; if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`; return `${(b / 1e9).toFixed(2)} GB`; }
 function barsEl(q) { const n = q == null ? 0 : Math.max(0, Math.min(4, Math.round(q / 25))); return h("span", { class: "bars" }, [5, 8, 11, 14].map((ht, i) => h("i", { class: i < n ? "on" : "", style: `height:${ht}px` }))); }
 function usageSum(days, pred) { let t = [0, 0, 0, 0]; for (const [d, r] of Object.entries(days || {})) if (pred(d)) t = t.map((x, i) => x + (r[i] || 0)); return t; }
-function chartSvg(days, today, onPick) {
-  const n = 14, list = [];
-  const base = new Date(today + "T12:00:00");
-  for (let i = n - 1; i >= 0; i--) { const d = new Date(base - i * 864e5); const k = d.toISOString().slice(0, 10); list.push({ k, d, r: days[k] || [0, 0, 0, 0] }); }
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// usage buckets for a range: 7d / 30d daily, 12m monthly, custom daily up to 62 days else monthly
+function usageBuckets(days, today, rg) {
+  const day = (k) => new Date(k + "T12:00:00"), key = localDay;
+  let a, b = day(today);
+  if (rg.k === "custom" && rg.from && rg.to) { a = day(rg.from); b = day(rg.to); if (a > b) [a, b] = [b, a]; if (b > day(today)) b = day(today); if (a > b) a = b; }
+  else if (rg.k === "12m") a = new Date(b.getFullYear(), b.getMonth() - 11, 1, 12);
+  else a = new Date(b - ((rg.k === "30d" ? 30 : 7) - 1) * 864e5);
+  const from = key(a), to = key(b), monthly = rg.k === "12m" || (b - a) / 864e5 > 62, list = [];
+  if (monthly) for (let d = new Date(a.getFullYear(), a.getMonth(), 1, 12); d <= b; d = new Date(d.getFullYear(), d.getMonth() + 1, 1, 12)) {
+    const m = key(d).slice(0, 7); list.push({ k: m, d, monthly: true, r: usageSum(days, (x) => x.startsWith(m) && x >= from && x <= to) }); }
+  else for (let d = a; key(d) <= to; d = new Date(+d + 864e5)) { const k = key(d); list.push({ k, d, r: days[k] || [0, 0, 0, 0] }); }
+  return { list, from, to, total: usageSum(days, (x) => x >= from && x <= to) };
+}
+function chartSvg(list, today, onPick) {
+  const n = list.length, step = Math.ceil(n / 8);
   const max = Math.max(1, ...list.map((x) => x.r[0] + x.r[1]));
   const W = 320, H = 150, pad = 18, bw = (W - 8) / n;
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
@@ -1500,15 +1517,17 @@ function chartSvg(days, today, onPick) {
   const mk = (tag, a) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
   list.forEach((x, i) => {
     const total = x.r[0] + x.r[1], hRx = (x.r[1] / max) * (H - pad - 6), hTx = (x.r[0] / max) * (H - pad - 6);
-    const gx = 4 + i * bw + bw * 0.18, w = bw * 0.64, y0 = H - pad;
+    const gx = 4 + i * bw + bw * 0.18, w = bw * 0.64, y0 = H - pad, cur = x.monthly ? x.k === today.slice(0, 7) : x.k === today;
     const g = mk("g", { style: "cursor:pointer" });
     g.append(mk("rect", { x: 4 + i * bw, y: 0, width: bw, height: H, fill: "transparent" }));
     if (total > 0) {
-      g.append(mk("rect", { x: gx, y: y0 - hRx, width: w, height: Math.max(hRx, 0.5), rx: 2, fill: "var(--accent)" }));
-      g.append(mk("rect", { x: gx, y: y0 - hRx - hTx - (hTx > 0 ? 1.5 : 0), width: w, height: Math.max(hTx, hTx > 0 ? 1 : 0), rx: 2, fill: "#bf5af2" }));
+      g.append(mk("rect", { x: gx, y: y0 - hRx, width: w, height: Math.max(hRx, 0.5), rx: Math.min(2, w / 3), fill: "var(--accent)" }));
+      g.append(mk("rect", { x: gx, y: y0 - hRx - hTx - (hTx > 0 ? 1.5 : 0), width: w, height: Math.max(hTx, hTx > 0 ? 1 : 0), rx: Math.min(2, w / 3), fill: "#bf5af2" }));
     } else g.append(mk("rect", { x: gx, y: y0 - 1.5, width: w, height: 1.5, rx: 1, fill: "var(--track)" }));
-    const t = mk("text", { x: gx + w / 2, y: H - 4, "text-anchor": "middle", "font-size": 9, fill: x.k === today ? "var(--text)" : "var(--sub)", "font-weight": x.k === today ? 700 : 400 });
-    t.textContent = x.d.toLocaleDateString(undefined, { weekday: "narrow" }); g.append(t);
+    // labels: weekday (7 bars), month letter (<=12 months), else every step-th bar (day of month / short month) + the current one
+    const lab = x.monthly ? (n <= 12 ? x.d.toLocaleDateString(undefined, { month: "narrow" }) : (i % step === 0 || cur) && x.d.toLocaleDateString(undefined, { month: "short" }))
+      : n <= 10 ? x.d.toLocaleDateString(undefined, { weekday: "narrow" }) : ((n - 1 - i) % step === 0) && String(x.d.getDate());
+    if (lab) { const t = mk("text", { x: gx + w / 2, y: H - 4, "text-anchor": "middle", "font-size": 9, fill: cur ? "var(--text)" : "var(--sub)", "font-weight": cur ? 700 : 400 }); t.textContent = lab; g.append(t); }
     g.addEventListener("click", () => onPick(x));
     svg.append(g);
   });
@@ -1538,10 +1557,30 @@ function networkView() {
   const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi & Hotspot"), wifiCard);
   v.append(h("div", { class: "group-desc" }, "SIM data counts everything over the C4's cellular link, including phones on its hotspot. Totals are kept on the C4 from when this app was installed."));
   let picked = null, lastSig = "";
+  // usage range (7D / 30D / 12M / Custom): controls built once so the 3 s refresh never closes the date picker
+  let rg = (() => { try { const r = JSON.parse(localStorage.getItem("c4usageRange")); const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || ""); return r && ["7d", "30d", "12m"].includes(r.k) ? r : r && r.k === "custom" && ok(r.from) && ok(r.to) ? r : { k: "7d" }; } catch (e) { return { k: "7d" }; } })();
+  const usageStats = h("div", {}), usageChart = h("div", {});
+  const segBtns = {}, rangeSeg = h("div", { class: "seg ctrl useg", style: "margin:0 0 10px" });
+  const dFrom = h("input", { type: "date", class: "dinp" }), dTo = h("input", { type: "date", class: "dinp" });
+  const customRow = h("div", { class: "drange" }, dFrom, h("span", {}, "to"), dTo);
+  const setRange = (r) => { rg = r; picked = null; lastSig = ""; try { localStorage.setItem("c4usageRange", JSON.stringify(rg)); } catch (e) {} paintSeg(); render(); };
+  const paintSeg = () => { for (const [k, bt] of Object.entries(segBtns)) { bt.className = rg.k === k ? "sel" : ""; }
+    customRow.style.display = rg.k === "custom" ? "" : "none"; };
+  for (const [k, lab] of [["7d", "7D"], ["30d", "30D"], ["12m", "12M"], ["custom", "Custom"]]) {
+    const bt = h("button", {}, lab); segBtns[k] = bt; rangeSeg.append(bt);
+    bt.addEventListener("click", () => { if (k !== "custom") return setRange({ k });
+      const today = net ? net.today : localDay(new Date());
+      const from = rg.from || localDay(new Date(new Date(today + "T12:00:00") - 29 * 864e5));
+      dFrom.value = from; dTo.value = rg.to || today; setRange({ k: "custom", from: dFrom.value, to: dTo.value }); });
+  }
+  const onDate = () => { if (dFrom.value && dTo.value) setRange({ k: "custom", from: dFrom.value, to: dTo.value }); };
+  dFrom.addEventListener("change", onDate); dTo.addEventListener("change", onDate);
+  if (rg.k === "custom") { dFrom.value = rg.from || ""; dTo.value = rg.to || ""; }
+  usageWrap.append(usageStats, h("div", { class: "chart" }, rangeSeg, customRow, usageChart)); paintSeg();
   const row = (t, val, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), extra || null, h("div", { class: "val" }, val ?? "–"));
   const render = () => {
     const x = net; if (!x) { hero.replaceChildren(h("div", { class: "spinner" })); return; }
-    const sig = JSON.stringify([x, picked && picked.k]); if (sig === lastSig) return; lastSig = sig;
+    const sig = JSON.stringify([x, picked && picked.k, rg]); if (sig === lastSig) return; lastSig = sig;
     const c = x.cell || {};
     const kind = x.wifi.connected ? "wifi" : c.connected ? "cell" : "none";
     const ring = h("div", { class: "cring" + (kind !== "none" ? " on" : "") }, h("span", { class: "wave" }), h("span", { class: "wave" }),
@@ -1555,12 +1594,19 @@ function networkView() {
     const stat = (k, t) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, fmtB(t[0] + t[1])),
       h("div", { class: "d" }, h("b", { class: "dn" }, "↓ "), fmtB(t[1]), "  ", h("b", { class: "up" }, "↑ "), fmtB(t[0])),
       h("div", { class: "d" }, `Driving ${fmtB(t[2] + t[3])}`));
-    const cap = h("div", { class: "cap" });
-    const ch = chartSvg(days, x.today, (d) => { picked = d; cap.textContent = `${d.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ↓ ${fmtB(d.r[1])}  ↑ ${fmtB(d.r[0])}`; });
-    const sel = picked ? ch.list.find((y) => y.k === picked.k) : ch.list[ch.list.length - 1];
-    cap.textContent = `${sel.k === x.today ? "Today" : sel.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ↓ ${fmtB(sel.r[1])}  ↑ ${fmtB(sel.r[0])}`;
-    usageWrap.replaceChildren(h("div", { class: "bigstats" }, stat("Today", td), stat(new Date(x.today + "T12:00:00").toLocaleDateString(undefined, { month: "long" }), mo)),
-      h("div", { class: "chart" }, ch.svg, cap, h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--accent)" }), "Download"), h("span", {}, h("i", { style: "background:#bf5af2" }), "Upload"))));
+    usageStats.replaceChildren(h("div", { class: "bigstats" }, stat("Today", td), stat(new Date(x.today + "T12:00:00").toLocaleDateString(undefined, { month: "long" }), mo)));
+    dFrom.max = dTo.max = x.today; const first = Object.keys(days).sort()[0]; if (first) dFrom.min = dTo.min = first;
+    const bk = usageBuckets(days, x.today, rg);
+    const fmtD = (k) => new Date(k + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const name = (y) => y.monthly ? y.d.toLocaleDateString(undefined, { month: "long", year: "numeric" }) : y.k === x.today ? "Today" : y.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    const line = (t, r) => `${t}: ${fmtB(r[0] + r[1])}  ·  ↓ ${fmtB(r[1])}  ↑ ${fmtB(r[0])}`;
+    const rname = { "7d": "Last 7 days", "30d": "Last 30 days", "12m": "Last 12 months" }[rg.k] || `${fmtD(bk.from)} – ${fmtD(bk.to)}`;
+    const cap = h("div", { class: "cap" }), tot = h("div", { class: "cap", style: "margin-top:2px" });
+    const ch = chartSvg(bk.list, x.today, (y) => { picked = picked && picked.k === y.k ? null : y; lastSig = ""; render(); });
+    const sel = picked && ch.list.find((y) => y.k === picked.k);
+    cap.textContent = sel ? line(name(sel), sel.r) : line(rname, bk.total);
+    tot.textContent = sel ? `Driving ${fmtB(sel.r[2] + sel.r[3])}` : `Driving ${fmtB(bk.total[2] + bk.total[3])}${Object.keys(days).length ? `  ·  counted since ${fmtD(Object.keys(days).sort()[0])}` : ""}`;
+    usageChart.replaceChildren(ch.svg, cap, tot, h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--accent)" }), "Download"), h("span", {}, h("i", { style: "background:#bf5af2" }), "Upload")));
     // cellular
     const temp = Array.isArray(c.temperatures) && c.temperatures.length ? `${Math.round(Math.max(...c.temperatures))} °C` : "–";
     cellCard.replaceChildren(

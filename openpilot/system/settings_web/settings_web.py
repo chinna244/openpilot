@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import system_time_valid
 
 PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -853,7 +854,7 @@ def cloud_action(body: dict) -> tuple[bool, str, dict]:
 
 USAGE_SAMPLE_S = 10.0
 USAGE_SAVE_S = 60.0
-USAGE_KEEP_DAYS = 120
+USAGE_KEEP_DAYS = 400  # a year+ for the 12-month chart (~20 KB param)
 _usage_lock = threading.Lock()
 
 
@@ -940,6 +941,8 @@ def usage_loop(stop: threading.Event):
   boot = _boot_id()
   while not stop.wait(USAGE_SAMPLE_S):
     try:
+      if not system_time_valid():  # clock not synced yet (e.g. 2026-10-15 at boot): wait, the delta lands on the real day
+        continue
       ms = _modem_state()
       tx, rx = int(ms.get("tx_bytes", -1)), int(ms.get("rx_bytes", -1))
       USAGE.sample(tx, rx, not params.get_bool("IsOffroad"), time.strftime("%Y-%m-%d"), boot)
