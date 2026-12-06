@@ -126,6 +126,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SecOCKey", {PERSISTENT | DONT_LOG | BACKUP, STRING}},
     {"SettingsWebAddress", {CLEAR_ON_MANAGER_START, STRING}},
     {"SettingsWebDataUsage", {PERSISTENT, JSON}},
+    {"SettingsWebHotspotOn", {PERSISTENT, BOOL}},  // last hotspot switch (C4 screen or phone), turned back on at boot
     {"SettingsWebCommaToken", {PERSISTENT | DONT_LOG, STRING}},
     {"SettingsWebKonikToken", {PERSISTENT | DONT_LOG, STRING}},
     {"SettingsWebNetRequest", {CLEAR_ON_MANAGER_START, JSON}},

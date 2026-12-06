@@ -13,6 +13,8 @@ from openpilot.system.ui.lib.wifi_manager import MeteredType
 
 POLL_S = 0.5
 STATUS_S = 2.0
+HOTSPOT_KEY = "SettingsWebHotspotOn"
+READY_TIMEOUT_S = 120.0  # WifiManager setup at boot
 
 
 def _full_prime() -> bool:
@@ -47,6 +49,37 @@ def status(wm) -> dict:
           "ssid": getattr(wm, "_tethering_ssid", ""), "metered": int(wm.current_network_metered), "on_station": wm.tethering_on_station()}
 
 
+def remember_hotspot(wm, params) -> None:
+  """Every hotspot switch (C4 screen or phone) goes through set_tethering_active; keep the last choice for the next boot."""
+  orig = wm.set_tethering_active
+
+  def set_and_remember(active: bool):
+    params.put_bool(HOTSPOT_KEY, bool(active))
+    orig(active)
+  wm.set_tethering_active = set_and_remember
+
+
+def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S) -> bool:
+  """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on."""
+  if not params.get_bool(HOTSPOT_KEY):
+    return False
+  # after WifiManager setup has read the saved band, password and hotspot state, or they'd be overwritten with defaults
+  if not wm.ready.wait(timeout):
+    cloudlog.warning("phone_bridge: Wi-Fi not ready, hotspot not restored")
+    return False
+  if wm.is_tethering_active() or not params.get_bool(HOTSPOT_KEY):  # still up (only the UI restarted), or switched off meanwhile
+    return False
+  cloudlog.info("phone_bridge: turning the hotspot back on (left on before restart)")
+  return apply_request(wm, {"op": "tethering", "value": True})
+
+
+def _restore(wm):
+  try:
+    restore_hotspot(wm, Params())
+  except Exception:
+    cloudlog.exception("phone_bridge restore")
+
+
 def _loop(wm):
   params = Params()
   # requests are a short list with rising ids, so two quick changes (band, then password) both apply
@@ -72,4 +105,6 @@ def _loop(wm):
 
 
 def start(wifi_manager) -> None:
+  remember_hotspot(wifi_manager, Params())
+  threading.Thread(target=_restore, args=(wifi_manager,), daemon=True, name="phone_bridge_restore").start()  # phone requests keep flowing meanwhile
   threading.Thread(target=_loop, args=(wifi_manager,), daemon=True, name="phone_bridge").start()

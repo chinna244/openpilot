@@ -213,6 +213,7 @@ class WifiManager:
     self._callback_queue: list[Callable] = []
 
     self._tethering_ssid = "weedle"
+    self.ready = threading.Event()  # set once setup below has read the hotspot band, password and state
     if Params is not None:
       dongle_id = Params().get("DongleId")
       if dongle_id:
@@ -259,6 +260,7 @@ class WifiManager:
       if self._refresh_tethering() and self._tethering_mode != "concurrent":
         self._remove_ap_ifaces()  # left over from a UI crash or restart
       cloudlog.debug("WifiManager initialized")
+      self.ready.set()
 
     threading.Thread(target=worker, daemon=True).start()
 

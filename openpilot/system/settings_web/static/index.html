@@ -211,6 +211,9 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .bars i { width: 4px; border-radius: 1px; background: var(--track); } .bars i.on { background: var(--text); }
 .hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .hdr h1 { margin-bottom: 12px; }
+.c4logo { display: block; height: 34px; width: auto; filter: invert(1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .c4logo { filter: none; } }
+:root[data-theme="dark"] .c4logo { filter: none; }
 .dpill { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 18px; padding: 7px 12px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 12px; transition: background .3s; }
 .dpill span { display: inline-flex; align-items: center; gap: 4px; }
 .dpill svg { width: 15px; height: 15px; }
@@ -223,6 +226,9 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .tile .bar { height: 5px; border-radius: 3px; background: var(--track); margin-top: 8px; overflow: hidden; }
 .tile .bar i { display: block; height: 100%; border-radius: 3px; transition: width .6s ease, background .3s; }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--sub); }
+#ptr { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 6px); width: 30px; height: 30px; margin-left: -15px; border-radius: 50%;
+  border: 3px solid var(--track); border-top-color: var(--accent); opacity: 0; z-index: 50; pointer-events: none; }
+#ptr.go { opacity: 1; animation: spin .7s linear infinite; }
 </style>
 </head>
 <body>
@@ -231,6 +237,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 <div id="toast"></div>
 <div id="scrim"></div>
 <div id="sheet"></div>
+<div id="ptr"></div>
 </div>
 <script>
 "use strict";
@@ -361,7 +368,33 @@ function setOnline(v) {
   document.querySelectorAll(".dot").forEach((d) => d.classList.toggle("off", !v));
   document.querySelectorAll(".livetxt").forEach((d) => (d.textContent = v ? "Live" : "Offline"));
 }
+// ---------- refresh: pull down at the top, or by itself when the C4 has a new version of this page ----------
+let uiVersion = null;
+const busyUI = () => $("#sheet").classList.contains("show") || ["INPUT", "TEXTAREA"].includes((document.activeElement || {}).tagName);
+function checkVersion(v) {
+  if (!v) return;
+  if (uiVersion === null) { uiVersion = v; return; }
+  if (v !== uiVersion && !busyUI()) location.reload();
+}
+(() => {
+  const PULL = 80; let y0 = null, dy = 0;
+  const top = () => { const t = stack[stack.length - 1]; return t && t.el; };
+  const innerScrolled = (el, v) => { for (; el && el !== v; el = el.parentElement) if (el.scrollTop > 0) return true; return false; }; // e.g. the Diagnostics log box
+  document.addEventListener("touchstart", (e) => { const v = top(); y0 = v && v.scrollTop <= 0 && !busyUI() && e.touches.length === 1 && !innerScrolled(e.target, v) ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (y0 === null) return; dy = e.touches[0].clientY - y0;
+    const ptr = $("#ptr"), k = Math.max(0, Math.min(1, dy / PULL));
+    ptr.style.opacity = k; ptr.style.transform = `translateY(${k * 30}px) rotate(${k * 270}deg)`;
+  }, { passive: true });
+  document.addEventListener("touchend", () => {
+    if (y0 === null) return; y0 = null;
+    const ptr = $("#ptr");
+    if (dy >= PULL) { ptr.style.transform = "translateY(30px)"; ptr.classList.add("go"); setTimeout(() => location.reload(), 250); }
+    else { ptr.style.opacity = 0; ptr.style.transform = ""; }
+  }, { passive: true });
+})();
 function applyState(s, changedByDevice) {
+  checkVersion(s.ui);
   const prev = state.values; state = s;
   for (const [k, v] of pending) if (eq(state.values[k], v)) pending.delete(k);
   updaters.forEach((fn) => fn(changedByDevice ? prev : null));
@@ -543,6 +576,16 @@ function pickSheet(item) {
 
 // ---------- views / navigation ----------
 const stack = [];
+function jumpTo(title) { // after opening a page: scroll to the row with this title and flash it
+  const t0 = performance.now(), want = title.toLowerCase();
+  const look = () => {
+    const top = stack[stack.length - 1];
+    const el = top && [...top.el.querySelectorAll(".row .title")].find((x) => x.textContent.trim().toLowerCase().startsWith(want));
+    if (el) { const row = el.closest(".row"); row.scrollIntoView({ block: "center", behavior: "smooth" }); row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash"); }
+    else if (performance.now() - t0 < 4000) setTimeout(look, 150);
+  };
+  setTimeout(look, 450);
+}
 function makeView(titleText, backText) {
   const ntitle = h("div", { class: "ntitle" }, titleText);
   const nav = h("div", { class: "nav" }, backText ? h("button", { class: "back", onclick: () => history.back() }, h("span", { html: BACK, style: "display:flex" }), backText) : h("div", { class: "spacer" }), ntitle, h("div", { class: "spacer" }));
@@ -702,9 +745,10 @@ function locationCard() {
     const L = state.location; el.hidden = !L; if (!L) return;
     const key = state.maps ? `${L.lat},${L.lng},${matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"}` : "";
     if (key !== mapKey) { mapKey = key; img.hidden = !key; if (key) img.src = `/api/map.png?style=${key.split(",")[2]}&at=${encodeURIComponent(key)}`; }
-    tokRow.querySelector(".title").textContent = state.maps ? "Mapbox" : "Show a map and place names";
-    tokRow.querySelector(".desc").textContent = state.maps ? "On: the C4 asks Mapbox with your token" : "Paste your Mapbox token once";
-    sub.textContent = `${L.lat.toFixed(5)}, ${L.lng.toFixed(5)} · ${state.live ? "driving now" : `last fix ${ageText(L.age)}`}`;
+    tokRow.hidden = !!state.maps;  // once saved, it lives under Connectivity
+    tokRow.querySelector(".title").textContent = "Show a map and place names";
+    tokRow.querySelector(".desc").textContent = "Paste your Mapbox token once";
+    sub.textContent = `${L.place || `${L.lat.toFixed(5)}, ${L.lng.toFixed(5)}`} · ${state.live ? "driving now" : `last fix ${ageText(L.age)}`}`;
     row.href = mapLink.href = `https://maps.apple.com/?ll=${L.lat},${L.lng}&q=${encodeURIComponent("My C4")}`;
   };
   return { el, upd };
@@ -715,15 +759,24 @@ function mapsSheet() {
     style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
   const send = async (token) => { try { const r = await api("/api/maps", { token }); closeSheet(); toast(ICONS.check, r.message); poll(); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
   const save = h("button", { class: "btn" }, "Save Token"); save.addEventListener("click", () => send(ta.value));
-  const kids = [h("div", { class: "stitle" }, "Mapbox"), h("div", { class: "sdesc", style: "text-align:left" }, "Shows a map of where the C4 is and place names on your drives. The C4 asks Mapbox, so the token stays on the C4 (navigation uses the same token). Mapbox sees the C4's position and your drives' start and end points.\n\n1. Sign in at account.mapbox.com.\n2. Under Tokens, copy the Default public token (starts with pk.).\n3. Paste it here."), ta, save];
-  if (state.maps) { const rm = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Remove Token"); rm.addEventListener("click", () => send("")); kids.push(rm); }
+  const steps = "\n\n1. Sign in at account.mapbox.com.\n2. Under Tokens, copy the Default public token (starts with pk.).\n3. Paste it here.";
+  const kids = [h("div", { class: "stitle" }, "Mapbox")];
+  if (state.maps) {
+    // already saved: show that, paste box only if the owner asks to replace it
+    const form = h("div", { hidden: true }, h("div", { class: "sdesc", style: "text-align:left" }, steps.trim()), ta, save);
+    const rep = h("button", { class: "btn" }, "Replace Token"); rep.addEventListener("click", () => { rep.hidden = true; form.hidden = false; ta.focus(); });
+    const rm = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Remove Token"); rm.addEventListener("click", () => send(""));
+    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Token saved on your C4. The map and drive place names are on (navigation uses the same token)."), rep, form, rm);
+  } else {
+    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Shows a map of where the C4 is and place names on your drives. The C4 asks Mapbox, so the token stays on the C4 (navigation uses the same token). Mapbox sees the C4's position and your drives' start and end points." + steps), ta, save);
+  }
   openSheet(h("div", { style: "white-space:pre-wrap" }, ...kids));
 }
 
 function home() {
-  const v = makeView("C4", null);
+  const v = makeView(h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo", style: "height:22px;margin:0 auto" }), null);
   const pill = devicePill();
-  v.append(h("div", { class: "hdr" }, h("h1", {}, "C4"), pill.el));
+  v.append(h("div", { class: "hdr" }, h("h1", {}, h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo" })), pill.el));
   const st = statusCard(); v.append(st.el);
   const lv = liveCard(); v.append(lv.el);
   const loc = locationCard(); v.append(loc.el);
@@ -783,6 +836,11 @@ function home() {
     const upd = () => { const sm = cloudSummary(svc, cloud); dot.classList.toggle("on", sm.on); sub.textContent = sm.text; };
     cloudListeners.add(upd); upd();
   }
+  { const sub = h("span", {}), dot = h("span", { class: "sdot" });
+    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#ff375f", html: PIN_ICON }),
+      h("div", { class: "body" }, h("div", { class: "title" }, "Mapbox"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
+    r.addEventListener("click", mapsSheet); ccard.append(r);
+    fns.push(() => { dot.classList.toggle("on", !!state.maps); sub.textContent = state.maps ? "Token saved · map and place names on" : "Not set"; }); }
   list.append(h("div", { class: "group-title" }, "Connectivity"), ccard);
   { const dcard = h("div", { class: "card", style: "margin-top:22px" });
     const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#ff9f0a", html: ICONS.warn }),
@@ -796,17 +854,59 @@ function home() {
 
   // search across every item
   let searchFns = [];
+  // forgiving search: spaces/punctuation ignored ("off road" = "offroad"), any word order, one typo per word
+  const normS = (x) => (x || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const words = (x) => (x || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const near = (a, b) => { // edit distance <= 1
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, e = 0;
+    while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++e > 1) return false; if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; } }
+    return e + (a.length - i) + (b.length - j) <= 1;
+  };
+  const fuzzy = (q, text) => {
+    const nq = normS(q), nt = normS(text); if (!nq) return false;
+    if (nt.includes(nq)) return true;
+    const tw = words(text);
+    return words(q).every((w) => nt.includes(w) || (w.length >= 4 && tw.some((x) => near(w, x) || (x.length > w.length && near(w, x.slice(0, w.length))))));
+  };
+  const openP = (p) => (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`));
+  const PAGES = [
+    ["Offroad mode", "Device", "off road parked stop openpilot", deviceSheet],
+    ["Restart C4", "Device", "reboot restart", deviceSheet],
+    ["Power off", "Device", "shutdown turn off shut down", deviceSheet],
+    ["Device health", "Device", "temperature cpu gpu memory storage fan voltage supply power", deviceSheet],
+    ["Network", "Wi-Fi, hotspot, SIM", "wifi wi fi hotspot tethering sim cellular data usage lte apn internet", networkView],
+    ["Wi-Fi", "Network", "wifi wi fi wireless internet ssid connected", () => { networkView(); jumpTo("Wi-Fi"); }],
+    ["Wi-Fi metered usage", "Network", "wifi wi fi metered unmetered data uploads", () => { networkView(); jumpTo("Usage on"); }],
+    ["Hotspot", "Network", "hotspot tethering share internet wifi wi fi", () => { networkView(); jumpTo("Hotspot"); }],
+    ["Hotspot band", "Network", "hotspot band 2.4 5 ghz wifi wi fi", () => { networkView(); jumpTo("Hotspot band"); }],
+    ["Hotspot password", "Network", "hotspot password key wifi wi fi", () => { networkView(); jumpTo("Hotspot password"); }],
+    ["SIM data usage", "Network", "sim cellular data usage lte mobile", networkView],
+    ["Cellular", "Network", "sim cellular lte signal operator modem carrier mobile", () => { networkView(); jumpTo("Signal"); }],
+    ["Konik", "Cloud drives", "cloud drives upload backup pair login video", () => cloudView("konik")],
+    ["comma connect", "Cloud drives", "cloud drives upload pair login video", () => cloudView("comma")],
+    ["Mapbox", "Map and place names", "map maps token navigation places location", mapsSheet],
+    ["Vehicle", "Car and fingerprint", "car platform fingerprint mazda model", vehicleView],
+    ["Diagnostics", "Processes and errors", "logs errors processes crash", logsView],
+  ];
   function runSearch() {
     const q = input.value.trim().toLowerCase();
     search.classList.toggle("has", !!q);
     searchFns.forEach((f) => updaters.delete(f)); searchFns = [];
     if (!q) { results.hidden = true; list.hidden = false; results.replaceChildren(); return; }
     list.hidden = true; results.hidden = false; results.replaceChildren();
+    const pages = [...PAGES.filter(([t, d, k]) => fuzzy(q, `${t} ${d} ${k}`)).map(([t, d, , fn]) => [t, d, fn]),
+      ...panels.filter((p) => fuzzy(q, `${p.label} ${p.id}`)).map((p) => [p.label, "Settings page", () => openP(p)])];
+    if (pages.length) {
+      const c = h("div", { class: "card" });
+      for (const [t, d, fn] of pages) { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, t), h("div", { class: "desc" }, d)), h("span", { class: "chev", html: CHEV })); r.addEventListener("click", fn); c.append(r); }
+      results.append(h("div", {}, h("div", { class: "group-title" }, "Pages"), c));
+    }
     const groups = [];
     const scan = (label, items, gates, ro, enable = []) => {
       const hits = [];
       const walk = (arr, g) => arr.forEach((it) => {
-        if (!HIDDEN_KEYS.has(it.key) && `${it.title || ""} ${it.description || ""} ${it.key}`.toLowerCase().includes(q)) hits.push({ it: { ...it, enablement: [...enable, ...(it.enablement || [])] }, g });
+        if (!HIDDEN_KEYS.has(it.key) && fuzzy(q, `${it.title || ""} ${it.description || ""} ${it.key}`)) hits.push({ it: { ...it, enablement: [...enable, ...(it.enablement || [])] }, g });
         if (it.sub_items) walk(it.sub_items, [...g, it.visibility || []]);
       });
       walk(items, gates);

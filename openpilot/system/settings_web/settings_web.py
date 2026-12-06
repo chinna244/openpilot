@@ -35,9 +35,18 @@ STATIC_FILES = {
   "/index.html": ("index.html", "text/html; charset=utf-8"),
   "/manifest.json": ("manifest.json", "application/manifest+json"),
   "/icon.png": ("icon.png", "image/png"),
+  "/c4.png": ("c4.png", "image/png"),  # comma 4 device icon (selfdrive/assets/icons_mici/settings/device_icon.png)
   "/hls.min.js": ("hls.min.js", "text/javascript"),  # hls.js 1.5.13 (Apache-2.0), for browsers without native HLS
 }
 CAPS_TTL_S = 5.0
+
+
+def ui_version() -> str:
+  """Changes when an update replaces the page, so an open app reloads itself."""
+  try:
+    return str(os.stat(os.path.join(STATIC_DIR, "index.html")).st_mtime_ns)
+  except OSError:
+    return ""
 STATE_EXTRA_KEYS = ("IsOffroad", "IsEngaged", "IsMetric", "ParamsVersion")
 # Phone policy (owner's choice 2026-12-05): every setting is changeable, also while driving ("offroad_only" is
 # dropped). Only settings that restart openpilot or replace control stay locked while engaged, where engaged also
@@ -379,7 +388,10 @@ class App:
     values["IsEngaged"] = self.engaged()
     stats = self.device_stats if self.device_stats and time.monotonic() - self.device_stats["t"] < 10 else None
     live = self.live if self.live and not values.get("IsOffroad") and time.monotonic() - self.live["t"] < 3 else None
-    return {"values": values, "caps": caps, "device": stats, "live": live, "location": device_location(), "maps": bool(mapbox_token())}
+    loc = device_location()
+    if loc:
+      loc["place"] = place_name_nowait(loc["lat"], loc["lng"])
+    return {"values": values, "caps": caps, "device": stats, "live": live, "location": loc, "maps": bool(mapbox_token()), "ui": ui_version()}
 
   def set_value(self, key: str, value) -> tuple[bool, str]:
     from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
@@ -1305,6 +1317,28 @@ def place_name(lat, lng) -> str | None:
       _place_cache.pop(next(iter(_place_cache)))
     _place_cache[key] = name
   return name
+
+
+_place_busy = threading.Event()
+_place_try = [0.0]  # last background lookup; failures retry at most once a minute
+
+
+def place_name_nowait(lat, lng) -> str | None:
+  """Cached place name for the home card; a miss is looked up in the background so the state poll never waits on Mapbox."""
+  if not mapbox_token():
+    return None
+  with _maps_lock:
+    hit = _place_cache.get((round(lat, 3), round(lng, 3)))
+  if hit is None and not _place_busy.is_set() and time.monotonic() - _place_try[0] > 60:
+    _place_busy.set()
+    _place_try[0] = time.monotonic()
+    def run():
+      try:
+        place_name(lat, lng)
+      finally:
+        _place_busy.clear()
+    threading.Thread(target=run, daemon=True).start()
+  return hit or None
 
 
 def maps_action(body: dict) -> tuple[bool, str]:

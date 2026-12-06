@@ -2,6 +2,7 @@ import ipaddress
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -321,6 +322,51 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert phone_bridge.apply_request(wm, {"op": "tethering", "value": True})
     assert calls[0][0] == "f" and calls[1] == ("t", True)  # forwarding set before the hotspot starts
     assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and int(wm._current_network_metered) == 1
+
+  def test_hotspot_survives_restart(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
+    calls = []
+
+    class FakeWM:
+      def __init__(self, ready=True, active=False):
+        self.ready, self.active = threading.Event(), active
+        if ready:
+          self.ready.set()
+      def is_tethering_active(self): return self.active
+      def set_ipv4_forward(self, v): calls.append(("f", v))
+      def set_tethering_active(self, v): calls.append(("t", v))
+
+    def saved(v):  # the bridge saves without blocking the UI thread
+      for _ in range(100):
+        if self.params.get_bool("SettingsWebHotspotOn") == v:
+          return True
+        time.sleep(0.01)
+      return False
+
+    # any switch (C4 screen or phone) is remembered
+    wm = FakeWM()
+    phone_bridge.remember_hotspot(wm, self.params)
+    wm.set_tethering_active(True)
+    assert saved(True) and calls == [("t", True)]
+    wm.set_tethering_active(False)
+    assert saved(False)
+
+    # left off: nothing at boot
+    calls.clear()
+    assert not phone_bridge.restore_hotspot(FakeWM(), self.params) and calls == []
+    # left on: turned back on once Wi-Fi setup is done, with forwarding first
+    self.params.put_bool("SettingsWebHotspotOn", True, block=True)
+    assert phone_bridge.restore_hotspot(FakeWM(), self.params)
+    assert calls[0][0] == "f" and calls[1] == ("t", True)
+    # already up (only the UI restarted): left alone
+    calls.clear()
+    assert not phone_bridge.restore_hotspot(FakeWM(active=True), self.params) and calls == []
+    # Wi-Fi setup never finishes: gives up, never starts it with default band/password
+    assert not phone_bridge.restore_hotspot(FakeWM(ready=False), self.params, timeout=0.05) and calls == []
+    # switched off while waiting for Wi-Fi setup: stays off
+    wm = FakeWM(ready=False)
+    threading.Timer(0.05, lambda: (self.params.put_bool("SettingsWebHotspotOn", False, block=True), wm.ready.set())).start()
+    assert not phone_bridge.restore_hotspot(wm, self.params, timeout=2) and calls == []
 
   # ---- vehicle ----
   def test_vehicle_actions(self):
