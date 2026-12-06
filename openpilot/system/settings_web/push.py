@@ -1,0 +1,250 @@
+"""Phone notifications (Web Push) sent by the C4 itself: update ready, C4 problem, drive report ready.
+
+The iPhone app subscribes from https://comma4.duckdns.org (Web Push needs a secure page added to the home screen).
+Messages are encrypted for each phone (RFC 8291, aes128gcm) and signed with the C4's own VAPID key (RFC 8292);
+Apple's/Google's push service can't read them. Keys and subscriptions live in push.json (owner-only file).
+"""
+import base64
+import json
+import os
+import threading
+import time
+from urllib.parse import urlsplit
+
+from openpilot.common.swaglog import cloudlog
+from openpilot.system.settings_web import storage
+
+FILE = "push.json"
+EVENTS = ("update", "problem", "report")
+MAX_SUBS = 10
+JWT_TTL_S = 3600
+SEND_TIMEOUT_S = 5  # the app's "Send Test" waits 6 s
+PUSH_HOSTS = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com", "notify.windows.com")
+PROBLEM_CONFIRM_S = 60.0  # a process must stay down this long before it counts
+THERMAL_REPEAT_S = 1800.0
+STORAGE_REPEAT_S = 86400.0
+STORAGE_LOW_PCT = 10
+REPORT_RECENT_S = 6 * 3600  # don't buzz for old drives the report worker catches up on
+BACKOFF_MAX_S = 3600.0
+
+
+def b64u(b: bytes) -> str:
+  return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s: str) -> bytes:
+  return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def _hkdf(salt: bytes, ikm: bytes, info: bytes, length: int) -> bytes:
+  from cryptography.hazmat.primitives import hashes
+  from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+  return HKDF(algorithm=hashes.SHA256(), length=length, salt=salt, info=info).derive(ikm)
+
+
+def _pub_bytes(priv) -> bytes:
+  from cryptography.hazmat.primitives import serialization
+  return priv.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+def encrypt(payload: bytes, ua_public: bytes, auth_secret: bytes, as_private=None, salt: bytes | None = None) -> bytes:
+  """RFC 8291 message body (one aes128gcm record). as_private/salt are only passed by the test vector."""
+  from cryptography.hazmat.primitives.asymmetric import ec
+  from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+  as_private = as_private or ec.generate_private_key(ec.SECP256R1())
+  as_public = _pub_bytes(as_private)
+  ecdh = as_private.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_public))
+  ikm = _hkdf(auth_secret, ecdh, b"WebPush: info\x00" + ua_public + as_public, 32)
+  salt = salt or os.urandom(16)
+  cek = _hkdf(salt, ikm, b"Content-Encoding: aes128gcm\x00", 16)
+  nonce = _hkdf(salt, ikm, b"Content-Encoding: nonce\x00", 12)
+  ct = AESGCM(cek).encrypt(nonce, payload + b"\x02", None)  # 0x02: last (only) record
+  return salt + (4096).to_bytes(4, "big") + bytes([len(as_public)]) + as_public + ct
+
+
+def vapid_header(priv, endpoint: str, sub: str, now: float | None = None) -> str:
+  from cryptography.hazmat.primitives import hashes
+  from cryptography.hazmat.primitives.asymmetric import ec
+  from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+  u = urlsplit(endpoint)
+  claims = {"aud": f"{u.scheme}://{u.netloc}", "exp": int((now or time.time()) + JWT_TTL_S), "sub": sub}  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+  signing = b64u(json.dumps({"typ": "JWT", "alg": "ES256"}, separators=(",", ":")).encode()) + "." + \
+            b64u(json.dumps(claims, separators=(",", ":")).encode())
+  r, s = decode_dss_signature(priv.sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
+  jwt = signing + "." + b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+  return f"vapid t={jwt}, k={b64u(_pub_bytes(priv))}"
+
+
+class Push:
+  def __init__(self):
+    self._lock = threading.Lock()
+    data = storage.load_json(FILE, {})
+    self._data = data if isinstance(data, dict) else {}
+    self._priv = None
+    self._backoff: dict[str, tuple[int, float]] = {}  # endpoint -> (failures in a row, next try, monotonic)
+
+  def _save(self):
+    storage.save_json(FILE, self._data)
+
+  def _key(self):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    if self._priv is None:
+      pem = self._data.get("vapid")
+      if pem:
+        self._priv = serialization.load_pem_private_key(pem.encode(), password=None)
+      else:
+        self._priv = ec.generate_private_key(ec.SECP256R1())
+        self._data["vapid"] = self._priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                       serialization.NoEncryption()).decode()
+        self._save()
+    return self._priv
+
+  def public_key(self) -> str:
+    with self._lock:
+      return b64u(_pub_bytes(self._key()))
+
+  def _subs(self) -> list:
+    return self._data.setdefault("subs", [])
+
+  def find(self, endpoint: str) -> dict | None:
+    with self._lock:
+      s = next((s for s in self._subs() if s["endpoint"] == endpoint), None)
+      return {"events": s["events"]} if s else None
+
+  def subscribe(self, sub, events, origin: str) -> tuple[bool, str]:
+    try:
+      endpoint, keys = sub["endpoint"], sub["keys"]
+      p256dh, auth = unb64u(keys["p256dh"]), unb64u(keys["auth"])
+      u = urlsplit(endpoint)
+      host_ok = any(u.hostname == h or (u.hostname or "").endswith("." + h) for h in PUSH_HOSTS)
+      ok = u.scheme == "https" and host_ok and len(p256dh) == 65 and len(auth) == 16
+    except (KeyError, TypeError, ValueError, AttributeError):
+      ok = False
+    if not ok:
+      return False, "That phone subscription isn't valid"
+    events = [e for e in events if e in EVENTS] if isinstance(events, list) else list(EVENTS)
+    with self._lock:
+      self._key()
+      subs = [s for s in self._subs() if s["endpoint"] != endpoint]
+      subs.append({"endpoint": endpoint, "p256dh": keys["p256dh"], "auth": keys["auth"], "events": events,
+                   "origin": origin, "added": time.time()})  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+      self._data["subs"] = subs[-MAX_SUBS:]
+      self._save()
+    return True, "Notifications on"
+
+  def set_events(self, endpoint: str, events) -> bool:
+    with self._lock:
+      s = next((s for s in self._subs() if s["endpoint"] == endpoint), None)
+      if not s or not isinstance(events, list):
+        return False
+      s["events"] = [e for e in events if e in EVENTS]
+      self._save()
+    return True
+
+  def unsubscribe(self, endpoint: str) -> None:
+    with self._lock:
+      self._data["subs"] = [s for s in self._subs() if s["endpoint"] != endpoint]
+      self._save()
+
+  def send(self, event: str | None, title: str, body: str, url: str = "/", tag: str = "", endpoint: str | None = None) -> int:
+    """Encrypt + POST to every subscribed phone (or just one endpoint). Returns how many accepted it."""
+    import requests
+    with self._lock:
+      priv = self._key()
+      now = time.monotonic()
+      subs = [dict(s) for s in self._subs() if (endpoint is None or s["endpoint"] == endpoint) and (event is None or event in s["events"])
+              and (endpoint is not None or self._backoff.get(s["endpoint"], (0, 0.0))[1] <= now)]  # a Test always tries
+    payload = json.dumps({"title": title, "body": body, "url": url, "tag": tag or event or "c4"}).encode()
+    ok, gone = 0, []
+    for s in subs:
+      try:
+        sub_claim = s.get("origin") if (s.get("origin") or "").startswith("https://") else "mailto:c4@localhost"
+        r = requests.post(s["endpoint"], data=encrypt(payload, unb64u(s["p256dh"]), unb64u(s["auth"])), timeout=(3, SEND_TIMEOUT_S - 3),
+                          headers={"TTL": "86400", "Urgency": "normal", "Content-Encoding": "aes128gcm",
+                                   "Content-Type": "application/octet-stream", "Authorization": vapid_header(priv, s["endpoint"], sub_claim)})
+        if r.status_code in (404, 410):
+          gone.append(s["endpoint"])  # the phone removed the app or turned notifications off
+        elif r.ok:
+          ok += 1
+          self._backoff.pop(s["endpoint"], None)
+        else:
+          self._failed(s["endpoint"])
+          cloudlog.warning(f"settings_web.push {r.status_code} {r.text[:200]}")
+      except Exception as e:
+        self._failed(s["endpoint"])
+        cloudlog.warning(f"settings_web.push failed: {type(e).__name__}")
+    for ep in gone:
+      self.unsubscribe(ep)
+    return ok
+
+  def _failed(self, endpoint: str) -> None:
+    """Wait 30 s, 1 min, 2 min ... up to an hour before trying a failing phone again (offline C4, clock not set yet)."""
+    n = self._backoff.get(endpoint, (0, 0.0))[0] + 1
+    self._backoff[endpoint] = (n, time.monotonic() + min(BACKOFF_MAX_S, 30.0 * 2 ** (n - 1)))
+
+  def has_subs(self) -> bool:
+    with self._lock:
+      return bool(self._subs())
+
+  def state(self, key: str, default=None):
+    with self._lock:
+      return self._data.get("sent", {}).get(key, default)
+
+  def set_state(self, key: str, value) -> None:
+    with self._lock:
+      self._data.setdefault("sent", {})[key] = value
+      self._save()
+
+
+class Notifier:
+  """Turns C4 state into notifications, each sent once (or at most every so often)."""
+
+  def __init__(self, push: Push):
+    self.push = push
+    self._down_since: dict[str, float] = {}
+    self._sent_down: set[str] = set()  # per boot
+    self._thermal_t = -1e9
+
+  def check(self, update_desc: str | None, procs: list | None, device: dict | None, now: float | None = None) -> list[str]:
+    now = time.monotonic() if now is None else now
+    sent = []
+    # each one is remembered only once a phone took it, so a failed send (offline) is tried again next time
+    if update_desc and update_desc != self.push.state("update"):
+      version = update_desc.split(" / ")[0]
+      if self.push.send("update", "Update ready", f"{version} is downloaded. Tap to install.", url="/#/p/software", tag="update"):
+        self.push.set_state("update", update_desc)
+        sent.append("update")
+    if procs is not None:
+      down = {p["name"] for p in procs if p.get("should") and not p.get("running")}
+      self._down_since = {n: self._down_since.get(n, now) for n in down}
+      self._sent_down &= down  # back up: a later failure alerts again
+      for n, t in self._down_since.items():
+        if n not in self._sent_down and now - t >= PROBLEM_CONFIRM_S:
+          if self.push.send("problem", "C4 problem", f"{n} stopped and isn't coming back.", url="/#/d/logs", tag=f"proc-{n}"):
+            self._sent_down.add(n)
+            sent.append(f"proc:{n}")
+    if device:
+      if device.get("thermal") in ("red", "danger") and now - self._thermal_t > THERMAL_REPEAT_S:
+        if self.push.send("problem", "C4 is overheating", f"{device.get('temp')} °C. openpilot may slow down or stop.", url="/#/d/logs", tag="thermal"):
+          self._thermal_t = now
+          sent.append("thermal")
+      free = device.get("storage_free")
+      wall = time.time()  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+      if free is not None and free < STORAGE_LOW_PCT and wall - (self.push.state("storage", 0) or 0) > STORAGE_REPEAT_S:
+        if self.push.send("problem", "C4 storage almost full", f"{free}% free. Old drives get deleted first.", url="/", tag="storage"):
+          self.push.set_state("storage", wall)
+          sent.append("storage")
+    return sent
+
+  def report_ready(self, rep: dict) -> bool:
+    end = rep.get("end") or 0
+    if time.time() - end > REPORT_RECENT_S:  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+      return False
+    n = len(rep.get("disengagements") or [])
+    body = f"{rep.get('miles', 0)} mi · openpilot {rep.get('engaged_pct', 0)}% · {n} disengagement{'s' if n != 1 else ''}"
+    hb = len(rep.get("hard_brakes") or [])
+    if hb:
+      body += f" · {hb} hard brake{'s' if hb != 1 else ''}"
+    self.push.send("report", "Drive report", body, url=f"/#/r/{rep['route']}", tag=f"report-{rep['route']}")
+    return True

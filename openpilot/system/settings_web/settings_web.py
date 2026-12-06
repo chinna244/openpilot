@@ -28,6 +28,9 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.system.settings_web import backup, drive_report, storage
+from openpilot.system.settings_web.history import SettingsHistory
+from openpilot.system.settings_web.push import Notifier, Push
 
 PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -38,6 +41,7 @@ STATIC_FILES = {
   "/icon.png": ("icon.png", "image/png"),
   "/c4.png": ("c4.png", "image/png"),  # comma 4 device icon (selfdrive/assets/icons_mici/settings/device_icon.png)
   "/hls.min.js": ("hls.min.js", "text/javascript"),  # hls.js 1.5.13 (Apache-2.0), for browsers without native HLS
+  "/sw.js": ("sw.js", "text/javascript"),  # service worker: shows the C4's push notifications
 }
 CAPS_TTL_S = 5.0
 
@@ -405,7 +409,7 @@ class App:
       loc["place"] = place_name_nowait(loc["lat"], loc["lng"])
     return {"values": values, "caps": caps, "device": stats, "live": live, "location": loc, "maps": bool(mapbox_token()), "ui": ui_version()}
 
-  def set_value(self, key: str, value) -> tuple[bool, str]:
+  def set_value(self, key: str, value, source: str = "phone") -> tuple[bool, str]:
     from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
     from openpilot.sunnypilot.sunnylink.utils import save_param_from_base64_encoded_string
     caps = self.caps()
@@ -427,6 +431,8 @@ class App:
         return False, norm
       if key == "AdbEnabled" and norm and not parked():
         return False, "Turn the car off first (ADB shares the USB port with Jetlink)"
+      if HISTORY:
+        HISTORY.mark([key, *EXCLUSIVE_MODES] if key in EXCLUSIVE_MODES else [key], source)
       if key in EXCLUSIVE_MODES and norm:
         for other in EXCLUSIVE_MODES:
           if other != key and params.get_bool(other):
@@ -445,6 +451,9 @@ class App:
 
 
 APP: App | None = None
+HISTORY: SettingsHistory | None = None
+PUSH: Push | None = None
+NOTIFIER: Notifier | None = None
 
 
 def parked() -> bool:
@@ -514,6 +523,8 @@ def scan_drives(limit: int = 60) -> list[dict]:
       except OSError:
         continue
   out = sorted(routes.values(), key=lambda r: r["start"], reverse=True)[:limit]
+  for r in out:
+    r["report"] = drive_report.summary(r["route"])
   _drives_cache = (time.monotonic(), out)
   return out
 
@@ -1489,6 +1500,167 @@ def logs_state() -> dict:
           "errors": _cached(("logs",), LOG_TTL_S, recent_errors), "offroad": params.get_bool("IsOffroad")}
 
 
+# ---------- settings backup / history / notifications ----------
+
+PRE_RESTORE_FILE = "pre_restore.json"
+BACKUP_BODY_MAX = 1024 * 1024
+
+
+def backup_export() -> dict:
+  dev = {"commit": (params.get("GitCommit") or "")[:10], "branch": params.get("GitBranch") or "", "version": params.get("Version") or ""}
+  return backup.export_backup(params, params.get("SettingsWebNetStatus"), dev)
+
+
+def backup_status() -> dict:
+  pre = storage.load_json(PRE_RESTORE_FILE, None)
+  return {"undo": pre.get("created") if isinstance(pre, dict) else None, "keys": len(backup.backup_keys(params))}
+
+
+RESTORE_NEVER = {*EXCLUSIVE_MODES, "OffroadModeRequested"}  # test modes / forced offroad: never from a file
+
+
+def _restore_checker(data: dict, undo: bool = False):
+  """Phone-visible settings get the app's value checks (ranges, choices), judged against the settings as they will be
+  after the restore (a backup can turn on a setting a choice depends on). Car gates aren't checked: it's the same car."""
+  if APP and APP._schema is None:
+    APP.metadata()
+  values = {x: read_value(x) for x in (APP._keys if APP else [])}
+  for k, e in data["params"].items():
+    if k in values and isinstance(e, dict) and "value" in e and e.get("type") not in ("BYTES", "TIME"):
+      values[k] = e["value"]
+  ctx = {"values": values, "caps": APP.caps() if APP else {}}
+
+  def check(k, v) -> bool:
+    if k in RESTORE_NEVER:
+      return False
+    if undo:
+      return True  # the C4's own copy of how things were, even values set outside the app's ranges
+    if k == "CarPlatformBundle":  # same rule as the Vehicle page: a car from car_list.json
+      return isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"] in _car_list()
+    entry = APP._index.get(k) if APP else None
+    if entry is None or entry["readonly"]:
+      return entry is None
+    item = entry["item"]
+    if item.get("widget") == "toggle":
+      return isinstance(v, bool) or v in (0, 1)  # some toggles are int params
+    if item.get("options") or ("min" in item and "max" in item):
+      return validate_value(item, v, ctx)[0]  # in range / one of the choices
+    return True
+  return check
+
+
+def _restore(data: dict, source: str) -> tuple[int, int] | None:
+  """None when the car turned on meanwhile (nothing written)."""
+  check = _restore_checker(data, undo=source == "undo")
+  with _write_lock:  # not around the hotspot requests below: network_action takes this lock itself
+    if not parked() or (APP and APP.engaged()):
+      return None
+    if HISTORY:
+      HISTORY.mark(list(data["params"]), source)
+    done, skipped = backup.restore_backup(params, data, check, allow_unset=source == "undo")
+  hs, cur = data.get("hotspot"), params.get("SettingsWebNetStatus") or {}
+  if isinstance(hs, dict):  # the hotspot lives in the C4 UI's WifiManager: ask it like the Network page does
+    if isinstance(hs.get("password"), str) and hs["password"] != cur.get("password"):
+      network_action({"op": "password", "value": hs["password"]})
+    if hs.get("band") in ("bg", "a") and hs["band"] != cur.get("band"):
+      network_action({"op": "band", "value": hs["band"]})
+  cloudlog.warning(f"settings_web.restore {source} restored={done} skipped={len(skipped)}")
+  return done, len(skipped)
+
+
+def backup_action(body: dict) -> tuple[bool, str, dict]:
+  action = body.get("action")
+  if action not in ("restore", "undo_restore"):
+    return False, "bad request", {}
+  if not parked() or (APP and APP.engaged()):
+    return False, "Park and turn the car off first", {}
+  if action == "restore":
+    data = body.get("backup")
+    err = backup.check_backup(data)
+    if err:
+      return False, err, {}
+    dev = {"commit": (params.get("GitCommit") or "")[:10]}
+    storage.save_json(PRE_RESTORE_FILE, backup.export_backup(params, params.get("SettingsWebNetStatus"), dev, with_unset=True))  # one step back
+    res = _restore(data, "restore")
+    if res is None:
+      return False, "Park and turn the car off first", {}
+    done, skipped = res
+    note = f" ({skipped} skipped: not on this version)" if skipped else ""
+    return True, f"Restored {done} settings{note}. Restart the C4 to apply them all.", {"restored": done, "skipped": skipped}
+  pre = storage.load_json(PRE_RESTORE_FILE, None)
+  if backup.check_backup(pre):
+    return False, "Nothing to undo", {}
+  res = _restore(pre, "undo")
+  if res is None:
+    return False, "Park and turn the car off first", {}
+  done = res[0]
+  try:
+    os.unlink(storage.path(PRE_RESTORE_FILE))
+  except OSError:
+    pass
+  return True, f"Put back {done} settings from before the restore. Restart the C4 to apply them all.", {"restored": done}
+
+
+def history_keys() -> list[str]:
+  if APP and APP._schema is None:  # load the settings list without waiting for the phone (changes after a reboot count too)
+    try:
+      APP.metadata()
+    except Exception:
+      cloudlog.exception("settings_web.history_keys")
+  return [k for k, e in APP._index.items() if not e["readonly"]] if APP and APP._index else []
+
+
+def history_action(body: dict) -> tuple[bool, str]:
+  e = HISTORY.get(body.get("id")) if HISTORY and body.get("action") == "undo" else None
+  if not e:
+    return False, "That change isn't in the history any more"
+  old, entry = e["old"], APP._index.get(e["key"])
+  if entry and entry["item"].get("widget") == "toggle" and not isinstance(old, bool) and old in (0, 1):
+    old = bool(old)  # toggles stored as INT params (BlinkerPauseLateralControl) are set with on/off
+  return APP.set_value(e["key"], old, source="undo")
+
+
+def push_action(body: dict, origin: str) -> tuple[bool, str, dict]:
+  action, endpoint = body.get("action"), body.get("endpoint")
+  if action == "subscribe":
+    ok, msg = PUSH.subscribe(body.get("sub"), body.get("events"), origin)
+    return ok, msg, {}
+  if not isinstance(endpoint, str):
+    return False, "bad request", {}
+  if action == "get":
+    return True, "", {"sub": PUSH.find(endpoint)}
+  if action == "events":
+    return (True, "Saved", {}) if PUSH.set_events(endpoint, body.get("events")) else (False, "Turn notifications on first", {})
+  if action == "unsubscribe":
+    PUSH.unsubscribe(endpoint)
+    return True, "Notifications off", {}
+  if action == "test":
+    n = PUSH.send(None, "C4 notifications work", "You'll hear from your C4 here.", url="/", tag="test", endpoint=endpoint)
+    return (True, "Test sent", {}) if n else (False, "Couldn't send. Is the C4 online?", {})
+  return False, "bad request", {}
+
+
+NOTIFY_LOOP_S = 30.0
+
+
+def notify_loop(stop: threading.Event):
+  while not stop.wait(NOTIFY_LOOP_S):
+    try:
+      if not PUSH.has_subs():
+        continue
+      desc = params.get("UpdaterNewDescription") if params.get_bool("UpdateAvailable") else None
+      procs = APP.procs[1] if APP and APP.procs and time.monotonic() - APP.procs[0] < 10 else None
+      dev = APP.device_stats if APP and APP.device_stats and time.monotonic() - APP.device_stats["t"] < 10 else None
+      NOTIFIER.check(desc, procs, dev)
+    except Exception:
+      cloudlog.exception("settings_web.notify")
+
+
+def _report_ready(rep: dict):
+  if PUSH.has_subs():
+    NOTIFIER.report_ready(rep)
+
+
 class Handler(BaseHTTPRequestHandler):
   server_version = "c4settings"
   protocol_version = "HTTP/1.1"
@@ -1547,7 +1719,7 @@ class Handler(BaseHTTPRequestHandler):
       n = int(self.headers.get("Content-Length") or 0)
     except ValueError:
       n = -1
-    if n < 0 or n > 16384:
+    if n < 0 or n > (BACKUP_BODY_MAX if self.path.split("?", 1)[0] == "/api/backup" else 16384):
       self.close_connection = True
       return None
     return self.rfile.read(n) if n else b""
@@ -1600,6 +1772,21 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, models_state())
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
+      if path == "/api/backup":
+        if parse_qs(urlsplit(self.path).query).get("status"):
+          return self._json(HTTPStatus.OK, backup_status())
+        if self.headers.get("X-C4") != "1":  # holds the logins: only the app asks for it (a plain link or curl gets nothing)
+          return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})
+        return self._json(HTTPStatus.OK, backup_export())
+      if path == "/api/history":
+        return self._json(HTTPStatus.OK, {"entries": HISTORY.entries() if HISTORY else []})
+      if path == "/api/report":
+        route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
+        from openpilot.system.loggerd import konik_queue
+        rep = drive_report.full(route) if konik_queue.valid_route(route) else None
+        return self._json(HTTPStatus.OK, rep) if rep else self._json(HTTPStatus.NOT_FOUND, {"error": "No report for this drive yet"})
+      if path == "/api/push":
+        return self._json(HTTPStatus.OK, {"key": PUSH.public_key()})
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
         info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0], timeline=q.get("only", [""])[0] != "places")
@@ -1637,9 +1824,9 @@ class Handler(BaseHTTPRequestHandler):
     return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
   def do_POST(self):
-    raw = self._read_body()
-    if not self._guard():
+    if not self._guard():  # closes the connection, so the unread body can't become a next request
       return
+    raw = self._read_body()
     # a cross-site form can't set this header without a CORS preflight, which we never answer
     if self.headers.get("X-C4") != "1" or "application/json" not in (self.headers.get("Content-Type") or ""):
       return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})
@@ -1684,6 +1871,18 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg, **extra})
       except Exception:
         cloudlog.exception("settings_web.cloud")
+        return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "device error"})
+    if path in ("/api/backup", "/api/history", "/api/push"):
+      try:
+        if path == "/api/backup":
+          ok, msg, extra = backup_action(body)  # takes _write_lock itself, only around the param writes
+        elif path == "/api/history":
+          (ok, msg), extra = history_action(body), {}
+        else:
+          ok, msg, extra = push_action(body, self.headers.get("Origin") or "")
+        return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg, **extra})
+      except Exception:
+        cloudlog.exception("settings_web.extras")
         return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "device error"})
     if path == "/api/software":
       try:
@@ -1748,9 +1947,16 @@ def address_publisher(stop: threading.Event):
 
 
 def main():
-  global APP, USAGE
+  global APP, USAGE, HISTORY, PUSH, NOTIFIER
   APP = App()
   stop = threading.Event()
+  from openpilot.common.hardware.hw import Paths
+  HISTORY = SettingsHistory(read_value, history_keys)
+  PUSH = Push()
+  NOTIFIER = Notifier(PUSH)
+  threading.Thread(target=HISTORY.loop, args=(stop,), daemon=True, name="history").start()
+  threading.Thread(target=notify_loop, args=(stop,), daemon=True, name="notify").start()
+  threading.Thread(target=drive_report.loop, args=(stop, scan_drives, parked, Paths.log_root, _report_ready), daemon=True, name="report").start()
   threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
   threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()
   USAGE = UsageMeter()

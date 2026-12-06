@@ -396,7 +396,7 @@ function titleOf(item) {
 
 // ---------- network ----------
 async function api(path, body) {
-  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) } : {};
+  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) } : { headers: { "X-C4": "1" } };
   const r = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout((path.startsWith("/api/drives") || path.startsWith("/api/timeline")) ? 25000 : path.startsWith("/api/logs") ? 10000 : body ? 6000 : 4000) : undefined, ...opt });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error || `Error ${r.status}`); e.data = j; throw e; }
@@ -920,8 +920,8 @@ function driveTab() {
       const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
       const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
       const r = h("button", { class: "row tap" }, h("span", { style: "width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:16px;height:16px;display:flex;margin-left:2px" })),
-        h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`)), chip);
-      r.addEventListener("click", () => playVideo(fmtWhen(d.start), `/api/local/${encodeURIComponent(d.route)}.m3u8`));
+        h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d)), chip);
+      r.addEventListener("click", () => openDrive(d));
       return r;
     });
     dWrap.replaceChildren(h("div", { class: "group-title" }, "Recent drives"), h("div", { class: "card" }, ...(rows.length ? rows : [h("div", { class: "row" }, h("div", { class: "body desc" }, cloud ? "No drives on the C4." : "Loading…"))]), all));
@@ -1018,6 +1018,12 @@ function deviceTab() {
   v.append(h("div", { class: "group-title" }, "Connections"), ccard);
   { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
     v.append(h("div", { class: "card", style: "margin-top:22px" }, n.r)); }
+  { const card = h("div", { class: "card", style: "margin-top:22px" });
+    for (const [icon, color, title, sub, fn] of [[ICONS.software, "#34c759", "Backup & Restore", "Save settings and logins to this phone", backupView],
+      [HIST_ICON, "#5e5ce6", "Settings History", "Every change, with undo", historyView], [BELL_ICON, "#ff3b30", "Notifications", "Updates, problems, drive reports", notifyView]]) {
+      const n = navRowEl(icon, color, title, fn); n.dot.remove(); n.sub.textContent = sub; card.append(n.r);
+    }
+    v.append(card); }
   // power
   const off = offroadRow(); fns.push(off.upd);
   const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
@@ -1063,6 +1069,10 @@ function searchView() {
     ["Device health", "C4", "temperature cpu gpu memory storage fan voltage supply power", onC4()],
     ["Location", "C4", "location gps where map maps position place", onC4()],
     ["Recent drives", "Drive", "drives recordings video play recent", () => showTab("drive")],
+    ["Backup & Restore", "C4", "backup restore save settings export import reflash file", backupView],
+    ["Settings History", "C4", "history changes undo log changed recent settings", historyView],
+    ["Notifications", "C4", "notifications push alerts notify bell update problem report", notifyView],
+    ["Drive reports", "Drive", "report summary disengagements engaged miles hard braking warnings", () => showTab("drive")],
     ["Network", "Wi-Fi, hotspot, SIM", "wifi wi fi hotspot tethering sim cellular data usage lte apn internet", networkView],
     ["Wi-Fi", "Network", "wifi wi fi wireless internet ssid connected", () => { networkView(); jumpTo("Wi-Fi"); }],
     ["Wi-Fi metered usage", "Network", "wifi wi fi metered unmetered data uploads", () => { networkView(); jumpTo("Usage on"); }],
@@ -1472,8 +1482,8 @@ function cloudView(svc) {
       const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
       const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
       const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)),
-        h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), h("div", { class: "minibar" + (done ? " done" : "") }, h("i", { style: `width:${Math.round(p.pct * 100)}%` }))), chip);
-      r.addEventListener("click", () => playVideo(fmtWhen(d.start), `/api/local/${encodeURIComponent(d.route)}.m3u8`));
+        h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d), h("div", { class: "minibar" + (done ? " done" : "") }, h("i", { style: `width:${Math.round(p.pct * 100)}%` }))), chip);
+      r.addEventListener("click", () => openDrive(d));
       lc.append(r);
     }
     const up = ds.filter((d) => { const p = driveProgress(svc, d); return p.total && p.done >= p.total; }).length;
@@ -1835,6 +1845,178 @@ function vehicleView() {
 }
 
 // ---------- boot ----------
+// ---------- settings backup, settings history, drive reports, notifications ----------
+const HIST_ICON = P('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>');
+const BELL_ICON = P('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>');
+const errText = (e) => (netErr(e) ? "Couldn't reach your C4" : e.message);
+function fmtSetting(key, v) { // a setting's value the way its row shows it
+  const it = findItem(key);
+  if (typeof v === "boolean" || (it && it.widget === "toggle")) return isOn(v) ? "On" : "Off";
+  const o = it && (it.options || []).find((x) => eq(x.value, v)); if (o) return o.label;
+  if (v === null || v === undefined || v === "") return "–";
+  if (typeof v === "object") return "changed";
+  const n = num(v); if (n !== null && it) { const u = unitText(it.unit); return fmtNum(n, it.step) + (u ? ` ${u}` : ""); }
+  const s = String(v); return s.length > 40 ? s.slice(0, 40) + "…" : s;
+}
+function fmtDur(s) { const m = Math.round((s || 0) / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; }
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+function backupView() {
+  const v = makeView("Backup & Restore", "Settings"); v.append(h("h1", {}, "Backup & Restore"));
+  const save = h("button", { class: "btn" }, "Save Backup"), restore = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Restore from Backup…");
+  const file = h("input", { type: "file", accept: ".json,application/json", style: "display:none" });
+  const undoWrap = h("div", {}), pnote = h("div", { class: "group-desc", style: "text-align:center" });
+  v.append(h("div", { class: "group-desc", style: "margin-top:4px" }, "Saves every setting, your Konik, comma and Mapbox logins and the hotspot password to a file on this phone. After a reflash, restore it here. Keep the file private: it holds your logins."),
+    save, restore, file, pnote, undoWrap);
+  const restartAsk = (msg) => confirmSheet("Restart the C4?", `${msg} Some settings only take effect after a restart.`, "Restart Now", () => api("/api/device", { action: "reboot" }).then((r) => toast(ICONS.check, r.message), (e) => toast(ICONS.warn, errText(e), true)));
+  const loadStatus = async () => {
+    let st = null; try { st = await api("/api/backup?status=1"); } catch (e) {}
+    undoWrap.replaceChildren();
+    if (st && st.undo) {
+      const u = h("button", { class: "btn secondary", style: "margin-top:22px" }, "Undo Last Restore");
+      u.addEventListener("click", () => confirmSheet("Undo the restore?", `Puts back the settings you had before it (saved ${new Date(st.undo).toLocaleString()}).`, "Undo Restore", async () => {
+        try { const r = await api("/api/backup", { action: "undo_restore" }); loadStatus(); restartAsk(r.message); } catch (e) { toast(ICONS.warn, errText(e), true); } }));
+      undoWrap.append(u);
+    }
+  };
+  // fetched when the page opens: iPhone only shows the share sheet straight from a tap, not after a network wait
+  let latest = null; const prefetch = () => api("/api/backup").then((d) => { latest = d; }, () => {});
+  const download = (blob, name, n) => { const url = URL.createObjectURL(blob), a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); toast(ICONS.check, `Backup downloaded (${n} settings)`); };
+  save.addEventListener("click", async () => {
+    let data = latest;
+    if (!data) { try { data = await api("/api/backup"); } catch (e) { return toast(ICONS.warn, errText(e), true); } }
+    const n = Object.keys(data.params).length, name = `c4-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    const blob = new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }), f = new File([blob], name, { type: "application/json" });
+    if (!(navigator.canShare && navigator.canShare({ files: [f] }))) return download(blob, name, n);
+    try { await navigator.share({ files: [f] }); toast(ICONS.check, `Backup saved (${n} settings)`); } // share sheet -> Save to Files
+    catch (e) { if (e.name !== "AbortError") download(blob, name, n); }
+    prefetch();
+  });
+  restore.addEventListener("click", () => { file.value = ""; file.click(); });
+  file.addEventListener("change", async () => {
+    const f = file.files && file.files[0]; if (!f) return;
+    let data = null; try { data = JSON.parse(await f.text()); } catch (e) {}
+    if (!data || data.format !== "c4-settings-backup" || !data.params || typeof data.params !== "object") return toast(ICONS.warn, "This isn't a C4 settings backup", true);
+    const when = data.created ? new Date(data.created).toLocaleString() : "unknown date", dev = data.device || {};
+    confirmSheet("Restore this backup?", `${Object.keys(data.params).length} settings${data.hotspot ? " and the hotspot password" : ""} from ${when}${dev.commit ? ` (version ${dev.commit.slice(0, 7)})` : ""}. Your current settings are kept so you can undo.`, "Restore", async () => {
+      try { const r = await api("/api/backup", { action: "restore", backup: data }); loadStatus(); prefetch(); restartAsk(r.message); } catch (e) { toast(ICONS.warn, errText(e), true); }
+    });
+  });
+  const upd = () => { const parked = !!state.values.IsOffroad; restore.disabled = !parked; pnote.textContent = parked ? "" : "Turn the car off to restore."; };
+  if (pushView(v, [upd], "#/d/backup")) { upd(); loadStatus(); prefetch(); }
+}
+
+function historyView() {
+  const v = makeView("Settings History", "Settings"); v.append(h("h1", {}, "Settings History"));
+  const wrap = h("div", {}); v.append(wrap);
+  const SRC = { phone: "Phone", c4: "C4 or car", restore: "Restore", undo: "Undo" };
+  let data = null, sig = "";
+  const load = async () => { try { data = await api("/api/history"); } catch (e) { if (!data) data = { error: errText(e) }; } render(); };
+  const row = (e) => {
+    const title = keyTitles[e.key] || e.key;
+    const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, title), h("div", { class: "desc" }, `${fmtSetting(e.key, e.old)} → ${fmtSetting(e.key, e.new)}`)),
+      h("div", { class: "val", style: "font-size:13px;text-align:right;line-height:1.35" }, new Date(e.t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), h("br"), SRC[e.source] || e.source));
+    r.addEventListener("click", () => confirmSheet(`Undo “${title}”?`, `Sets it back to ${fmtSetting(e.key, e.old)}.`, "Undo", async () => {
+      try { const x = await api("/api/history", { action: "undo", id: e.id }); toast(ICONS.check, x.message || `${title}: ${fmtSetting(e.key, e.old)}`); } catch (err) { toast(ICONS.warn, errText(err), true); }
+      load();
+    }));
+    return r;
+  };
+  function render() {
+    const s = JSON.stringify(data); if (s === sig) return; sig = s;
+    if (data.error) return wrap.replaceChildren(h("div", { class: "empty" }, data.error));
+    data.entries = data.entries.filter((e) => fmtSetting(e.key, e.old) !== fmtSetting(e.key, e.new)); // e.g. 0 -> false
+    if (!data.entries.length) return wrap.replaceChildren(h("div", { class: "empty" }, "No changes yet. Changes made here, on the C4 screen or with the car's buttons show up here."));
+    const groups = new Map(); for (const e of data.entries) { const k = dayLabel(e.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    wrap.replaceChildren(...[...groups].flatMap(([day, es]) => [h("div", { class: "group-title" }, day), h("div", { class: "card" }, ...es.map(row))]));
+  }
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 5000); };
+  if (pushView(v, [], "#/d/history")) loop();
+}
+
+function reportLine(d) { // one line under a drive in the lists
+  const r = d.report; if (!r) return null;
+  return h("div", { class: "desc", style: "-webkit-line-clamp:1" }, r.miles < 0.1 ? "Didn't move" : `${r.miles} mi · openpilot ${r.engaged_pct}%`);
+}
+function openDrive(d) { return d.report ? reportSheet(d.route, fmtWhen(d.start)) : playVideo(fmtWhen(d.start), `/api/local/${encodeURIComponent(d.route)}.m3u8`); }
+async function reportSheet(route, title) {
+  let r; try { r = await api(`/api/report?route=${encodeURIComponent(route)}`); } catch (e) { return toast(ICONS.warn, errText(e), true); }
+  const tile = (k, val) => h("div", { class: "tile" }, h("div", { class: "tk" }, k), h("div", { class: "tv" }, val));
+  const play = h("button", { class: "btn", style: "margin-top:0" }, "Play Video");
+  play.addEventListener("click", () => playVideo(title, `/api/local/${encodeURIComponent(route)}.m3u8`));
+  const kids = [h("div", { class: "stitle" }, title || "Drive report")];
+  if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); return; }
+  const t0 = r.start_wall || r.start; // the log's own clock; the folder time is up to a minute late
+  const at = (t) => (t0 ? new Date((t0 + t) * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : `${Math.floor(t / 60)} min in`);
+  kids.push(h("div", { class: "tiles", style: "margin-bottom:14px" },
+    tile("Distance", `${r.miles} mi`), tile("Time", fmtDur(r.duration_s)),
+    tile("openpilot", `${r.engaged_pct}%`), tile("Steering only", `${r.mads_pct}%`),
+    tile("Average", `${r.avg_mph} mph`), tile("Top speed", `${r.max_mph} mph`)), play);
+  const list = (titleTxt, rows) => rows.length ? [h("div", { class: "group-title" }, titleTxt), h("div", { class: "card" }, ...rows)] : [];
+  const line = (t, d, v) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t), d ? h("div", { class: "desc" }, d) : null), v != null ? h("div", { class: "val" }, v) : null);
+  kids.push(...list(`Disengagements · ${r.disengagements.length}`, r.disengagements.map((x) => line(x.reason, `${x.mph} mph`, at(x.t)))));
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  kids.push(...list("Warnings", r.alerts.map((a) => line(cap(a.text), a.status === "critical" ? "Critical" : "", a.count > 1 ? `${a.count}×` : at(a.first)))));
+  kids.push(...list(`Hard braking · ${r.hard_brakes.length}`, r.hard_brakes.map((x) => line(`Hard brake at ${x.mph} mph`, `${Number(x.accel).toFixed(1)} m/s² · ${x.engaged ? "openpilot driving" : "you driving"}`, at(x.t)))));
+  if (r.missing) kids.push(h("div", { class: "group-desc" }, `${plural(r.missing, "minute")} of this drive couldn't be read.`));
+  openSheet(h("div", {}, ...kids));
+}
+
+const b64uBytes = (s) => { const b = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+async function swReg() { if (!("serviceWorker" in navigator) || !window.isSecureContext) return null; try { return await navigator.serviceWorker.register("/sw.js"); } catch (e) { return null; } }
+function notifyView() {
+  const v = makeView("Notifications", "Settings"); v.append(h("h1", {}, "Notifications"));
+  const body = h("div", {}); v.append(body);
+  const EV = [["update", "Update ready", "A new version is downloaded and ready to install"], ["problem", "C4 problem", "A process stopped, overheating, or storage almost full"], ["report", "Drive report", "A short summary after you park"]];
+  async function turnOn() {
+    try {
+      if ((await Notification.requestPermission()) !== "granted") { toast(ICONS.warn, "Notifications weren't allowed", true); return render(); }
+      const reg = await swReg(); if (!reg) throw new Error("Couldn't start notifications on this phone");
+      await navigator.serviceWorker.ready;
+      const { key } = await api("/api/push");
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+      const r = await api("/api/push", { action: "subscribe", sub: sub.toJSON(), events: EV.map((e) => e[0]) });
+      toast(ICONS.check, r.message);
+    } catch (e) { toast(ICONS.warn, errText(e) || "Couldn't turn on notifications", true); }
+    render();
+  }
+  async function render() {
+    const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+    if (!window.isSecureContext || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      return body.replaceChildren(h("div", { class: "empty" }, !window.isSecureContext ? "Notifications need the secure link: open your C4 app from comma4.duckdns.org, not the hotspot address."
+        : /iPhone|iPad/.test(navigator.userAgent) && !standalone ? "On iPhone, add this app to your Home Screen first (Share → Add to Home Screen), then open it from there." : "This browser can't show notifications."));
+    }
+    const reg = await swReg(), sub = reg && (await reg.pushManager.getSubscription());
+    let mine = null; if (sub) { try { mine = (await api("/api/push", { action: "get", endpoint: sub.endpoint })).sub; } catch (e) {} }
+    if (!sub || !mine) {
+      const on = h("button", { class: "btn" }, "Turn On Notifications"); on.addEventListener("click", turnOn);
+      return body.replaceChildren(h("div", { class: "group-desc", style: "margin-top:4px" }, "Your C4 can tell you when an update is ready, when something goes wrong, and give you a short report after each drive."), on,
+        Notification.permission === "denied" ? h("div", { class: "group-desc", style: "color:var(--red)" }, "Notifications are blocked for this app. Allow them in iPhone Settings → Notifications → C4.") : null);
+    }
+    const card = h("div", { class: "card" });
+    for (const [k, t, d] of EV) {
+      const sw = h("button", { class: "sw ctrl" + (mine.events.includes(k) ? " on" : ""), role: "switch", "aria-label": t });
+      sw.addEventListener("click", async () => {
+        const evs = mine.events.includes(k) ? mine.events.filter((x) => x !== k) : [...mine.events, k];
+        try { await api("/api/push", { action: "events", endpoint: sub.endpoint, events: evs }); mine.events = evs; sw.classList.toggle("on", evs.includes(k)); } catch (e) { toast(ICONS.warn, errText(e), true); }
+      });
+      card.append(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t), h("div", { class: "desc" }, d)), sw));
+    }
+    const test = h("button", { class: "btn secondary" }, "Send Test Notification");
+    test.addEventListener("click", async () => { try { toast(ICONS.check, (await api("/api/push", { action: "test", endpoint: sub.endpoint })).message); } catch (e) { toast(ICONS.warn, errText(e), true); } });
+    const off = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Turn Off on This Phone");
+    off.addEventListener("click", async () => { try { await api("/api/push", { action: "unsubscribe", endpoint: sub.endpoint }); } catch (e) {} try { await sub.unsubscribe(); } catch (e) {} render(); });
+    body.replaceChildren(h("div", { class: "group-title" }, "Tell me when"), card, test, off, h("div", { class: "group-desc", style: "text-align:center" }, "Sent by your C4 while it's online (Wi-Fi or SIM)."));
+  }
+  if (pushView(v, [], "#/d/notify")) render();
+}
+// a tapped notification: open what it's about
+function openLink(hash) {
+  const rm = (hash || "").match(/^#\/r\/([\w-]+)/); if (rm) return reportSheet(rm[1], "Drive report");
+  if (hash === "#/d/logs") return logsView();
+  if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
+}
+
 async function boot() {
   const st = $("#stack"); st.replaceChildren(h("div", { class: "view", style: "padding-top:calc(env(safe-area-inset-top) + 60px)" },
     h("h1", {}, "C4"), ...Array.from({ length: 7 }, () => h("div", { class: "skeleton" }))));
@@ -1862,10 +2044,13 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") logsView();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView }[m[2]] || logsView)();
+  if (/^#\/r\//.test(deep)) openLink(deep);
+  swReg();
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
   poll();
 }
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => { if (schema && e.data && e.data.open) openLink(e.data.open); });
 boot();
 </script>
 </body>
