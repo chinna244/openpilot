@@ -85,7 +85,11 @@ def rollback_blocker() -> str:
   """Why launch_chffrplus.sh would refuse to roll back, or "" when it can."""
   if not os.path.isdir(PREVIOUS):
     return "no previous version"
-  if run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], BASEDIR).strip():
+  # LFS client off and LFS files left out: with it on, git status runs lfs.py on LFS files it sees as changed (the qrcode
+  # .npz fixtures are committed raw but marked LFS), which rewrites objects in .git, and launch_chffrplus.sh then skips
+  # every staged update as "modified"
+  if run(["git", "--no-optional-locks", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
+          "status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude,attr:filter=lfs)"], BASEDIR).strip():
     return "local changes on the device"
   if AGNOS:
     agnos = run(["bash", "-c", "unset AGNOS_VERSION && source launch_env.sh && echo -n $AGNOS_VERSION"], PREVIOUS).strip()
@@ -630,13 +634,19 @@ def main() -> None:
       # Attempt an update
       exception = None
       try:
-        # TODO: reuse overlay from previous updated instance if it looks clean
-        init_overlay()
-
         # ensure we have some params written soon after startup
         updater.set_params(False, update_failed_count, exception)
 
-        if not system_time_valid() or first_run:
+        # init_overlay stamps .overlay_init with the clock, and a C4 boots with its clock at the AGNOS build date until
+        # NTP, the cell network or GPS sets it: a stamp from that clock makes launch_chffrplus.sh skip the staged update
+        if not system_time_valid():
+          wait_helper.sleep(10)
+          continue
+
+        # TODO: reuse overlay from previous updated instance if it looks clean
+        init_overlay()
+
+        if first_run:
           first_run = False
           wait_helper.sleep(60)
           continue

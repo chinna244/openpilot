@@ -1,4 +1,6 @@
+import os
 import subprocess
+import threading
 
 from openpilot.system.updated import updated
 from openpilot.system.updated.proven import DriveProof, ENGAGED_MIN_S
@@ -508,3 +510,84 @@ class TestVersions:
       u.fetch_update()
       checkout = next(c for c in cmds if "checkout" in c)
       assert checkout[-1] == expected and checkout[-2] == "develop"
+
+
+class TestUpdaterKeepsGitUntouched:
+  """A write to BASEDIR/.git after .overlay_init makes launch_chffrplus.sh skip the staged update (C4, 2026-12-06)."""
+
+  def test_rollback_check_never_runs_the_lfs_client(self, tmp_path, monkeypatch):
+    prev, cur = tmp_path / "previous", make_repo(tmp_path / "cur")
+    prev.mkdir()
+    # a file committed raw, then marked LFS (the qrcode .npz fixtures), with an LFS client that leaves a mark when run
+    (cur / ".gitattributes").write_text("*.npz filter=lfs\n")
+    (cur / "x.npz").write_text("raw")
+    subprocess.check_call(["git", "add", ".gitattributes", "x.npz"], cwd=cur)
+    subprocess.check_call(["git", "-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", "b"], cwd=cur)
+    mark = tmp_path / "lfs_client_ran"
+    (cur / ".git" / "lfs.sh").write_text(f"#!/bin/sh\ntouch {mark}\ncat\n")
+    (cur / ".git" / "lfs.sh").chmod(0o755)
+    subprocess.check_call(["git", "config", "filter.lfs.process", ""], cwd=cur)  # repo config wins over a global git-lfs
+    subprocess.check_call(["git", "config", "filter.lfs.clean", str(cur / ".git" / "lfs.sh")], cwd=cur)
+    subprocess.check_call(["git", "config", "filter.lfs.required", "true"], cwd=cur)
+    # same size, newer mtime: git can't tell from the stat alone, so plain status would run the client to compare
+    (cur / "x.npz").write_text("rax")
+    later = (cur / "x.npz").stat().st_mtime + 10
+    os.utime(cur / "x.npz", (later, later))
+    monkeypatch.setattr(updated, "PREVIOUS", str(prev))
+    monkeypatch.setattr(updated, "BASEDIR", str(cur))
+    monkeypatch.setattr(updated, "AGNOS", False)
+
+    assert updated.rollback_blocker() == ""
+    assert not mark.exists()
+    (cur / "f").write_text("patched")  # a normal local change still blocks a rollback
+    assert updated.rollback_blocker() == "local changes on the device"
+    assert not mark.exists()
+
+  def test_no_overlay_before_the_clock_is_valid(self, tmp_path, monkeypatch):
+    class Stop(Exception):
+      pass
+
+    calls = []
+    clock = iter([False, False, True])
+    monkeypatch.setattr(updated, "LOCK_FILE", str(tmp_path / "lock"))
+    monkeypatch.setattr(updated, "STAGING_ROOT", str(tmp_path / "staging"))
+    monkeypatch.setattr(updated, "Params", lambda: FakeParams(InstallDate="x"))
+    monkeypatch.setattr(updated, "Updater", lambda: type("U", (), {"set_params": lambda *a: calls.append("params")})())
+    monkeypatch.setattr(updated, "set_consistent_flag", lambda *a: None)
+    monkeypatch.setattr(updated, "watch_update_requests", lambda *a: None)
+    monkeypatch.setattr(updated, "system_time_valid", lambda: next(clock))
+    monkeypatch.setattr(updated, "init_overlay", lambda: calls.append("init_overlay"))
+
+    def sleep(self, t):
+      calls.append(f"sleep {t}")
+      if "init_overlay" in calls:
+        raise Stop
+    monkeypatch.setattr(updated.WaitTimeHelper, "sleep", sleep)
+
+    def init(self):
+      self.ready_event, self.user_request = threading.Event(), 0
+    monkeypatch.setattr(updated.WaitTimeHelper, "__init__", init)
+
+    try:
+      updated.main()
+    except Stop:
+      pass
+    # params are written right away, but the overlay (and its .overlay_init stamp) waits for a valid clock
+    assert calls[:5] == ["params", "sleep 10", "params", "sleep 10", "params"]
+    assert calls[5] == "init_overlay"
+
+
+def test_files_marked_lfs_are_lfs_objects():
+  # a file marked LFS but committed as a plain object always looks changed once the LFS client is set up (C4 updates, 2026-12-06)
+  git = ["git", "-C", updated.BASEDIR, "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
+  paths = subprocess.check_output([*git, "ls-files", "-z", ":(attr:filter=lfs)"]).decode().split("\0")
+  batch = "".join(f"HEAD:{p}\n" for p in paths if p)
+  out = subprocess.run([*git, "cat-file", "--batch"], input=batch.encode(), capture_output=True, check=True).stdout
+  raw, i = [], 0
+  for p in filter(None, paths):
+    header_end = out.index(b"\n", i)
+    size = int(out[i:header_end].split()[2])
+    if not out[header_end + 1:header_end + 1 + size].startswith(b"version https://git-lfs"):
+      raw.append(p)
+    i = header_end + 1 + size + 1
+  assert raw == [], f"marked LFS in .gitattributes but committed as plain objects: {raw}"
