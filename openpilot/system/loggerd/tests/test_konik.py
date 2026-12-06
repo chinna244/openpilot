@@ -114,8 +114,8 @@ def test_other_forbidden_responses_are_not_queued_acknowledgements(context, url,
   assert getxattr(str(path), 'user.konik.upload') is None
 
 
-@pytest.mark.parametrize('blocked', ['onroad', 'disabled', 'metered', 'cellular', 'offline'])
-def test_upload_requires_enabled_offroad_unmetered_wifi(context, blocked):
+@pytest.mark.parametrize('blocked', ['onroad', 'disabled', 'metered', 'metered_cellular', 'offline'])
+def test_upload_requires_enabled_offroad_unmetered_network(context, blocked):
   file(context)
   if blocked == 'onroad':
     context.params.values['IsOffroad'] = False
@@ -123,11 +123,20 @@ def test_upload_requires_enabled_offroad_unmetered_wifi(context, blocked):
     context.params.values['KonikUploadsEnabled'] = False
   elif blocked == 'metered':
     context.device.networkMetered = True
+  elif blocked == 'metered_cellular':
+    context.device.networkType, context.device.networkMetered = konik.NetworkType.cell4G, True
   else:
-    context.device.networkType = konik.NetworkType.cell4G if blocked == 'cellular' else konik.NetworkType.none
+    context.device.networkType = konik.NetworkType.none
   assert context.worker.step() is None
   context.put.assert_not_called()
   context.client.get.assert_not_called()
+
+
+def test_unmetered_cellular_uploads(context):
+  path = file(context)
+  context.device.networkType = konik.NetworkType.cell4G
+  assert context.worker.step() is True
+  assert getxattr(str(path), 'user.konik.upload') == b'1'
 
 
 def test_locked_segments_are_skipped(context):
