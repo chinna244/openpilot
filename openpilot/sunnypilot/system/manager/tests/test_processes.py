@@ -4,8 +4,15 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import os
+import sys
+from copy import copy
+from multiprocessing import Event
 from types import SimpleNamespace
 
+import pytest
+
+from openpilot.cereal import custom
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.system.manager.process_config import always_run, managed_processes
@@ -153,3 +160,79 @@ class TestRestartingProcess(OpenpilotTestCase):
     p.die()
     p.start()
     assert p.proc is None and p.backoff == 2 * p.BACKOFF
+
+
+@pytest.mark.parametrize("mici", [True, False])
+def test_sunnylink_restore_confirmation_restarts_ui(monkeypatch, mici):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import sunnylink as tici_layout
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import sunnylink as mici_layout
+  from openpilot.system.ui.lib.application import GuiApplication
+  from openpilot.system.ui.widgets import DialogResult
+
+  app = GuiApplication()
+  dialogs = []
+  monkeypatch.setattr(app, "push_widget", dialogs.append)
+  monkeypatch.setattr(app, "texture", lambda *args: None)
+  status = custom.BackupManagerSP.new_message(restoreStatus="completed", restoreProgress=100.0)
+  module = mici_layout if mici else tici_layout
+  monkeypatch.setattr(module, "gui_app", app)
+  monkeypatch.setattr(module, "ui_state", SimpleNamespace(sm={"backupManagerSP": status}))
+
+  if mici:
+    monkeypatch.setattr(module, "BigConfirmationDialog", lambda **kwargs: kwargs["confirm_callback"])
+    layout = module.SunnylinkLayoutMici.__new__(module.SunnylinkLayoutMici)
+  else:
+    monkeypatch.setattr(module, "ConfirmDialog", lambda *args, **kwargs: kwargs["callback"])
+    layout = module.SunnylinkLayout.__new__(module.SunnylinkLayout)
+
+  layout._restore_in_progress = True
+  layout._backup_in_progress = False
+  layout._backup_btn = layout._restore_btn = SimpleNamespace(set_enabled=lambda enabled: None)
+  layout.handle_backup_restore_progress()
+
+  process = copy(managed_processes["ui"])
+  release = Event()
+  replacement_started = Event()
+
+  def confirm_restore(*_):
+    if mici:
+      dialogs[0]()
+    else:
+      dialogs[0](DialogResult.CANCEL)
+      assert not app._window_close_requested
+      dialogs[0](DialogResult.CONFIRM)
+    list(app.render())
+
+  def show_replacement(*_):
+    replacement_started.set()
+    release.wait(5)
+
+  process.launcher = confirm_restore
+  process.start()
+  first = process.proc
+  try:
+    first.join(3)
+    assert first.exitcode is not None
+    process.launcher = show_replacement
+    process.start()
+    assert process.proc is not first
+    assert replacement_started.wait(3)
+  finally:
+    release.set()
+    process.proc.join(3)
+    process.stop()
+
+
+@pytest.mark.parametrize(("name", "exit_code"), [("ui", 0), ("ui", 1), ("deleter", os.EX_TEMPFAIL)])
+def test_normal_exits_do_not_restart_process(name, exit_code):
+  process = copy(managed_processes[name])
+  process.launcher = lambda *_: sys.exit(exit_code)
+  process.start()
+  first = process.proc
+  try:
+    first.join(3)
+    assert first.exitcode == exit_code
+    process.start()
+    assert process.proc is first
+  finally:
+    process.stop()

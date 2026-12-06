@@ -23,6 +23,14 @@ from openpilot.sunnypilot.speed_limit_vision import fetch as sign_vision_fetch
 AUDIO_PROCESSES = ("micd", "soundd")
 
 
+class UiProcess(PythonProcess):
+  def start(self) -> None:
+    # GuiApplication uses EX_TEMPFAIL to request a restart after closing the window.
+    if self.proc is not None and self.proc.exitcode == os.EX_TEMPFAIL:
+      self.stop()
+    super().start()
+
+
 class RestartingPythonProcess(PythonProcess):
   """A PythonProcess that manager starts again after it dies: start() leaves
   a proc that has exited in place for good. For jetlinkd, which holds the USB
