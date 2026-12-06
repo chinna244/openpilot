@@ -443,3 +443,44 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert sw.remote_timeline("konik", route["fullname"]) is None
     assert sw.remote_timeline("konik", route["fullname"]) is None
     assert calls == ["https://blob.example/y/0/events.json"]  # one probe, then the miss is remembered
+
+  def test_tailscale_address(self):
+    self.params.put("TailscaleState", {"status": "connected", "ip": "100.109.188.59", "name": "c4"}, block=True)
+    assert sw.tailscale_ip() == "100.109.188.59"
+    assert sw.refresh_networks().endswith("100.109.188.59:8088 (Tailscale)")
+    assert sw.client_allowed("127.0.0.1") and sw.host_allowed("100.109.188.59:8088")  # tailscaled hands tailnet connections over loopback
+    self.params.put("TailscaleState", {"status": "log in needed", "ip": "100.109.188.59"}, block=True)
+    assert sw.tailscale_ip() == ""
+
+  def test_stats_without_login_and_location(self, monkeypatch):
+    def fake_api(svc, path, user=False):
+      if user:
+        raise RuntimeError("needs your Konik login")
+      return {"all": {"distance": 1187.3, "minutes": 2864, "routes": 280}}
+    monkeypatch.setattr(sw, "_api", fake_api)
+    sw._remote_cache.clear()
+    d = sw.remote_drives("konik")
+    assert not d["ok"] and d["error"] == "needs your Konik login" and d["stats"]["all"]["routes"] == 280
+    assert sw.device_location() is None or isinstance(sw.device_location(), dict)
+    self.params.put("LastGPSPositionFused", json.dumps({"latitude": 42.971130510113824, "longitude": -87.89397334697198}), block=True)
+    loc = self.app.state()["location"]
+    assert loc["lat"] == 42.97113 and loc["lng"] == -87.89397 and 0 <= loc["age"] < 60
+    self.params.put("LastGPSPositionFused", json.dumps({"latitude": 0, "longitude": 0}), block=True)
+    assert sw.device_location() is None
+
+  def test_maps_token_and_drive_places(self, monkeypatch):
+    assert not sw.maps_action({"token": "sk.eyJ1.secret"})[0]
+    assert sw.mapbox_token() == "" and self.app.state()["maps"] is False
+    assert sw.maps_action({"token": " pk.eyJ1IjoieCJ9.abc_DEF-1 "})[0] and sw.mapbox_token() == "pk.eyJ1IjoieCJ9.abc_DEF-1"
+    assert self.app.state()["maps"] is True
+    route = {"fullname": "0123456789abcdef|0000003e--c56c36c84d", "start_lat": 42.9738, "start_lng": -87.8966, "end_lat": 42.5156, "end_lng": -87.9482}
+    sw._remote_cache[("routes", "comma")] = (sw.time.monotonic(), [route])
+    asked = []
+    monkeypatch.setattr(sw, "place_name", lambda lat, lng: asked.append((lat, lng)) or f"P{len(asked)}")
+    monkeypatch.setattr(sw, "remote_timeline", lambda svc, name: None)
+    assert sw.drive_info("comma", route["fullname"]) == {"timeline": None, "places": {"start": "P1", "end": "P2"}}
+    assert asked == [(42.9738, -87.8966), (42.5156, -87.9482)]  # only the server's own coordinates
+    assert sw.drive_info("comma", "0123456789abcdef|unknown") is None
+    assert sw.device_map("purple") is None
+    assert sw.maps_action({"token": ""})[0] and sw.mapbox_token() == ""
+    assert sw.drive_info("comma", route["fullname"])["places"] is None  # no token: no Mapbox requests

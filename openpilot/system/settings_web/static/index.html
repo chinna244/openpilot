@@ -116,11 +116,11 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .numval { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--sub); font-size: 17px; margin-right: 10px; transition: color .2s, transform .15s; }
 .numval.bump { transform: scale(1.12); color: var(--accent); }
 .empty { text-align: center; color: var(--sub); padding: 40px 20px; }
-#toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, 140%); z-index: 50;
+#toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, calc(100% + 40px + env(safe-area-inset-bottom))); opacity: 0; pointer-events: none; z-index: 50;
   background: rgba(30,30,32,.92); color: #fff; padding: 12px 18px; border-radius: 14px; font-size: 15px; font-weight: 500;
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow); transition: transform .4s cubic-bezier(.32,.72,0,1);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow); transition: transform .4s cubic-bezier(.32,.72,0,1), opacity .3s;
   display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); }
-#toast.show { transform: translate(-50%, 0); }
+#toast.show { transform: translate(-50%, 0); opacity: 1; }
 #toast svg { width: 18px; height: 18px; flex: none; }
 #banner { position: fixed; top: 0; left: 0; right: 0; z-index: 40; padding: calc(env(safe-area-inset-top) + 4px) 16px 6px; text-align: center;
   background: var(--orange); color: #000; font-size: 13px; font-weight: 600; transform: translateY(-100%); transition: transform .3s; }
@@ -141,6 +141,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 @keyframes sk { to { background-position: -200% 0; } }
 .foot { color: var(--sub); font-size: 12px; text-align: center; margin-top: 26px; }
 /* software update */
+[hidden] { display: none !important; }
 .badge { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--red); color: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; animation: pop .4s cubic-bezier(.3,1.6,.5,1); }
 @keyframes pop { from { transform: scale(0); } }
 .hero { background: var(--card); border-radius: 16px; padding: 26px 20px 20px; text-align: center; margin-bottom: 8px; }
@@ -683,18 +684,55 @@ function liveCard() {
   return { el, upd };
 }
 
+const PIN_ICON = P('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>');
+function locationCard() {
+  // the C4's last GPS fix, read on the C4; tapping opens Apple Maps (the only time the position leaves the phone)
+  const sub = h("div", { class: "desc", style: "-webkit-line-clamp:1" });
+  const row = h("a", { class: "row tap withicon", target: "_blank", rel: "noopener", style: "text-decoration:none;color:inherit" },
+    h("span", { class: "ico", style: "background:#ff375f", html: PIN_ICON }), h("div", { class: "body" }, h("div", { class: "title" }, "Location"), sub),
+    h("span", { class: "val", style: "color:var(--accent)" }, "Maps"), h("span", { class: "chev", html: CHEV }));
+  const img = h("img", { alt: "Map of where the C4 is", style: "display:block;width:100%;aspect-ratio:600/280;object-fit:cover;background:var(--card2)", hidden: true });
+  img.addEventListener("error", () => { img.hidden = true; });
+  const mapLink = h("a", { target: "_blank", rel: "noopener", style: "display:block" }, img);
+  const tokRow = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:15px" }), h("div", { class: "desc" })), h("span", { class: "chev", html: CHEV }));
+  tokRow.addEventListener("click", mapsSheet);
+  const el = h("div", { class: "card", hidden: true, style: "margin:-6px 0 16px;overflow:hidden" }, mapLink, row, tokRow);
+  let mapKey = "";
+  const upd = () => {
+    const L = state.location; el.hidden = !L; if (!L) return;
+    const key = state.maps ? `${L.lat},${L.lng},${matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"}` : "";
+    if (key !== mapKey) { mapKey = key; img.hidden = !key; if (key) img.src = `/api/map.png?style=${key.split(",")[2]}&at=${encodeURIComponent(key)}`; }
+    tokRow.querySelector(".title").textContent = state.maps ? "Mapbox" : "Show a map and place names";
+    tokRow.querySelector(".desc").textContent = state.maps ? "On: the C4 asks Mapbox with your token" : "Paste your Mapbox token once";
+    sub.textContent = `${L.lat.toFixed(5)}, ${L.lng.toFixed(5)} · ${state.live ? "driving now" : `last fix ${ageText(L.age)}`}`;
+    row.href = mapLink.href = `https://maps.apple.com/?ll=${L.lat},${L.lng}&q=${encodeURIComponent("My C4")}`;
+  };
+  return { el, upd };
+}
+
+function mapsSheet() {
+  const ta = h("textarea", { rows: 2, placeholder: "pk.…", autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false",
+    style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
+  const send = async (token) => { try { const r = await api("/api/maps", { token }); closeSheet(); toast(ICONS.check, r.message); poll(); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
+  const save = h("button", { class: "btn" }, "Save Token"); save.addEventListener("click", () => send(ta.value));
+  const kids = [h("div", { class: "stitle" }, "Mapbox"), h("div", { class: "sdesc", style: "text-align:left" }, "Shows a map of where the C4 is and place names on your drives. The C4 asks Mapbox, so the token stays on the C4 (navigation uses the same token). Mapbox sees the C4's position and your drives' start and end points.\n\n1. Sign in at account.mapbox.com.\n2. Under Tokens, copy the Default public token (starts with pk.).\n3. Paste it here."), ta, save];
+  if (state.maps) { const rm = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Remove Token"); rm.addEventListener("click", () => send("")); kids.push(rm); }
+  openSheet(h("div", { style: "white-space:pre-wrap" }, ...kids));
+}
+
 function home() {
   const v = makeView("C4", null);
   const pill = devicePill();
   v.append(h("div", { class: "hdr" }, h("h1", {}, "C4"), pill.el));
   const st = statusCard(); v.append(st.el);
   const lv = liveCard(); v.append(lv.el);
+  const loc = locationCard(); v.append(loc.el);
   const input = h("input", { type: "search", placeholder: "Search settings", autocomplete: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "search" });
   const search = h("div", { class: "search" }, h("span", { html: ICONS.search, style: "display:flex" }), input,
     h("button", { class: "clear", html: ICONS.x, onclick: () => { input.value = ""; runSearch(); input.blur(); } }));
   v.append(search);
   const list = h("div", {}); const results = h("div", { hidden: true }); v.append(list, results);
-  const fns = [st.upd, lv.upd, pill.upd];
+  const fns = [st.upd, lv.upd, loc.upd, pill.upd];
 
   const card = h("div", { class: "card" });
   { const vr = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${PANEL_COLORS.vehicle}`, html: ICONS.vehicle }),
@@ -957,7 +995,7 @@ function fmtBytes(b) { return b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.m
 function fmtWhen(t) { const d = new Date(t * 1000); const today = new Date(); const y = new Date(Date.now() - 864e5);
   const day = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return `${day}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`; }
-function ageText(sec) { if (sec == null) return "never"; if (sec < 60) return "just now"; if (sec < 3600) return `${Math.round(sec / 60)} min ago`; return `${Math.round(sec / 3600)} h ago`; }
+function ageText(sec) { if (sec == null) return "never"; if (sec < 60) return "just now"; if (sec < 3600) return `${Math.round(sec / 60)} min ago`; if (sec < 172800) return `${Math.round(sec / 3600)} h ago`; return `${Math.round(sec / 86400)} d ago`; }
 function cloudSummary(svc, c) {
   if (!c) return { on: false, text: "" };
   if (svc === "konik") {
@@ -1002,12 +1040,17 @@ function cloudView(svc) {
   let remote = null, statsMode = "all", lastSig = "", remoteSig = "";
   // engaged stretches per cloud drive, loaded as rows scroll into view, two at a time
   const tlCache = new Map(), tlQ = [], tlWait = new Map(); let tlBusy = 0;
+  const drawInfo = (bar, info) => {
+    const pl = info && info.places, place = bar._place;
+    if (place && pl && (pl.start || pl.end)) { place.textContent = `${pl.start || "?"} to ${pl.end || "?"}`; place.hidden = false; }
+    drawTl(bar, info && info.timeline);
+  };
   const drawTl = (bar, tl) => { if (!tl || !tl.duration) { bar.remove(); return; }
     bar.replaceChildren(...tl.engaged.map(([a, b]) => h("i", { style: `left:${(a / tl.duration) * 100}%;width:${Math.max(0.6, ((b - a) / tl.duration) * 100)}%` }))); };
   const tlPump = () => { while (tlBusy < 2 && tlQ.length) { const [bar, name] = tlQ.shift(); if (!bar.isConnected) continue; tlBusy++;
     if (tlWait.has(name)) { tlWait.get(name).push(bar); tlBusy--; continue; }
     tlWait.set(name, [bar]);
-    const done = (tl) => { tlCache.set(name, tl); (tlWait.get(name) || []).forEach((b) => (tl ? drawTl(b, tl) : b.remove())); tlWait.delete(name); };
+    const done = (info) => { tlCache.set(name, info); (tlWait.get(name) || []).forEach((b) => drawInfo(b, info)); tlWait.delete(name); };
     api(`/api/timeline?svc=${svc}&route=${encodeURIComponent(name)}`).then(done).catch(() => done(null)).finally(() => { tlBusy--; tlPump(); }); } };
   const tlObs = "IntersectionObserver" in window ? new IntersectionObserver((ents) => ents.forEach((en) => { if (!en.isIntersecting) return; tlObs.unobserve(en.target); tlQ.push([en.target, en.target.dataset.route]); tlPump(); }), { rootMargin: "200px" }) : null;
   const infoRow = (t, val, mono) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val" + (mono ? " mono" : ""), style: "max-width:62%;overflow:hidden;text-overflow:ellipsis" }, val || "–"));
@@ -1025,13 +1068,17 @@ function cloudView(svc) {
       h("div", { class: "notes" }, `Pair this C4 with your ${name} account to see drives and live status on ${site}.\n\n1. Sign in to ${site} on this phone.\n2. Tap Pair Now below. It opens ${site} with this C4's one-time pairing code (the same as the QR code on the C4).\n3. Confirm in ${site}. This page updates within a few minutes.`),
       h("div", { style: "padding:0 16px 16px" }, b)));
   }
+  let loginMode = "";
   function renderLogin(c) {
-    const has = !!(c.login && c.login[svc]);
-    if (has && !(remote && remote.ok === false && /login/.test(remote.error || ""))) { loginWrap.replaceChildren(); return; }
+    const has = !!(c.login && c.login[svc]), expired = has && remote && remote.ok === false && /login/.test(remote.error || "");
+    const mode = has && !expired ? "none" : expired ? "expired" : "new";
+    if (mode === loginMode) return; // keep the box (and whatever is being pasted into it)
+    loginMode = mode;
+    if (mode === "none") { loginWrap.replaceChildren(); return; }
     const site = svc === "konik" ? "stable.konik.ai" : "connect.comma.ai";
-    const ta = h("textarea", { rows: 3, placeholder: `Paste your ${name} login`, style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card2);color:var(--text);font:13px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
+    const ta = h("textarea", { rows: 3, placeholder: `Paste your ${name} login`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false", style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card2);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
     const save = h("button", { class: "btn" }, "Save Login");
-    save.addEventListener("click", async () => { try { const r = await api("/api/cloud", { action: "token", service: svc, token: ta.value }); toast(ICONS.check, r.message); ta.value = ""; await refreshCloud(); loadRemote(); } catch (e) { toast(ICONS.warn, e.message, true); } });
+    save.addEventListener("click", async () => { try { const r = await api("/api/cloud", { action: "token", service: svc, token: ta.value }); toast(ICONS.check, r.message); ta.value = ""; loginMode = ""; await refreshCloud(); loadRemote(); } catch (e) { toast(ICONS.warn, e.message, true); } });
     loginWrap.replaceChildren(h("div", { class: "group-title" }, remote && remote.ok === false && has ? `${name} login expired` : `All your ${name} drives`), h("div", { class: "card" },
       h("div", { class: "notes" }, `${name} lists your cloud drives only to your account. Paste your login once; it stays on the C4 and is never sent anywhere else.\n\n1. On a computer, open ${site} and sign in.\n2. Press F12 → Application → Local storage → https://${site}.\n3. Click the key ai.comma.api.authorization, copy its value, and paste it here.`),
       h("div", { style: "padding:0 16px 16px" }, ta, save)));
@@ -1067,8 +1114,9 @@ function cloudView(svc) {
       const thumb = d.thumb ? h("img", { src: d.thumb, loading: "lazy", alt: "", class: "dthumb", referrerpolicy: "no-referrer" }) : null;
       if (thumb) thumb.addEventListener("error", () => thumb.remove());
       const bar = h("div", { class: "ebar", "data-route": d.fullname, "aria-label": "Engaged parts of the drive" });
-      if (tlCache.has(d.fullname)) drawTl(bar, tlCache.get(d.fullname)); else if (tlObs) tlObs.observe(bar); else bar.remove();
-      const r = h("button", { class: "row tap", style: "padding:14px 16px" }, thumb, h("div", { class: "body" }, h("div", { class: "title", style: "font-weight:600" }, fmtRange(d.start, d.end), onC4 ? h("span", { class: "tag green" }, "on C4") : null),
+      const place = h("div", { class: "desc", style: "margin-top:2px;-webkit-line-clamp:1", hidden: true }); bar._place = place;
+      if (tlCache.has(d.fullname)) drawInfo(bar, tlCache.get(d.fullname)); else if (tlObs) tlObs.observe(bar); else bar.remove();
+      const r = h("button", { class: "row tap", style: "padding:14px 16px" }, thumb, h("div", { class: "body" }, h("div", { class: "title", style: "font-weight:600" }, fmtRange(d.start, d.end), onC4 ? h("span", { class: "tag green" }, "on C4") : null), place,
         h("div", { style: "display:flex;gap:22px;margin-top:8px" }, ...[["Distance", d.distance_mi != null ? `${(Math.round(d.distance_mi * 10) / 10)} mi` : "–"], ["Duration", `${mins} min`]].map(([k, x]) => h("div", {}, h("div", { class: "desc", style: "margin:0" }, k), h("div", { class: "mono", style: "color:var(--text);font-size:14px" }, x)))), bar), play);
       r.addEventListener("click", () => playVideo(fmtRange(d.start, d.end), onC4 ? `/api/local/${encodeURIComponent(short)}.m3u8` : `/api/video/${svc}/${encodeURIComponent(d.fullname)}.m3u8`));
       card.append(r);
@@ -1286,12 +1334,22 @@ function deviceSheet() {
   const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
   const rb = h("button", { class: "btn secondary" }, "Restart C4"), po = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Power Off");
   const pnote = h("div", { class: "sdesc", style: "margin-top:8px;text-align:center" });
+  const offSw = h("button", { class: "sw ctrl", role: "switch", "aria-label": "Offroad mode" }), offDesc = h("div", { class: "desc" });
+  offSw.addEventListener("click", () => {
+    const nv = !isOn(val("OffroadModeRequested")), go = () => setValue("OffroadModeRequested", nv, `Offroad mode ${nv ? "on" : "off"}`);
+    if (nv) confirmSheet("Turn on offroad mode?", "openpilot stops and the car goes offroad until you turn this off.", "Turn On", go); else go();
+  });
+  const offRow = h("div", { class: "card", style: "margin-top:14px" }, h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Offroad mode"), offDesc), offSw));
   rb.addEventListener("click", () => confirmSheet("Restart the C4?", "openpilot stops and starts again in about a minute.", "Restart", () => power("reboot")));
   po.addEventListener("click", () => confirmSheet("Power off the C4?", "To turn it back on, unplug it and plug it back in.", "Power Off", () => power("poweroff")));
   const tile = (icon, k, val, pct, color) => h("div", { class: "tile" }, h("div", { class: "tk" }, h("span", { html: icon, style: `display:flex;color:${color}` }), k),
     h("div", { class: "tv" }, val), pct != null ? h("div", { class: "bar" }, h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%;background:${color}` })) : null);
   devSheetUpd = () => {
     const parked = !!state.values.IsOffroad; rb.disabled = po.disabled = !parked;
+    const offOn = isOn(val("OffroadModeRequested"));
+    offSw.classList.toggle("on", offOn); offSw.classList.toggle("busy", pending.has("OffroadModeRequested")); offSw.setAttribute("aria-checked", offOn);
+    offSw.disabled = !!state.values.IsEngaged && !offOn;
+    offDesc.textContent = offOn ? "On: openpilot is stopped. Turn off to go back to normal." : state.values.IsEngaged ? "Disengage first" : "Stops openpilot until you turn it off";
     pnote.textContent = parked ? "" : "Turn the car off to restart or power off.";
     const d = state.device;
     if (!d) { grid.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "Waiting for the C4…")); return; }
@@ -1308,7 +1366,7 @@ function deviceSheet() {
     note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
   };
   updaters.add(devSheetUpd); devSheetUpd();
-  openSheet(h("div", {}, h("div", { class: "stitle" }, "Device"), h("div", { class: "sdesc" }, "Live from your C4"), grid, note, rb, po, pnote));
+  openSheet(h("div", {}, h("div", { class: "stitle" }, "Device"), h("div", { class: "sdesc" }, "Live from your C4"), grid, note, offRow, rb, po, pnote));
   const s = $("#sheet"); const off = () => { if (!s.classList.contains("show")) { updaters.delete(devSheetUpd); devSheetUpd = null; } else setTimeout(off, 500); }; setTimeout(off, 600);
 }
 

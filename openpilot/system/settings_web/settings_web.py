@@ -379,7 +379,7 @@ class App:
     values["IsEngaged"] = self.engaged()
     stats = self.device_stats if self.device_stats and time.monotonic() - self.device_stats["t"] < 10 else None
     live = self.live if self.live and not values.get("IsOffroad") and time.monotonic() - self.live["t"] < 3 else None
-    return {"values": values, "caps": caps, "device": stats, "live": live}
+    return {"values": values, "caps": caps, "device": stats, "live": live, "location": device_location(), "maps": bool(mapbox_token())}
 
   def set_value(self, key: str, value) -> tuple[bool, str]:
     from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
@@ -492,6 +492,7 @@ API_TIMEOUT = 12
 PAIRED_TTL_S = 300.0
 LIST_TTL_S = 60.0
 FILES_TTL_S = 1500.0  # signed links last about an hour
+STATS_TTL_S = 300.0
 TIMELINE_TTL_S = 900.0  # a drive still uploading gains segments
 TIMELINE_MAX_SEGS = 180
 TIMELINE_DEADLINE_S = 30.0
@@ -637,18 +638,21 @@ def remote_drives(svc: str) -> dict:
       _remote_cache[("routes", svc)] = (time.monotonic(), [r for r in routes if isinstance(r, dict)])
     out = [_segments_route(r) for r in routes if isinstance(r, dict) and r.get("fullname")]
     out.sort(key=lambda r: r["start"], reverse=True)
-    stats = None
-    try:
-      stats = _api(svc, "v1.1/devices/{dongle}/stats", user=True)
-    except Exception:
-      pass
-    return {"drives": out, "stats": stats}
+    return {"drives": out}
   try:
-    return {"ok": True, **_cached(("drives", svc), LIST_TTL_S, fetch)}
+    return {"ok": True, **_cached(("drives", svc), LIST_TTL_S, fetch), "stats": remote_stats(svc)}
   except Exception as e:
     with _remote_lock:
       _remote_cache.pop(("drives", svc), None)
-    return {"ok": False, "error": str(e) if isinstance(e, RuntimeError) else "Couldn't reach the server", "drives": []}
+    return {"ok": False, "error": str(e) if isinstance(e, RuntimeError) else "Couldn't reach the server", "drives": [], "stats": remote_stats(svc)}
+
+
+def remote_stats(svc: str) -> dict | None:
+  """All-time and weekly totals. The device's own key is enough on both servers, so these show without a login."""
+  try:
+    return _cached(("stats", svc), STATS_TTL_S, lambda: _api(svc, "v1.1/devices/{dongle}/stats"))
+  except Exception:
+    return None
 
 
 def _route_ok(name) -> bool:
@@ -1213,6 +1217,131 @@ def host_allowed(host: str) -> bool:
     return False
 
 
+def device_location() -> dict | None:
+  """Last GPS position the C4 saved (gps_fuser), read locally: nothing is sent anywhere."""
+  try:
+    d = params.get("LastGPSPositionFused")
+    d = json.loads(d) if isinstance(d, (str, bytes)) else d
+    lat, lng = float(d["latitude"]), float(d["longitude"])
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
+      return None
+    from datetime import datetime
+    age = datetime.now().timestamp() - os.path.getmtime(params.get_param_path("LastGPSPositionFused"))
+    return {"lat": round(lat, 5), "lng": round(lng, 5), "age": max(0, round(age))}
+  except Exception:
+    return None
+
+
+# ---------- maps (the owner's own Mapbox token, also used by navigation; every request is made by the C4) ----------
+
+MAP_CACHE_MAX = 16
+PLACE_CACHE_MAX = 2000
+_map_cache: dict = {}
+_place_cache: dict = {}
+_maps_lock = threading.Lock()
+
+
+def mapbox_token() -> str:
+  from openpilot.sunnypilot.navd.mapbox import MAPBOX_TOKEN_PARAM, valid_mapbox_token
+  try:
+    t = (params.get(MAPBOX_TOKEN_PARAM) or "").strip()
+  except Exception:
+    return ""
+  return t if valid_mapbox_token(t) else ""
+
+
+def device_map(style: str) -> bytes | None:
+  """Map picture around the C4's own last position. The phone can't pick the place, so it can't spend the token."""
+  import requests
+  from openpilot.sunnypilot.navd.mapbox import MAPBOX_HOST
+  token, loc = mapbox_token(), device_location()
+  if not token or not loc or style not in ("dark", "light"):
+    return None
+  key = (style, loc["lat"], loc["lng"])
+  with _maps_lock:
+    if key in _map_cache:
+      return _map_cache[key]
+  lng, lat = loc["lng"], loc["lat"]
+  url = f"{MAPBOX_HOST}/styles/v1/mapbox/{style}-v11/static/pin-l+ff375f({lng},{lat})/{lng},{lat},14,0/600x280@2x"
+  try:
+    r = requests.get(url, params={"access_token": token, "attribution": "true", "logo": "true"}, timeout=API_TIMEOUT)
+  except Exception:
+    return None
+  if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image/"):
+    return None
+  with _maps_lock:
+    if len(_map_cache) >= MAP_CACHE_MAX:
+      _map_cache.pop(next(iter(_map_cache)))
+    _map_cache[key] = r.content
+  return r.content
+
+
+def place_name(lat, lng) -> str | None:
+  """Neighborhood or town for a point (what connect shows: "Morgandale to St. Francis"), cached about 100 m wide."""
+  import requests
+  from openpilot.sunnypilot.navd.mapbox import MAPBOX_HOST
+  token = mapbox_token()
+  try:
+    lat, lng = float(lat), float(lng)
+  except (TypeError, ValueError):
+    return None
+  if not token or not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
+    return None
+  key = (round(lat, 3), round(lng, 3))
+  with _maps_lock:
+    if key in _place_cache:
+      return _place_cache[key]
+  try:
+    r = requests.get(f"{MAPBOX_HOST}/geocoding/v5/mapbox.places/{lng},{lat}.json",
+                     params={"types": "neighborhood,locality,place", "limit": 1, "access_token": token}, timeout=API_TIMEOUT)
+    feats = r.json().get("features") if r.status_code == 200 else None
+  except Exception:
+    return None
+  if feats is None:
+    return None  # error: try again next time
+  name = (feats[0].get("text") or "")[:60] if feats else ""
+  with _maps_lock:
+    if len(_place_cache) >= PLACE_CACHE_MAX:
+      _place_cache.pop(next(iter(_place_cache)))
+    _place_cache[key] = name
+  return name
+
+
+def maps_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.navd.mapbox import MAPBOX_TOKEN_PARAM, valid_mapbox_token
+  token = body.get("token")
+  if not isinstance(token, str):
+    return False, "bad request"
+  token = token.strip()
+  if not token:
+    params.remove(MAPBOX_TOKEN_PARAM)
+    msg = "Mapbox token removed"
+  elif not valid_mapbox_token(token):
+    return False, "That isn't a Mapbox public token (it starts with pk.)"
+  else:
+    params.put(MAPBOX_TOKEN_PARAM, token, block=True)
+    msg = "Maps turned on"
+  with _maps_lock:
+    _map_cache.clear()
+    _place_cache.clear()
+  return True, msg
+
+
+def drive_info(svc: str, fullname: str) -> dict | None:
+  """Engaged bar + start/end place names for one cloud drive (coordinates only from the server's own list)."""
+  if svc not in ("comma", "konik") or not _route_ok(fullname):
+    return None
+  with _remote_lock:
+    hit = _remote_cache.get(("routes", svc))
+  r = next((x for x in (hit[1] if hit else []) if x.get("fullname") == fullname), None)
+  if r is None:
+    return None
+  places = None
+  if mapbox_token():
+    places = {"start": place_name(r.get("start_lat"), r.get("start_lng")), "end": place_name(r.get("end_lat"), r.get("end_lng"))}
+  return {"timeline": remote_timeline(svc, fullname), "places": places}
+
+
 # ---------- device power + diagnostics ----------
 
 def device_action(body: dict) -> tuple[bool, str]:
@@ -1411,8 +1540,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
-        tl = remote_timeline(q.get("svc", [""])[0], q.get("route", [""])[0])
-        return self._json(HTTPStatus.OK, tl) if tl else self._json(HTTPStatus.NOT_FOUND, {"error": "no timeline"})
+        info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0])
+        return self._json(HTTPStatus.OK, info) if info else self._json(HTTPStatus.NOT_FOUND, {"error": "unknown drive"})
+      if path == "/api/map.png":
+        img = device_map(parse_qs(urlsplit(self.path).query).get("style", ["dark"])[0])
+        return self._send(HTTPStatus.OK, img, "image/png") if img else self._json(HTTPStatus.NOT_FOUND, {"error": "no map"})
       if path == "/api/drives":
         svc = parse_qs(urlsplit(self.path).query).get("svc", [""])[0]
         if svc not in ("comma", "konik"):
@@ -1471,6 +1603,10 @@ class Handler(BaseHTTPRequestHandler):
       with _write_lock:
         ok, msg = models_action(body)
       return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/maps":
+      with _write_lock:
+        ok, msg = maps_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
     if path == "/api/device":
       with _write_lock:
         ok, msg = device_action(body)
@@ -1521,11 +1657,24 @@ def local_networks() -> list:
   return nets
 
 
+def tailscale_ip() -> str:
+  """The C4's Tailscale address. Its tailscaled runs in userspace mode and hands tailnet connections to us over
+  loopback, so the tailnet's own access rules decide who can reach the app there."""
+  try:
+    st = params.get("TailscaleState")
+    ip = st.get("ip") if isinstance(st, dict) else ""
+    return ip if ip and st.get("status", "").lower() in ("connected", "running") else ""
+  except Exception:
+    return ""
+
+
 def refresh_networks() -> str:
   global _allowed_nets
   nets = local_networks()
   _allowed_nets = [n.network for n in nets]
-  return ", ".join(sorted(f"{n.ip}:{PORT}" for n in nets))
+  addrs = sorted(f"{n.ip}:{PORT}" for n in nets)
+  ts = tailscale_ip()
+  return ", ".join(addrs + ([f"{ts}:{PORT} (Tailscale)"] if ts else []))
 
 
 def address_publisher(stop: threading.Event):
