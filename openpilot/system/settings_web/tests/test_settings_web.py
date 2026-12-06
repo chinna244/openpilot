@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+import pytest
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
@@ -526,7 +527,9 @@ class TestSettingsWeb(OpenpilotTestCase):
     monkeypatch.setattr(sw, "remote_timeline", lambda svc, name: None)
     assert sw.drive_info("comma", route["fullname"]) == {"timeline": None, "places": {"start": "P1", "end": "P2"}}
     assert asked == [(42.9738, -87.8966), (42.5156, -87.9482)]  # only the server's own coordinates
+    monkeypatch.setattr(sw, "remote_timeline", lambda *a: pytest.fail("places-only lookup fetched the timeline"))
+    assert sw.drive_info("comma", route["fullname"], timeline=False)["places"]  # places only: no events.json downloads
+    monkeypatch.setattr(sw, "remote_timeline", lambda svc, name: None)
     assert sw.drive_info("comma", "0123456789abcdef|unknown") is None
-    assert sw.device_map("purple") is None
     assert sw.maps_action({"token": ""})[0] and sw.mapbox_token() == ""
     assert sw.drive_info("comma", route["fullname"])["places"] is None  # no token: no Mapbox requests

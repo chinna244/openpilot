@@ -16,16 +16,19 @@
   --bg: #f2f2f7; --card: #ffffff; --card2: #f7f7fa; --text: #000; --sub: #6e6e73; --sep: rgba(60,60,67,.18);
   --accent: #0a84ff; --green: #30d158; --red: #ff453a; --orange: #ff9f0a; --track: #e9e9eb; --press: rgba(0,0,0,.06);
   --shadow: 0 10px 40px rgba(0,0,0,.18); --blur: rgba(242,242,247,.78);
+  --glass: rgba(255,255,255,.72); --glass-edge: rgba(0,0,0,.08); --glass-hi: rgba(255,255,255,.7); --tabsel: rgba(0,0,0,.07); --tabtext: rgba(0,0,0,.72);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #000; --card: #1c1c1e; --card2: #2c2c2e; --text: #fff; --sub: #8e8e93; --sep: rgba(84,84,88,.6);
     --track: #39393d; --press: rgba(255,255,255,.08); --shadow: 0 10px 40px rgba(0,0,0,.6); --blur: rgba(0,0,0,.72);
+  --glass: rgba(37,37,40,.6); --glass-edge: rgba(255,255,255,.1); --glass-hi: rgba(255,255,255,.12); --tabsel: rgba(255,255,255,.12); --tabtext: rgba(255,255,255,.78);
   }
 }
 :root[data-theme="dark"] {
   --bg: #000; --card: #1c1c1e; --card2: #2c2c2e; --text: #fff; --sub: #8e8e93; --sep: rgba(84,84,88,.6);
   --track: #39393d; --press: rgba(255,255,255,.08); --shadow: 0 10px 40px rgba(0,0,0,.6); --blur: rgba(0,0,0,.72);
+  --glass: rgba(37,37,40,.6); --glass-edge: rgba(255,255,255,.1); --glass-hi: rgba(255,255,255,.12); --tabsel: rgba(255,255,255,.12); --tabtext: rgba(255,255,255,.78);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
@@ -34,7 +37,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
 #stack { position: fixed; inset: 0; overflow: hidden; }
 .view { position: absolute; inset: 0; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch;
-  padding: 0 calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); will-change: transform; overscroll-behavior: contain; }
+  padding: 0 calc(16px + env(safe-area-inset-right)) calc(110px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); will-change: transform; overscroll-behavior: contain; }
+.view.tabhide { visibility: hidden; pointer-events: none; }
 .view.below { transform: translateX(-28%); filter: brightness(.92); }
 .view.anim { transition: transform .38s cubic-bezier(.32,.72,0,1), filter .38s; }
 .view.off { transform: translateX(100%); }
@@ -116,7 +120,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .numval { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--sub); font-size: 17px; margin-right: 10px; transition: color .2s, transform .15s; }
 .numval.bump { transform: scale(1.12); color: var(--accent); }
 .empty { text-align: center; color: var(--sub); padding: 40px 20px; }
-#toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, calc(100% + 40px + env(safe-area-inset-bottom))); opacity: 0; pointer-events: none; z-index: 50;
+#toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translate(-50%, calc(100% + 40px + env(safe-area-inset-bottom))); opacity: 0; pointer-events: none; z-index: 50;
   background: rgba(30,30,32,.92); color: #fff; padding: 12px 18px; border-radius: 14px; font-size: 15px; font-weight: 500;
   -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow); transition: transform .4s cubic-bezier(.32,.72,0,1), opacity .3s;
   display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); }
@@ -229,11 +233,42 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 #ptr { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 6px); width: 30px; height: 30px; margin-left: -15px; border-radius: 50%;
   border: 3px solid var(--track); border-top-color: var(--accent); opacity: 0; z-index: 50; pointer-events: none; }
 #ptr.go { opacity: 1; animation: spin .7s linear infinite; }
+/* floating tab bar (iOS 26+ style): 3 tabs + search, shrinks while scrolling down */
+#tabbar { position: fixed; z-index: 30; left: calc(16px + env(safe-area-inset-left)); right: calc(16px + env(safe-area-inset-right));
+  bottom: max(12px, calc(env(safe-area-inset-bottom) - 8px)); display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none;
+  transition: transform .35s cubic-bezier(.32,.72,0,1), opacity .25s; }
+#tabbar.kb { transform: translateY(150%); opacity: 0; }
+#tabbar .glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
+  border: .5px solid var(--glass-edge); box-shadow: 0 8px 30px rgba(0,0,0,.25), inset 0 1px 0 var(--glass-hi); pointer-events: auto; }
+#tabbar .tabs { display: flex; width: calc(100% - 72px); height: 62px; padding: 4px; border-radius: 31px; overflow: hidden;
+  transition: width .4s cubic-bezier(.32,.72,0,1), height .4s cubic-bezier(.32,.72,0,1), border-radius .4s; }
+#tabbar .tab { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border-radius: 27px; color: var(--tabtext); transition: background .25s, color .25s, opacity .2s; }
+#tabbar .tab.on { color: var(--accent); background: var(--tabsel); }
+#tabbar .tab.on .tl { font-weight: 600; }
+#tabbar .tab:active { transform: scale(.94); }
+#tabbar .ti { width: 26px; height: 26px; display: grid; place-items: center; }
+#tabbar .ti svg { width: 25px; height: 25px; }
+#tabbar .ti.c4m { width: 30px; height: 26px; background: currentColor; -webkit-mask: url(data:image/png;base64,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) center / contain no-repeat; mask: url(data:image/png;base64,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) center / contain no-repeat; } /* c4.png inlined: no separate load to fail */
+#tabbar .tl { font-size: 10.5px; font-weight: 500; letter-spacing: .1px; white-space: nowrap; transition: opacity .2s; }
+#tabbar .tdot { position: absolute; top: 7px; left: calc(50% + 9px); width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: none; }
+#tabbar .tdot.show { display: block; }
+#tabbar .tsearch { width: 62px; height: 62px; border-radius: 50%; display: grid; place-items: center; color: var(--text); flex: none;
+  transition: width .4s cubic-bezier(.32,.72,0,1), height .4s cubic-bezier(.32,.72,0,1); }
+#tabbar .tsearch svg { width: 24px; height: 24px; }
+#tabbar .tsearch:active { transform: scale(.94); }
+#tabbar.mini .tabs { width: 52px; height: 52px; border-radius: 26px; }
+#tabbar.mini .tab:not(.on) { flex: 0 0 0; opacity: 0; pointer-events: none; }
+#tabbar.mini .tab.on { background: none; }
+#tabbar.mini .tl { opacity: 0; height: 0; }
+#tabbar.mini .tsearch { width: 52px; height: 52px; }
+.srch-top { position: sticky; top: calc(env(safe-area-inset-top) + 50px); z-index: 4; background: var(--bg); padding-bottom: 2px; margin: 0 -16px; padding: 0 16px 2px; }
 </style>
 </head>
 <body>
 <div id="banner">Reconnecting to your C4…</div>
 <div id="stack"></div>
+<nav id="tabbar"></nav>
 <div id="toast"></div>
 <div id="scrim"></div>
 <div id="sheet"></div>
@@ -587,11 +622,60 @@ function jumpTo(title) { // after opening a page: scroll to the row with this ti
   setTimeout(look, 450);
 }
 function makeView(titleText, backText) {
+  if (backText === "Settings") { const t = stack.length && stack[stack.length - 1].el._title; backText = t && t.length < 14 ? t : "Back"; } // back names the page it returns to
   const ntitle = h("div", { class: "ntitle" }, titleText);
   const nav = h("div", { class: "nav" }, backText ? h("button", { class: "back", onclick: () => history.back() }, h("span", { html: BACK, style: "display:flex" }), backText) : h("div", { class: "spacer" }), ntitle, h("div", { class: "spacer" }));
   const v = h("div", { class: "view" }, nav);
+  v._title = typeof titleText === "string" ? titleText : "";
   v.addEventListener("scroll", () => nav.classList.toggle("solid", v.scrollTop > 30), { passive: true });
   return v;
+}
+
+// ---------- tabs: Drive / Settings / C4 roots + search, one shared page stack ----------
+const tabs = {}; let curTab = "drive";
+function toRoot() { // drop every pushed page at once (no slide), then rewind the history entries they added
+  const n = stack.length - 1; if (n <= 0) return;
+  while (stack.length > 1) { const top = stack.pop(); if (top.el.contains(document.activeElement)) document.activeElement.blur(); top.fns.forEach((f) => updaters.delete(f)); top.el.remove(); }
+  stack[0].el.classList.remove("below", "anim"); stack[0].el.style.transform = ""; stack[0].el.style.filter = "";
+  closeSheet(); history.go(-n);
+}
+function showTab(id) {
+  const t = tabs[id]; if (!t) return;
+  if (id === curTab) { if (stack.length > 1) toRoot(); else t.el.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  toRoot();
+  for (const [k, x] of Object.entries(tabs)) x.el.classList.toggle("tabhide", k !== id);
+  stack[0] = { el: t.el, fns: [] }; curTab = id;
+  try { sessionStorage.setItem("tab", id); } catch (e) {}
+  tabUI();
+}
+let tabUI = () => {};
+function buildTabBar() {
+  const GEAR = P('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>');
+  const bar = $("#tabbar"), wrap = h("div", { class: "tabs glass" }), btn = {};
+  for (const [id, label, icon] of [["drive", "Drive", h("span", { class: "ti", html: ICONS.steering })], ["settings", "Settings", h("span", { class: "ti", html: GEAR })], ["c4", "C4", h("span", { class: "ti c4m" })]]) {
+    const dot = h("i", { class: "tdot" });
+    btn[id] = h("button", { class: "tab", "aria-label": label }, icon, h("span", { class: "tl" }, label), dot); btn[id]._dot = dot;
+    btn[id].addEventListener("click", () => { if (bar.classList.contains("mini")) { bar.classList.remove("mini"); if (id === curTab) return; } showTab(id); });
+    wrap.append(btn[id]);
+  }
+  const srch = h("button", { class: "tsearch glass", "aria-label": "Search", html: ICONS.search });
+  srch.addEventListener("click", () => { const top = stack[stack.length - 1].el; if (top._search) top._search.focus({ preventScroll: true }); else searchView(); });
+  bar.replaceChildren(wrap, srch);
+  tabUI = () => { for (const [id, b] of Object.entries(btn)) b.classList.toggle("on", id === curTab); };
+  tabUI();
+  // badges: Settings = software update waiting, C4 = a health value in the red
+  swListeners.add(() => { const ph = swPhase(sw); btn.settings._dot.classList.toggle("show", ph === "ready" || ph === "available" || ph === "failed"); });
+  updaters.add(() => { const d = state.device; btn.c4._dot.classList.toggle("show", !!d && [lvl(d.temp, 70, 85), lvl(d.cpu, 75, 90), lvl(d.mem, 80, 92), lvl(100 - d.storage_free, 80, 92), voltColor(d.voltage)].includes("var(--red)")); });
+  // shrink while scrolling down, grow back when scrolling up or near the top
+  const last = new WeakMap();
+  document.addEventListener("scroll", (e) => {
+    const el = e.target; if (!el.classList || !el.classList.contains("view")) return;
+    const y = el.scrollTop, dy = y - (last.get(el) ?? y); last.set(el, y);
+    if (y < 40 || dy < -6) bar.classList.remove("mini"); else if (dy > 6) bar.classList.add("mini");
+  }, { capture: true, passive: true });
+  // out of the way while typing
+  document.addEventListener("focusin", (e) => { if (["INPUT", "TEXTAREA"].includes(e.target.tagName)) bar.classList.add("kb"); });
+  document.addEventListener("focusout", () => setTimeout(() => { if (!["INPUT", "TEXTAREA"].includes((document.activeElement || {}).tagName)) bar.classList.remove("kb"); }, 50));
 }
 let lastPush = -1e9;
 function pushView(v, fns, route) {
@@ -611,6 +695,7 @@ function pushView(v, fns, route) {
 function popView(animated = true) {
   if (stack.length <= 1) return;
   const top = stack.pop(), prev = stack[stack.length - 1];
+  if (top.el.contains(document.activeElement)) document.activeElement.blur(); // iPhone sends no focusout for a removed field: the tab bar would stay hidden
   top.fns.forEach((f) => updaters.delete(f));
   const done = () => top.el.remove();
   if (animated) { top.el.classList.add("anim", "off"); prev.el.classList.add("anim"); prev.el.classList.remove("below"); setTimeout(done, 400); }
@@ -728,32 +813,6 @@ function liveCard() {
 }
 
 const PIN_ICON = P('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>');
-function locationCard() {
-  // the C4's last GPS fix, read on the C4; tapping opens Apple Maps (the only time the position leaves the phone)
-  const sub = h("div", { class: "desc", style: "-webkit-line-clamp:1" });
-  const row = h("a", { class: "row tap withicon", target: "_blank", rel: "noopener", style: "text-decoration:none;color:inherit" },
-    h("span", { class: "ico", style: "background:#ff375f", html: PIN_ICON }), h("div", { class: "body" }, h("div", { class: "title" }, "Location"), sub),
-    h("span", { class: "val", style: "color:var(--accent)" }, "Maps"), h("span", { class: "chev", html: CHEV }));
-  const img = h("img", { alt: "Map of where the C4 is", style: "display:block;width:100%;aspect-ratio:600/280;object-fit:cover;background:var(--card2)", hidden: true });
-  img.addEventListener("error", () => { img.hidden = true; });
-  const mapLink = h("a", { target: "_blank", rel: "noopener", style: "display:block" }, img);
-  const tokRow = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:15px" }), h("div", { class: "desc" })), h("span", { class: "chev", html: CHEV }));
-  tokRow.addEventListener("click", mapsSheet);
-  const el = h("div", { class: "card", hidden: true, style: "margin:-6px 0 16px;overflow:hidden" }, mapLink, row, tokRow);
-  let mapKey = "";
-  const upd = () => {
-    const L = state.location; el.hidden = !L; if (!L) return;
-    const key = state.maps ? `${L.lat},${L.lng},${matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"}` : "";
-    if (key !== mapKey) { mapKey = key; img.hidden = !key; if (key) img.src = `/api/map.png?style=${key.split(",")[2]}&at=${encodeURIComponent(key)}`; }
-    tokRow.hidden = !!state.maps;  // once saved, it lives under Connectivity
-    tokRow.querySelector(".title").textContent = "Show a map and place names";
-    tokRow.querySelector(".desc").textContent = "Paste your Mapbox token once";
-    sub.textContent = `${L.place || `${L.lat.toFixed(5)}, ${L.lng.toFixed(5)}`} · ${state.live ? "driving now" : `last fix ${ageText(L.age)}`}`;
-    row.href = mapLink.href = `https://maps.apple.com/?ll=${L.lat},${L.lng}&q=${encodeURIComponent("My C4")}`;
-  };
-  return { el, upd };
-}
-
 function mapsSheet() {
   const ta = h("textarea", { rows: 2, placeholder: "pk.…", autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false",
     style: "width:100%;border:0;border-radius:10px;padding:10px;background:var(--card);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text;resize:none" });
@@ -766,27 +825,114 @@ function mapsSheet() {
     const form = h("div", { hidden: true }, h("div", { class: "sdesc", style: "text-align:left" }, steps.trim()), ta, save);
     const rep = h("button", { class: "btn" }, "Replace Token"); rep.addEventListener("click", () => { rep.hidden = true; form.hidden = false; ta.focus(); });
     const rm = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Remove Token"); rm.addEventListener("click", () => send(""));
-    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Token saved on your C4. The map and drive place names are on (navigation uses the same token)."), rep, form, rm);
+    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Token saved on your C4. Place names are on (navigation uses the same token)."), rep, form, rm);
   } else {
-    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Shows a map of where the C4 is and place names on your drives. The C4 asks Mapbox, so the token stays on the C4 (navigation uses the same token). Mapbox sees the C4's position and your drives' start and end points." + steps), ta, save);
+    kids.push(h("div", { class: "sdesc", style: "text-align:left" }, "Shows place names for where the C4 is and for your drives. The C4 asks Mapbox, so the token stays on the C4 (navigation uses the same token). Mapbox sees the C4's position and your drives' start and end points." + steps), ta, save);
   }
   openSheet(h("div", { style: "white-space:pre-wrap" }, ...kids));
 }
 
-function home() {
-  const v = makeView(h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo", style: "height:22px;margin:0 auto" }), null);
-  const pill = devicePill();
-  v.append(h("div", { class: "hdr" }, h("h1", {}, h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo" })), pill.el));
-  const st = statusCard(); v.append(st.el);
-  const lv = liveCard(); v.append(lv.el);
-  const loc = locationCard(); v.append(loc.el);
-  const input = h("input", { type: "search", placeholder: "Search settings", autocomplete: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "search" });
-  const search = h("div", { class: "search" }, h("span", { html: ICONS.search, style: "display:flex" }), input,
-    h("button", { class: "clear", html: ICONS.x, onclick: () => { input.value = ""; runSearch(); input.blur(); } }));
-  v.append(search);
-  const list = h("div", {}); const results = h("div", { hidden: true }); v.append(list, results);
-  const fns = [st.upd, lv.upd, loc.upd, pill.upd];
+function rootView(title, header) { // a tab's top page: large title, small title in the bar when scrolled
+  const v = makeView(title, null); v._title = title; v.classList.add("tabhide");
+  v.append(header || h("h1", {}, title));
+  return v;
+}
+function navRowEl(icon, color, title, onClick) { // Settings-style row with a colored icon, subtitle line and chevron
+  const sub = h("span", {}), dot = h("span", { class: "sdot" });
+  const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${color}`, html: icon }),
+    h("div", { class: "body" }, h("div", { class: "title" }, title), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
+  r.addEventListener("click", onClick);
+  return { r, sub, dot };
+}
+function findItem(key) { let hit = null; (function walk(x) { if (hit) return; if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key === key && x.widget) hit = x; else Object.values(x).forEach(walk); } })(schema.panels); return hit; }
+function offroadRow() {
+  const sw = h("button", { class: "sw ctrl", role: "switch", "aria-label": "Offroad mode" }), desc = h("div", { class: "desc" });
+  sw.addEventListener("click", () => {
+    const nv = !isOn(val("OffroadModeRequested")), go = () => setValue("OffroadModeRequested", nv, `Offroad mode ${nv ? "on" : "off"}`);
+    if (nv) confirmSheet("Turn on offroad mode?", "openpilot stops and the car goes offroad until you turn this off.", "Turn On", go); else go();
+  });
+  const el = h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Offroad mode"), desc), sw);
+  const upd = () => {
+    const on = isOn(val("OffroadModeRequested"));
+    sw.classList.toggle("on", on); sw.classList.toggle("busy", pending.has("OffroadModeRequested")); sw.setAttribute("aria-checked", on);
+    sw.disabled = !!state.values.IsEngaged && !on;
+    desc.textContent = on ? "On: openpilot is stopped. Turn off to go back to normal." : state.values.IsEngaged ? "Disengage first" : "Stops openpilot until you turn it off";
+  };
+  return { el, upd };
+}
+function hotspotRow() {
+  const sw = h("button", { class: "sw ctrl", role: "switch", "aria-label": "Hotspot" }), desc = h("div", { class: "desc" });
+  const el = h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Hotspot"), desc), sw);
+  sw.addEventListener("click", () => { const t = net && net.tether; if (!t) return;
+    const on = !t.active, go = () => netAction("tethering", on);
+    on ? go() : confirmSheet("Turn off the hotspot?", "Phones and devices on the C4's hotspot lose their connection.", "Turn Off", go); });
+  const upd = () => { const t = net && net.tether; el.hidden = !!net && !t; if (!t) { desc.textContent = ""; return; }
+    sw.classList.toggle("on", !!t.active); sw.setAttribute("aria-checked", !!t.active);
+    desc.textContent = t.active ? `${t.ssid} · ${net.hotspot.clients} connected` : "Share the C4's internet over Wi-Fi"; };
+  netListeners.add(upd); upd();
+  return { el, upd };
+}
 
+function driveTab() {
+  const pill = devicePill();
+  const v = rootView("Drive", h("div", { class: "hdr" }, h("h1", {}, "Drive"), pill.el));
+  const st = statusCard(), lv = liveCard(); v.append(st.el, lv.el);
+  const fns = [st.upd, lv.upd, pill.upd];
+  // quick switches
+  const q = h("div", { class: "card" });
+  const pers = findItem("LongitudinalPersonality");
+  if (pers) { const it = itemRow({ ...pers, description: null, details: null }, []); q.append(it.row); fns.push(it.update); } // short here; full text on its Settings page
+  const off = offroadRow(); q.append(off.el); fns.push(off.upd);
+  q.append(hotspotRow().el);
+  v.append(h("div", { class: "group-title" }, "Quick switches"), q);
+  // the newest drives on the C4
+  const dWrap = h("div", {}); v.append(dWrap);
+  let sig = "", placesBusy = false; const places = new Map(), tried = new Map(); // route -> "A to B" (needs a Konik/comma login + Mapbox token)
+  const loadPlaces = async (ds) => {
+    const c = cloud || {}, svc = c.login && c.login.konik ? "konik" : c.login && c.login.comma ? "comma" : null;
+    const want = ds.filter((d) => !places.has(d.route) && Date.now() - (tried.get(d.route) || 0) > 120000); if (!svc || !want.length || placesBusy) return;
+    want.forEach((d) => tried.set(d.route, Date.now())); // a drive not in the cloud yet (or a failed lookup) is asked again 2 min later
+    placesBusy = true;
+    try {
+      const r = await api(`/api/drives?svc=${svc}`); // also fills the C4's drive list that the place lookup reads
+      if (r.ok === false) return;
+      for (const d of want) {
+        const rd = (r.drives || []).find((x) => ((x.fullname || "").split("|")[1] || x.fullname) === d.route);
+        let txt = "";
+        if (rd) { try { const pl = (await api(`/api/timeline?svc=${svc}&only=places&route=${encodeURIComponent(rd.fullname)}`)).places; if (pl && (pl.start || pl.end)) txt = pl.start === pl.end ? `Around ${pl.start}` : `${pl.start || "?"} to ${pl.end || "?"}`; } catch (e) {} }
+        if (rd) places.set(d.route, txt);
+      }
+    } catch (e) {} finally { placesBusy = false; }
+    drawDrives();
+  };
+  const drawDrives = () => {
+    const ds = ((cloud || {}).drives || []).slice(0, 3); const s = JSON.stringify([ds, ds.map((d) => places.get(d.route))]); if (s === sig) return; sig = s;
+    if (cloud) loadPlaces(ds);
+    const svc = cloud && cloud.konik && cloud.konik.enabled ? "konik" : "comma";
+    const all = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "See all drives")), h("span", { class: "chev", html: CHEV }));
+    all.addEventListener("click", () => cloudView(svc));
+    const rows = ds.map((d) => {
+      const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
+      const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
+      const r = h("button", { class: "row tap" }, h("span", { style: "width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:16px;height:16px;display:flex;margin-left:2px" })),
+        h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`)), chip);
+      r.addEventListener("click", () => playVideo(fmtWhen(d.start), `/api/local/${encodeURIComponent(d.route)}.m3u8`));
+      return r;
+    });
+    dWrap.replaceChildren(h("div", { class: "group-title" }, "Recent drives"), h("div", { class: "card" }, ...(rows.length ? rows : [h("div", { class: "row" }, h("div", { class: "body desc" }, cloud ? "No drives on the C4." : "Loading…"))]), all));
+  };
+  cloudListeners.add(drawDrives); drawDrives();
+  refreshCloud(); refreshNet();
+  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshCloud(); }, 15000);
+  if (!window.__netTimer) window.__netTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshNet(); }, 15000);
+  const foot = h("div", { class: "foot" }); v.append(foot);
+  fns.push(() => { foot.textContent = state.values.ParamsVersion != null ? "Updates live from your C4" : ""; });
+  return { v, fns };
+}
+
+function settingsTab() {
+  const v = rootView("Settings");
+  const fns = [];
   const card = h("div", { class: "card" });
   { const vr = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${PANEL_COLORS.vehicle}`, html: ICONS.vehicle }),
       h("div", { class: "body" }, h("div", { class: "title" }, "Vehicle")), h("span", { class: "chev", html: CHEV }));
@@ -814,45 +960,79 @@ function home() {
     r.addEventListener("click", () => (p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)));
     card.append(r);
   }
-  list.append(card);
-  const ccard = h("div", { class: "card", style: "margin-top:22px" });
-  {
-    const sub = h("span", {}), dot = h("span", { class: "sdot" });
-    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#0a84ff", html: WIFI_ICON }),
-      h("div", { class: "body" }, h("div", { class: "title" }, "Network"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
-    r.addEventListener("click", networkView); ccard.append(r);
-    const upd = () => { const x = net; if (!x) return; const c = x.cell || {}; const td = usageSum(x.usage, (d) => d === x.today);
-      dot.classList.toggle("on", x.wifi.connected || !!c.connected);
-      sub.textContent = [x.wifi.connected ? `Wi-Fi ${x.wifi.ssid}` : c.connected ? `${c.operator || "Cellular"} ${(c.network_type || "").toUpperCase()}` : "Offline", `SIM today ${fmtB(td[0] + td[1])}`].join(" · "); };
-    netListeners.add(upd); upd(); refreshNet();
-    if (!window.__netTimer) window.__netTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshNet(); }, 15000);
-  }
-  for (const [svc, label, color] of [["konik", "Konik", "#30b0c7"], ["comma", "comma connect", "#48484a"]]) {
-    const sub = h("span", {}), dot = h("span", { class: "sdot" });
-    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${color}`, html: CLOUD_ICON }),
-      h("div", { class: "body" }, h("div", { class: "title" }, label), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
-    r.addEventListener("click", () => cloudView(svc));
-    ccard.append(r);
-    const upd = () => { const sm = cloudSummary(svc, cloud); dot.classList.toggle("on", sm.on); sub.textContent = sm.text; };
-    cloudListeners.add(upd); upd();
-  }
-  { const sub = h("span", {}), dot = h("span", { class: "sdot" });
-    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#ff375f", html: PIN_ICON }),
-      h("div", { class: "body" }, h("div", { class: "title" }, "Mapbox"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, dot, sub)), h("span", { class: "chev", html: CHEV }));
-    r.addEventListener("click", mapsSheet); ccard.append(r);
-    fns.push(() => { dot.classList.toggle("on", !!state.maps); sub.textContent = state.maps ? "Token saved · map and place names on" : "Not set"; }); }
-  list.append(h("div", { class: "group-title" }, "Connectivity"), ccard);
-  { const dcard = h("div", { class: "card", style: "margin-top:22px" });
-    const r = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: "background:#ff9f0a", html: ICONS.warn }),
-      h("div", { class: "body" }, h("div", { class: "title" }, "Diagnostics"), h("div", { class: "desc", style: "-webkit-line-clamp:1" }, "Processes and recent errors")), h("span", { class: "chev", html: CHEV }));
-    r.addEventListener("click", logsView); dcard.append(r); list.append(dcard); }
-  ccard.style.marginTop = "0";
-  refreshCloud();
-  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshCloud(); }, 15000);
-  const foot = h("div", { class: "foot" }); list.append(foot);
-  fns.push(() => { foot.textContent = state.values.ParamsVersion != null ? `Updates live from your C4` : ""; });
+  v.append(card);
+  return { v, fns };
+}
 
-  // search across every item
+function deviceTab() {
+  const v = rootView("C4", h("h1", {}, h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo" })));
+  const fns = [];
+  const grid = h("div", { class: "tiles" });
+  const note = h("div", { class: "sdesc", style: "margin-top:10px;text-align:center;color:var(--sub);font-size:13px" });
+  const tile = (icon, k, val, pct, color) => h("div", { class: "tile" }, h("div", { class: "tk" }, h("span", { html: icon, style: `display:flex;color:${color}` }), k),
+    h("div", { class: "tv" }, val), pct != null ? h("div", { class: "bar" }, h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%;background:${color}` })) : null);
+  // the C4's last GPS fix; tapping opens Apple Maps (the only time the position leaves the phone). Built once: only its text changes
+  const locV = h("div", { class: "tv", style: "font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" }), locD = h("div", { class: "desc", style: "margin-top:6px;font-size:12px" });
+  const loc = h("a", { class: "tile", target: "_blank", rel: "noopener", style: "text-decoration:none;color:inherit;display:block;min-width:0" },
+    h("div", { class: "tk" }, h("span", { html: PIN_ICON, style: "display:flex;color:#ff375f" }), "Location"), locV, locD);
+  const tiles = h("span", { style: "display:contents" }); grid.append(tiles, loc);
+  const locUpd = () => { const L = state.location;
+    locV.textContent = L ? (L.place || `${L.lat.toFixed(3)}, ${L.lng.toFixed(3)}`) : "No GPS fix";
+    locD.textContent = L ? (state.live ? "Driving now · Maps ›" : `${ageText(L.age)} · Maps ›`) : "";
+    if (L) loc.href = `https://maps.apple.com/?ll=${L.lat},${L.lng}&q=${encodeURIComponent("My C4")}`; else loc.removeAttribute("href"); };
+  fns.push(() => {
+    const d = state.device;
+    locUpd(); loc.hidden = !d;
+    if (!d) { tiles.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "Waiting for the C4…")); return; }
+    const used = 100 - d.storage_free, thermal = (d.thermal || "").replace(/^\w/, (c) => c.toUpperCase());
+    tiles.replaceChildren(
+      tile(DI.temp, "Temperature", `${d.temp} °C`, (d.temp / 100) * 100, lvl(d.temp, 70, 85)),
+      tile(DI.volt, d.voltage != null && d.voltage < 7 ? "Supply (USB)" : "Car battery", d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–", null, voltColor(d.voltage)),
+      tile(DI.cpu, "CPU", `${d.cpu ?? "–"}%`, d.cpu, lvl(d.cpu, 75, 90)),
+      tile(DI.gpu, "GPU", `${d.gpu}%`, d.gpu, lvl(d.gpu, 80, 95)),
+      tile(DI.mem, "Memory", `${d.mem}%`, d.mem, lvl(d.mem, 80, 92)),
+      tile(DI.disk, "Storage used", `${used}%`, used, lvl(used, 80, 92)),
+      tile(DI.fan, "Fan", `${d.fan}%`, d.fan, "var(--accent)"),
+      tile(DI.power, "Power draw", `${d.power_w} W`, null, "var(--accent)"));
+    note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
+  });
+  v.append(grid, note);
+  // connections
+  const ccard = h("div", { class: "card" });
+  { const n = navRowEl(WIFI_ICON, "#0a84ff", "Network", networkView); ccard.append(n.r);
+    const upd = () => { const x = net; if (!x) return; const c = x.cell || {}; const td = usageSum(x.usage, (d) => d === x.today);
+      n.dot.classList.toggle("on", x.wifi.connected || !!c.connected);
+      n.sub.textContent = [x.wifi.connected ? `Wi-Fi ${x.wifi.ssid}` : c.connected ? `${c.operator || "Cellular"} ${(c.network_type || "").toUpperCase()}` : "Offline", `SIM today ${fmtB(td[0] + td[1])}`].join(" · "); };
+    netListeners.add(upd); upd(); }
+  for (const [svc, label, color] of [["konik", "Konik", "#30b0c7"], ["comma", "comma connect", "#48484a"]]) {
+    const n = navRowEl(CLOUD_ICON, color, label, () => cloudView(svc)); ccard.append(n.r);
+    cloudListeners.add(() => { const sm = cloudSummary(svc, cloud); n.dot.classList.toggle("on", sm.on); n.sub.textContent = sm.text; });
+  }
+  { const n = navRowEl(PIN_ICON, "#ff375f", "Mapbox", mapsSheet); ccard.append(n.r);
+    fns.push(() => { n.dot.classList.toggle("on", !!state.maps); n.sub.textContent = state.maps ? "Token saved · place names on" : "Not set"; }); }
+  v.append(h("div", { class: "group-title" }, "Connections"), ccard);
+  { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
+    v.append(h("div", { class: "card", style: "margin-top:22px" }, n.r)); }
+  // power
+  const off = offroadRow(); fns.push(off.upd);
+  const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
+  const rb = h("button", { class: "btn secondary" }, "Restart C4"), po = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Power Off");
+  const pnote = h("div", { class: "group-desc", style: "text-align:center" });
+  rb.addEventListener("click", () => confirmSheet("Restart the C4?", "openpilot stops and starts again in about a minute.", "Restart", () => power("reboot")));
+  po.addEventListener("click", () => confirmSheet("Power off the C4?", "To turn it back on, unplug it and plug it back in.", "Power Off", () => power("poweroff")));
+  fns.push(() => { const parked = !!state.values.IsOffroad; rb.disabled = po.disabled = !parked; pnote.textContent = parked ? "" : "Turn the car off to restart or power off."; });
+  v.append(h("div", { class: "group-title" }, "Power"), h("div", { class: "card" }, off.el), rb, po, pnote);
+  return { v, fns };
+}
+
+function searchView() {
+  const v = makeView("Search", "Settings"); v.append(h("h1", {}, "Search"));
+  const input = h("input", { type: "search", placeholder: "Search settings", autocomplete: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "search" });
+  const search = h("div", { class: "search" }, h("span", { html: ICONS.search, style: "display:flex" }), input,
+    h("button", { class: "clear", html: ICONS.x, onclick: () => { input.value = ""; runSearch(); input.focus(); } }));
+  const results = h("div", {});
+  v.append(h("div", { class: "srch-top" }, search), results);
+  const panels = [...schema.panels].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   let searchFns = [];
   // forgiving search: spaces/punctuation ignored ("off road" = "offroad"), any word order, one typo per word
   const normS = (x) => (x || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -870,11 +1050,14 @@ function home() {
     return words(q).every((w) => nt.includes(w) || (w.length >= 4 && tw.some((x) => near(w, x) || (x.length > w.length && near(w, x.slice(0, w.length))))));
   };
   const openP = (p) => (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`));
+  const onC4 = (title) => () => { showTab("c4"); if (title) jumpTo(title); };
   const PAGES = [
-    ["Offroad mode", "Device", "off road parked stop openpilot", deviceSheet],
-    ["Restart C4", "Device", "reboot restart", deviceSheet],
-    ["Power off", "Device", "shutdown turn off shut down", deviceSheet],
-    ["Device health", "Device", "temperature cpu gpu memory storage fan voltage supply power", deviceSheet],
+    ["Offroad mode", "C4", "off road parked stop openpilot", onC4("Offroad mode")],
+    ["Restart C4", "C4", "reboot restart", onC4()],
+    ["Power off", "C4", "shutdown turn off shut down", onC4()],
+    ["Device health", "C4", "temperature cpu gpu memory storage fan voltage supply power", onC4()],
+    ["Location", "C4", "location gps where map maps position place", onC4()],
+    ["Recent drives", "Drive", "drives recordings video play recent", () => showTab("drive")],
     ["Network", "Wi-Fi, hotspot, SIM", "wifi wi fi hotspot tethering sim cellular data usage lte apn internet", networkView],
     ["Wi-Fi", "Network", "wifi wi fi wireless internet ssid connected", () => { networkView(); jumpTo("Wi-Fi"); }],
     ["Wi-Fi metered usage", "Network", "wifi wi fi metered unmetered data uploads", () => { networkView(); jumpTo("Usage on"); }],
@@ -892,14 +1075,13 @@ function home() {
   function runSearch() {
     const q = input.value.trim().toLowerCase();
     search.classList.toggle("has", !!q);
-    searchFns.forEach((f) => updaters.delete(f)); searchFns = [];
-    if (!q) { results.hidden = true; list.hidden = false; results.replaceChildren(); return; }
-    list.hidden = true; results.hidden = false; results.replaceChildren();
+    searchFns = []; results.replaceChildren();
+    if (!q) { results.append(h("div", { class: "empty" }, "Search every setting, page and switch.")); return; }
     const pages = [...PAGES.filter(([t, d, k]) => fuzzy(q, `${t} ${d} ${k}`)).map(([t, d, , fn]) => [t, d, fn]),
       ...panels.filter((p) => fuzzy(q, `${p.label} ${p.id}`)).map((p) => [p.label, "Settings page", () => openP(p)])];
     if (pages.length) {
       const c = h("div", { class: "card" });
-      for (const [t, d, fn] of pages) { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, t), h("div", { class: "desc" }, d)), h("span", { class: "chev", html: CHEV })); r.addEventListener("click", fn); c.append(r); }
+      for (const [t, d, fn] of pages) { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, t), h("div", { class: "desc" }, d)), h("span", { class: "chev", html: CHEV })); r.addEventListener("click", () => { input.blur(); fn(); }); c.append(r); }
       results.append(h("div", {}, h("div", { class: "group-title" }, "Pages"), c));
     }
     const groups = [];
@@ -928,10 +1110,12 @@ function home() {
     const none = h("div", { class: "empty" }, "No settings match.");
     results.append(none);
     searchFns.push(() => { none.hidden = [...results.children].some((x) => x !== none && !x.hidden); });
-    searchFns.forEach((f) => { updaters.add(f); f(null); });
+    searchFns.forEach((f) => f(null));
   }
   input.addEventListener("input", runSearch);
-  return { v, fns };
+  runSearch();
+  v._search = input;
+  if (pushView(v, [(prev) => searchFns.forEach((f) => f(prev))], "#/s/search")) input.focus({ preventScroll: true }); // focus inside the tap so iPhone opens the keyboard
 }
 
 
@@ -1419,55 +1603,13 @@ const voltColor = (v) => (v == null || v < 7 ? "var(--sub)" : v < 11.8 ? "var(--
 function devicePill() {
   const t = h("span", {}), vv = h("span", {});
   const el = h("button", { class: "dpill", "aria-label": "Device status" }, t, vv);
-  el.addEventListener("click", deviceSheet);
+  el.addEventListener("click", () => showTab("c4"));
   const upd = () => {
     const d = state.device;
     t.replaceChildren(h("span", { html: DI.temp, style: `color:${lvl(d && d.temp, 70, 85)};display:flex` }), d ? `${d.temp}°` : "–");
     vv.replaceChildren(h("span", { html: DI.volt, style: `color:${voltColor(d && d.voltage)};display:flex` }), d && d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–");
   };
   return { el, upd };
-}
-let devSheetUpd = null;
-function deviceSheet() {
-  const grid = h("div", { class: "tiles" });
-  const note = h("div", { class: "sdesc", style: "margin-top:12px" });
-  const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
-  const rb = h("button", { class: "btn secondary" }, "Restart C4"), po = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Power Off");
-  const pnote = h("div", { class: "sdesc", style: "margin-top:8px;text-align:center" });
-  const offSw = h("button", { class: "sw ctrl", role: "switch", "aria-label": "Offroad mode" }), offDesc = h("div", { class: "desc" });
-  offSw.addEventListener("click", () => {
-    const nv = !isOn(val("OffroadModeRequested")), go = () => setValue("OffroadModeRequested", nv, `Offroad mode ${nv ? "on" : "off"}`);
-    if (nv) confirmSheet("Turn on offroad mode?", "openpilot stops and the car goes offroad until you turn this off.", "Turn On", go); else go();
-  });
-  const offRow = h("div", { class: "card", style: "margin-top:14px" }, h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Offroad mode"), offDesc), offSw));
-  rb.addEventListener("click", () => confirmSheet("Restart the C4?", "openpilot stops and starts again in about a minute.", "Restart", () => power("reboot")));
-  po.addEventListener("click", () => confirmSheet("Power off the C4?", "To turn it back on, unplug it and plug it back in.", "Power Off", () => power("poweroff")));
-  const tile = (icon, k, val, pct, color) => h("div", { class: "tile" }, h("div", { class: "tk" }, h("span", { html: icon, style: `display:flex;color:${color}` }), k),
-    h("div", { class: "tv" }, val), pct != null ? h("div", { class: "bar" }, h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%;background:${color}` })) : null);
-  devSheetUpd = () => {
-    const parked = !!state.values.IsOffroad; rb.disabled = po.disabled = !parked;
-    const offOn = isOn(val("OffroadModeRequested"));
-    offSw.classList.toggle("on", offOn); offSw.classList.toggle("busy", pending.has("OffroadModeRequested")); offSw.setAttribute("aria-checked", offOn);
-    offSw.disabled = !!state.values.IsEngaged && !offOn;
-    offDesc.textContent = offOn ? "On: openpilot is stopped. Turn off to go back to normal." : state.values.IsEngaged ? "Disengage first" : "Stops openpilot until you turn it off";
-    pnote.textContent = parked ? "" : "Turn the car off to restart or power off.";
-    const d = state.device;
-    if (!d) { grid.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "Waiting for the C4…")); return; }
-    const used = 100 - d.storage_free, thermal = (d.thermal || "").replace(/^\w/, (c) => c.toUpperCase());
-    grid.replaceChildren(
-      tile(DI.temp, "Temperature", `${d.temp} °C`, (d.temp / 100) * 100, lvl(d.temp, 70, 85)),
-      tile(DI.volt, d.voltage != null && d.voltage < 7 ? "Supply (USB)" : "Car battery", d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–", null, voltColor(d.voltage)),
-      tile(DI.cpu, "CPU", `${d.cpu ?? "–"}%`, d.cpu, lvl(d.cpu, 75, 90)),
-      tile(DI.gpu, "GPU", `${d.gpu}%`, d.gpu, lvl(d.gpu, 80, 95)),
-      tile(DI.mem, "Memory", `${d.mem}%`, d.mem, lvl(d.mem, 80, 92)),
-      tile(DI.disk, "Storage used", `${used}%`, used, lvl(used, 80, 92)),
-      tile(DI.fan, "Fan", `${d.fan}%`, d.fan, "var(--accent)"),
-      tile(DI.power, "Power draw", `${d.power_w} W`, null, "var(--accent)"));
-    note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
-  };
-  updaters.add(devSheetUpd); devSheetUpd();
-  openSheet(h("div", {}, h("div", { class: "stitle" }, "Device"), h("div", { class: "sdesc" }, "Live from your C4"), grid, note, offRow, rb, po, pnote));
-  const s = $("#sheet"); const off = () => { if (!s.classList.contains("show")) { updaters.delete(devSheetUpd); devSheetUpd = null; } else setTimeout(off, 500); }; setTimeout(off, 600);
 }
 
 // ---------- diagnostics ----------
@@ -1640,12 +1782,16 @@ async function boot() {
   }
   const deep = location.hash || "";
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
-  const hm = home();
-  hm.v.classList.remove("off");
-  st.append(hm.v); stack.push({ el: hm.v, fns: hm.fns }); hm.fns.forEach((f) => { updaters.add(f); f(null); });
+  for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab]]) {
+    const t = make(); tabs[id] = { el: t.v }; st.append(t.v); t.fns.forEach((f) => { updaters.add(f); f(null); });
+  }
+  const m = deep.match(/^#\/(p|v|c|n|x|d)\/(\w+)/);
+  let first = null; try { first = sessionStorage.getItem("tab"); } catch (e) {}
+  if (!first) first = !m ? "drive" : "cnd".includes(m[1]) ? "c4" : "settings";
+  curTab = tabs[first] ? first : "drive"; tabs[curTab].el.classList.remove("tabhide"); stack.push({ el: tabs[curTab].el, fns: [] });
+  buildTabBar();
   history.replaceState({ depth: 1 }, "", location.pathname);
   // restore deep link
-  const m = deep.match(/^#\/(p|v|c|n|x|d)\/(\w+)/);
   if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();

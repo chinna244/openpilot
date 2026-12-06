@@ -1246,9 +1246,7 @@ def device_location() -> dict | None:
 
 # ---------- maps (the owner's own Mapbox token, also used by navigation; every request is made by the C4) ----------
 
-MAP_CACHE_MAX = 16
 PLACE_CACHE_MAX = 2000
-_map_cache: dict = {}
 _place_cache: dict = {}
 _maps_lock = threading.Lock()
 
@@ -1260,32 +1258,6 @@ def mapbox_token() -> str:
   except Exception:
     return ""
   return t if valid_mapbox_token(t) else ""
-
-
-def device_map(style: str) -> bytes | None:
-  """Map picture around the C4's own last position. The phone can't pick the place, so it can't spend the token."""
-  import requests
-  from openpilot.sunnypilot.navd.mapbox import MAPBOX_HOST
-  token, loc = mapbox_token(), device_location()
-  if not token or not loc or style not in ("dark", "light"):
-    return None
-  key = (style, loc["lat"], loc["lng"])
-  with _maps_lock:
-    if key in _map_cache:
-      return _map_cache[key]
-  lng, lat = loc["lng"], loc["lat"]
-  url = f"{MAPBOX_HOST}/styles/v1/mapbox/{style}-v11/static/pin-l+ff375f({lng},{lat})/{lng},{lat},14,0/600x280@2x"
-  try:
-    r = requests.get(url, params={"access_token": token, "attribution": "true", "logo": "true"}, timeout=API_TIMEOUT)
-  except Exception:
-    return None
-  if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image/"):
-    return None
-  with _maps_lock:
-    if len(_map_cache) >= MAP_CACHE_MAX:
-      _map_cache.pop(next(iter(_map_cache)))
-    _map_cache[key] = r.content
-  return r.content
 
 
 def place_name(lat, lng) -> str | None:
@@ -1356,13 +1328,13 @@ def maps_action(body: dict) -> tuple[bool, str]:
     params.put(MAPBOX_TOKEN_PARAM, token, block=True)
     msg = "Maps turned on"
   with _maps_lock:
-    _map_cache.clear()
     _place_cache.clear()
   return True, msg
 
 
-def drive_info(svc: str, fullname: str) -> dict | None:
-  """Engaged bar + start/end place names for one cloud drive (coordinates only from the server's own list)."""
+def drive_info(svc: str, fullname: str, timeline: bool = True) -> dict | None:
+  """Engaged bar + start/end place names for one cloud drive (coordinates only from the server's own list).
+  timeline=False: place names only, without the per-segment events.json downloads."""
   if svc not in ("comma", "konik") or not _route_ok(fullname):
     return None
   with _remote_lock:
@@ -1373,7 +1345,7 @@ def drive_info(svc: str, fullname: str) -> dict | None:
   places = None
   if mapbox_token():
     places = {"start": place_name(r.get("start_lat"), r.get("start_lng")), "end": place_name(r.get("end_lat"), r.get("end_lng"))}
-  return {"timeline": remote_timeline(svc, fullname), "places": places}
+  return {"timeline": remote_timeline(svc, fullname) if timeline else None, "places": places}
 
 
 # ---------- device power + diagnostics ----------
@@ -1574,11 +1546,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
-        info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0])
+        info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0], timeline=q.get("only", [""])[0] != "places")
         return self._json(HTTPStatus.OK, info) if info else self._json(HTTPStatus.NOT_FOUND, {"error": "unknown drive"})
-      if path == "/api/map.png":
-        img = device_map(parse_qs(urlsplit(self.path).query).get("style", ["dark"])[0])
-        return self._send(HTTPStatus.OK, img, "image/png") if img else self._json(HTTPStatus.NOT_FOUND, {"error": "no map"})
       if path == "/api/drives":
         svc = parse_qs(urlsplit(self.path).query).get("svc", [""])[0]
         if svc not in ("comma", "konik"):
