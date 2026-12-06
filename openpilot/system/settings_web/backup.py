@@ -16,7 +16,7 @@ EXTRA_KEYS = (
   "KonikUploadsEnabled", "KonikUploadControl", "NavigationEnabled", "ShowDebugInfo", "SunnylinkEnabled", "SettingsWebHotspotOn",
   "JetlinkChargePhone", "OsmLocal", "OsmLocationName", "OsmLocationTitle", "OsmLocationUrl", "OsmStateName", "OsmStateTitle",
   # logins
-  "SettingsWebKonikToken", "SettingsWebCommaToken", "MapboxToken", "AssistNowToken",
+  "SettingsWebKonikToken", "SettingsWebCommaToken", "MapboxToken", "AssistNowToken", "JetlinkWebPassword",
 )
 # BACKUP-flagged but big caches the C4 rebuilds itself
 EXCLUDE_KEYS = {"ModelManager_ModelsCache", "ModelManager_ModelsCache_Chestnut", "LiveDelay"}  # LiveDelay: learned by lagd

@@ -29,7 +29,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.system.settings_web import backup, drive_report, storage
+from openpilot.system.settings_web import backup, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.push import Notifier, Push
 
@@ -1812,6 +1812,10 @@ class Handler(BaseHTTPRequestHandler):
       except OSError:
         return self._send(HTTPStatus.NOT_FOUND, b"missing", "text/plain")
       return self._send(HTTPStatus.OK, body, ctype)
+    if path == jetlink_web.PREFIX:
+      return self._send(HTTPStatus.FOUND, b"", "text/plain", {"Location": jetlink_web.PREFIX + "/"})
+    if path.startswith(jetlink_web.PREFIX + "/"):
+      return jetlink_web.serve(self, self.command, path)
     if not path.startswith("/api/"):
       return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
     try:
@@ -1831,6 +1835,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, models_state())
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
+      if path == "/api/jetlink":
+        return self._json(HTTPStatus.OK, jetlink_web.JETLINK.status())
       if path == "/api/backup":
         if parse_qs(urlsplit(self.path).query).get("status"):
           return self._json(HTTPStatus.OK, backup_status())
@@ -1888,6 +1894,8 @@ class Handler(BaseHTTPRequestHandler):
     if not self._guard():  # closes the connection, so the unread body can't become a next request
       return
     raw = self._read_body()
+    if self.path.split("?", 1)[0].startswith(jetlink_web.PREFIX + "/"):  # the Jetson's page: its own X-Jetlink rule instead of X-C4
+      return jetlink_web.serve(self, "POST", self.path.split("?", 1)[0], raw)
     # a cross-site form can't set this header without a CORS preflight, which we never answer
     if self.headers.get("X-C4") != "1" or "application/json" not in (self.headers.get("Content-Type") or ""):
       return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})

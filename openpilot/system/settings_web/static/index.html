@@ -243,6 +243,8 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
   bottom: max(12px, calc(env(safe-area-inset-bottom) - 8px)); display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none;
   transition: transform .35s cubic-bezier(.32,.72,0,1), opacity .25s; }
 #tabbar.kb { transform: translateY(150%); opacity: 0; }
+body.fullframe #tabbar { display: none; }
+.jlframe { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; border: 0; background: #000; }
 #tabbar .glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
   border: .5px solid var(--glass-edge); box-shadow: 0 8px 30px rgba(0,0,0,.25), inset 0 1px 0 var(--glass-hi); pointer-events: auto; }
 #tabbar .tabs { display: flex; width: calc(100% - 72px); height: 62px; padding: 4px; border-radius: 31px; overflow: hidden;
@@ -397,7 +399,7 @@ function titleOf(item) {
 // ---------- network ----------
 async function api(path, body) {
   const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) } : { headers: { "X-C4": "1" } };
-  const r = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout((path.startsWith("/api/drives") || path.startsWith("/api/timeline")) ? 25000 : path.startsWith("/api/logs") ? 10000 : body ? 6000 : 4000) : undefined, ...opt });
+  const r = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout((path.startsWith("/api/drives") || path.startsWith("/api/timeline")) ? 25000 : path.startsWith("/api/jetlink") ? 15000 : path.startsWith("/api/logs") ? 10000 : body ? 6000 : 4000) : undefined, ...opt });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error || `Error ${r.status}`); e.data = j; throw e; }
   return j;
@@ -1015,6 +1017,9 @@ function deviceTab() {
   }
   { const n = navRowEl(PIN_ICON, "#ff375f", "Mapbox", mapsSheet); ccard.append(n.r);
     fns.push(() => { n.dot.classList.toggle("on", !!state.maps); n.sub.textContent = state.maps ? "Token saved · place names on" : "Not set"; }); }
+  { const n = navRowEl(JET_ICON, "#76b900", "Jetlink", jetlinkView); ccard.append(n.r);
+    const upd = () => { const sm = jetSummary(jet); n.dot.classList.toggle("on", sm.on); n.sub.textContent = sm.text; };
+    jetListeners.add(upd); upd(); loadJet(); }
   v.append(h("div", { class: "group-title" }, "Connections"), ccard);
   { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
     v.append(h("div", { class: "card", style: "margin-top:22px" }, n.r)); }
@@ -1086,6 +1091,7 @@ function searchView() {
     ["Mapbox", "Map and place names", "map maps token navigation places location", mapsSheet],
     ["Vehicle", "Car and fingerprint", "car platform fingerprint mazda model", vehicleView],
     ["Diagnostics", "Processes and errors", "logs errors processes crash", logsView],
+    ["Jetlink", "Jetson big model", "jetlink jetson big model gpu orin accelerator", jetlinkView],
   ];
   function runSearch() {
     const q = input.value.trim().toLowerCase();
@@ -1727,6 +1733,68 @@ function logsView() {
   }
   const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 5000); };
   if (pushView(v, [], "#/d/logs")) loop();
+}
+
+// ---------- Jetlink: the Jetson's own page, served by the C4 under /jetlink/ ----------
+const JET_ICON = P('<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>');
+let jet = null; const jetListeners = new Set(); let jetBusy = false, jetT = 0;
+async function loadJet(force) {
+  if (jetBusy || (!force && Date.now() - jetT < 12000)) return; jetBusy = true;
+  try { jet = await api("/api/jetlink"); } catch (e) { jet = { error: netErr(e) ? "Couldn't reach your C4" : e.message }; }
+  jetBusy = false; jetT = Date.now(); jetListeners.forEach((f) => f());
+}
+setInterval(() => { if (!document.hidden && curTab === "c4") loadJet(); }, 15000);
+const JET_LINK = { usb3: "USB 3", usb2: "USB 2", usb1: "USB 1", usb: "USB", tcp: "network" };
+function jetSummary(x) {
+  if (!x) return { on: false, text: "Looking for the Jetson…" };
+  if (x.error && !x.found) return { on: false, text: x.error };
+  if (!x.found) return { on: false, text: "Jetson not found on the C4's hotspot" };
+  if (x.error) return { on: false, text: x.error };
+  if (x.auth === "required" && !x.signed_in) return { on: false, text: "Found · sign in once" };
+  const l = x.link || {}, s = x.stats;
+  return { on: true, text: [l.state === "connected" ? `comma on ${JET_LINK[l.medium] || l.medium}` : "comma not linked",
+    s && s.ms != null ? `${s.ms.toFixed(1)} ms` : (x.engine || {}).model || "", x.system && x.system.version ? `v${String(x.system.version).replace(/^v/, "")}` : ""].filter(Boolean).join(" · ") };
+}
+function jetlinkView() {
+  const v = makeView("Jetlink", "Settings"); v.append(h("h1", {}, "Jetlink"));
+  const body = h("div", {}); v.append(body);
+  const line = (t, val, color) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val", style: color ? `color:${color}` : "" }, val ?? "–"));
+  let sig = "";
+  const render = () => {
+    const x = jet, s2 = JSON.stringify(x); if (s2 === sig) return; sig = s2;
+    if (!x) return body.replaceChildren(h("div", { class: "empty" }, "Looking for the Jetson…"));
+    const open = h("button", { class: "btn", style: "margin-top:22px" }, "Open Jetlink");
+    open.disabled = !x.found; open.addEventListener("click", jetlinkPage);
+    if (!x.found) {
+      return body.replaceChildren(h("div", { class: "card" }, line("Jetson", x.error || "Not found", "var(--red)")), open,
+        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot. Turn the hotspot on, wake the Jetson (plug it into the comma) and let it join the C4's hotspot."));
+    }
+    const l = x.link || {}, e = x.engine || {}, s = x.stats, sy = x.system || {};
+    const rows = [line("Jetson", x.error || `Found · ${x.host}`, x.error ? "var(--red)" : "var(--green)")];
+    if (x.error) { /* stopped answering: nothing more to show */ } else if (x.auth === "required" && !x.signed_in) rows.push(line("Sign-in", "Needed once", "var(--orange, #ff9f0a)"));
+    else {
+      rows.push(line("comma link", l.state === "connected" ? `${JET_LINK[l.medium] || l.medium}${l.client ? ` · ${l.client}` : ""}` : (l.state || "–"), l.state === "connected" ? "var(--green)" : null));
+      rows.push(line("Model", [e.model, e.state && e.state !== "ready" ? e.state + (e.frac != null && e.state === "building" ? ` ${Math.round(e.frac * 100)}%` : "") : ""].filter(Boolean).join(" · ") || "None"));
+      if (s && s.ms != null) rows.push(line("Frame time", `${s.ms.toFixed(1)} ms · p99 ${s.p99 != null ? s.p99.toFixed(1) : "–"} · ${s.fps != null ? s.fps.toFixed(0) : "–"} fps`));
+      if (sy.version) rows.push(line("Version", `${String(sy.version)}${sy.platform ? ` · ${sy.platform}` : ""}`));
+      if (x.free_bytes != null) rows.push(line("Free space", fmtBytes(x.free_bytes)));
+    }
+    body.replaceChildren(h("div", { class: "card" }, ...rows), open,
+      h("div", { class: "group-desc" }, x.auth === "required" && !x.signed_in ? "Open Jetlink and sign in with its password once. The C4 keeps it, so you won't be asked again (signing out there makes the C4 forget it)."
+        : "Models, speed test, settings, updates and logs. Settings, updates and model changes need the car parked."));
+  };
+  jetListeners.add(render); render(); loadJet(true);
+  const loop = () => { if (!v.isConnected) return jetListeners.delete(render); if (!document.hidden && stack[stack.length - 1].el === v) loadJet(true); setTimeout(loop, 5000); };
+  if (pushView(v, [], "#/d/jetlink")) setTimeout(loop, 5000); else jetListeners.delete(render);
+}
+function jetlinkPage() {
+  const v = makeView("Jetlink", "Jetlink"); v.style.overflow = "hidden";
+  const f = h("iframe", { class: "jlframe", src: "/jetlink/", title: "Jetlink" }); v.append(f);
+  const fit = () => { const n = v.querySelector(".nav"); if (n) { n.classList.add("solid"); f.style.top = `${n.offsetHeight}px`; f.style.height = `calc(100% - ${n.offsetHeight}px)`; } };
+  if (!pushView(v, [], "#/d/jetlink/page")) return;
+  requestAnimationFrame(fit); document.body.classList.add("fullframe"); window.addEventListener("resize", fit);
+  const watch = () => { if (!v.isConnected) { document.body.classList.remove("fullframe"); window.removeEventListener("resize", fit); loadJet(true); return; } setTimeout(watch, 400); };
+  setTimeout(watch, 400);
 }
 
 // ---------- driving models ----------
