@@ -66,6 +66,27 @@ class TestExtras(OpenpilotTestCase):
     assert not p.get_bool("MazdaTjaButton") and p.get("LongitudinalPersonality") == 2 and p.get("SettingsWebKonikToken") == "tok-B"
     assert not sw.backup_action({"action": "undo_restore"})[0]  # one step only
 
+  def test_saved_on_device_list_restore_delete(self):
+    p = self.params
+    p.put("LongitudinalPersonality", 0, block=True)
+    ok, _, extra = sw.backup_action({"action": "save_device"})
+    assert ok
+    sid = extra["id"]
+    lst = sw.saved_backups()
+    assert [b["id"] for b in lst] == [sid] and lst[0]["count"] > 0 and "params" not in lst[0]  # no values in the list
+    p.put("LongitudinalPersonality", 2, block=True)
+    ok, msg, _ = sw.backup_action({"action": "restore_saved", "id": sid})
+    assert ok, msg
+    assert p.get("LongitudinalPersonality") == 0
+    assert sw.backup_action({"action": "undo_restore"})[0] and p.get("LongitudinalPersonality") == 2
+    for bad in ("../pre_restore", "x", None, sid + "/../x"):
+      assert not sw.backup_action({"action": "restore_saved", "id": bad})[0]
+      assert not sw.backup_action({"action": "delete_saved", "id": bad})[0]
+    assert sw.backup_action({"action": "delete_saved", "id": sid})[0] and sw.saved_backups() == []
+    for _ in range(sw.SAVED_MAX + 2):  # same second: suffixed ids, oldest dropped
+      sw.backup_action({"action": "save_device"})
+    assert len(sw.saved_backups()) == sw.SAVED_MAX
+
   def test_restore_with_hotspot_change_does_not_deadlock(self):
     self.params.put("SettingsWebNetStatus", {"password": "oldpass123", "band": "bg", "active": False}, block=True)
     data = sw.backup_export()

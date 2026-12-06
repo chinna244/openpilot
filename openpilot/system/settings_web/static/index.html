@@ -1866,8 +1866,33 @@ function backupView() {
   const save = h("button", { class: "btn" }, "Save Backup"), restore = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Restore from Backup…");
   const file = h("input", { type: "file", accept: ".json,application/json", style: "display:none" });
   const undoWrap = h("div", {}), pnote = h("div", { class: "group-desc", style: "text-align:center" });
+  const savedWrap = h("div", {});
   v.append(h("div", { class: "group-desc", style: "margin-top:4px" }, "Saves every setting, your Konik, comma and Mapbox logins and the hotspot password to a file on this phone. After a reflash, restore it here. Keep the file private: it holds your logins."),
-    save, restore, file, pnote, undoWrap);
+    save, restore, file, pnote, undoWrap, savedWrap);
+  let saved = null;
+  const loadSaved = async () => { try { saved = await api("/api/backup?list=1"); } catch (e) { saved = saved || { error: errText(e) }; } renderSaved(); };
+  const renderSaved = () => {
+    const list = (saved && saved.backups) || [], parked = !!state.values.IsOffroad;
+    const rows = list.map((b) => {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, b.created ? new Date(b.created).toLocaleString() : b.id),
+        h("div", { class: "desc" }, [plural(b.count, "setting"), b.hotspot ? "hotspot password" : "", b.commit ? `version ${b.commit.slice(0, 7)}` : ""].filter(Boolean).join(" · "))));
+      r.addEventListener("click", () => {
+        const res = h("button", { class: "row tap", style: "justify-content:center;font-weight:600" }, parked ? "Restore" : "Restore (turn the car off first)");
+        const del = h("button", { class: "row tap", style: "justify-content:center;color:var(--red);font-weight:600" }, "Delete");
+        const no = h("button", { class: "row tap", style: "justify-content:center;font-weight:600" }, "Cancel");
+        res.disabled = !parked;
+        res.addEventListener("click", async () => { closeSheet(); try { const x = await api("/api/backup", { action: "restore_saved", id: b.id }); loadStatus(); prefetch(); restartAsk(x.message); } catch (e) { toast(ICONS.warn, errText(e), true); } });
+        del.addEventListener("click", async () => { closeSheet(); try { const x = await api("/api/backup", { action: "delete_saved", id: b.id }); toast(ICONS.check, x.message); } catch (e) { toast(ICONS.warn, errText(e), true); } loadSaved(); });
+        no.addEventListener("click", closeSheet);
+        openSheet(h("div", {}, h("div", { class: "stitle" }, "Backup on the C4"), h("div", { class: "sdesc" }, `${plural(b.count, "setting")} from ${b.created ? new Date(b.created).toLocaleString() : b.id}. Restoring keeps your current settings so you can undo.`),
+          h("div", { class: "card" }, res, del), h("div", { class: "card", style: "margin-top:10px" }, no)));
+      });
+      return r;
+    });
+    const empty = !saved ? "Loading…" : saved.error ? saved.error : "No backups on the C4 yet. Save Backup keeps a copy here too.";
+    savedWrap.replaceChildren(h("div", { class: "group-title" }, "Saved on the C4"), h("div", { class: "card" }, ...(rows.length ? rows : [h("div", { class: "row" }, h("div", { class: "body desc" }, empty))])),
+      h("div", { class: "group-desc" }, `The C4 keeps the last ${(saved && saved.max) || 10}. A reflash erases them: keep the phone file too.`));
+  };
   const restartAsk = (msg) => confirmSheet("Restart the C4?", `${msg} Some settings only take effect after a restart.`, "Restart Now", () => api("/api/device", { action: "reboot" }).then((r) => toast(ICONS.check, r.message), (e) => toast(ICONS.warn, errText(e), true)));
   const loadStatus = async () => {
     let st = null; try { st = await api("/api/backup?status=1"); } catch (e) {}
@@ -1885,6 +1910,7 @@ function backupView() {
   save.addEventListener("click", async () => {
     let data = latest;
     if (!data) { try { data = await api("/api/backup"); } catch (e) { return toast(ICONS.warn, errText(e), true); } }
+    api("/api/backup", { action: "save_device" }).then(loadSaved, (e) => toast(ICONS.warn, `Not saved on the C4: ${errText(e)}`, true)); // not awaited: the share sheet must open straight from the tap
     const n = Object.keys(data.params).length, name = `c4-settings-${new Date().toISOString().slice(0, 10)}.json`;
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }), f = new File([blob], name, { type: "application/json" });
     if (!(navigator.canShare && navigator.canShare({ files: [f] }))) return download(blob, name, n);
@@ -1903,7 +1929,7 @@ function backupView() {
     });
   });
   const upd = () => { const parked = !!state.values.IsOffroad; restore.disabled = !parked; pnote.textContent = parked ? "" : "Turn the car off to restore."; };
-  if (pushView(v, [upd], "#/d/backup")) { upd(); loadStatus(); prefetch(); }
+  if (pushView(v, [upd], "#/d/backup")) { upd(); loadStatus(); prefetch(); renderSaved(); loadSaved(); }
 }
 
 function historyView() {

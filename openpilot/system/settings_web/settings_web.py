@@ -14,6 +14,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -1568,12 +1569,70 @@ def _restore(data: dict, source: str) -> tuple[int, int] | None:
   return done, len(skipped)
 
 
+SAVED_DIR = "backups"  # copies kept on the C4 (a reflash wipes /data: the phone file is the one that survives)
+SAVED_MAX = 10
+_SAVED_ID = re.compile(r"\d{8}-\d{6}(-\d{3})?")
+
+
+def _saved_path(sid) -> str | None:
+  return storage.path(SAVED_DIR, sid + ".json") if isinstance(sid, str) and _SAVED_ID.fullmatch(sid) else None
+
+
+def saved_backups() -> list[dict]:
+  """Backups kept on the C4, newest first. No values: the list doesn't carry logins."""
+  try:
+    names = os.listdir(storage.path(SAVED_DIR))
+  except OSError:
+    return []
+  out = []
+  for n in sorted(names, reverse=True):
+    sid = n[:-5] if n.endswith(".json") else ""
+    if not _SAVED_ID.fullmatch(sid):
+      continue
+    d = storage.load_json(os.path.join(SAVED_DIR, n), None)
+    if backup.check_backup(d):
+      continue
+    dev = d.get("device") if isinstance(d.get("device"), dict) else {}
+    out.append({"id": sid, "created": d.get("created"), "count": len(d["params"]), "commit": str(dev.get("commit") or ""),
+                "hotspot": isinstance(d.get("hotspot"), dict)})
+  return out
+
+
+def save_to_device() -> str:
+  base = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+  sid, i = base, 1
+  while os.path.exists(_saved_path(sid)):
+    sid, i = f"{base}-{i:03d}", i + 1  # padded: ids sort by age
+  storage.save_json(os.path.join(SAVED_DIR, sid + ".json"), backup_export())
+  for old in [b for b in saved_backups() if b["id"] != sid][SAVED_MAX - 1:]:  # never the one just saved (clock not set yet: old-looking id)
+    try:
+      os.unlink(_saved_path(old["id"]))
+    except OSError:
+      pass
+  return sid
+
+
 def backup_action(body: dict) -> tuple[bool, str, dict]:
   action = body.get("action")
-  if action not in ("restore", "undo_restore"):
+  if action not in ("restore", "restore_saved", "undo_restore", "save_device", "delete_saved"):
     return False, "bad request", {}
+  if action == "save_device":
+    sid = save_to_device()
+    return True, "Backup saved on the C4", {"id": sid}
+  if action == "delete_saved":
+    fp = _saved_path(body.get("id"))
+    if fp is None or not os.path.exists(fp):
+      return False, "That backup isn't on the C4 any more", {}
+    os.unlink(fp)
+    return True, "Backup deleted", {}
   if not parked() or (APP and APP.engaged()):
     return False, "Park and turn the car off first", {}
+  if action == "restore_saved":
+    fp = _saved_path(body.get("id"))
+    data = storage.load_json(os.path.join(SAVED_DIR, os.path.basename(fp)), None) if fp else None
+    if data is None:
+      return False, "That backup isn't on the C4 any more", {}
+    body, action = {"backup": data}, "restore"
   if action == "restore":
     data = body.get("backup")
     err = backup.check_backup(data)
@@ -1775,6 +1834,8 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/backup":
         if parse_qs(urlsplit(self.path).query).get("status"):
           return self._json(HTTPStatus.OK, backup_status())
+        if parse_qs(urlsplit(self.path).query).get("list"):
+          return self._json(HTTPStatus.OK, {"backups": saved_backups(), "max": SAVED_MAX})
         if self.headers.get("X-C4") != "1":  # holds the logins: only the app asks for it (a plain link or curl gets nothing)
           return self._json(HTTPStatus.FORBIDDEN, {"error": "bad request"})
         return self._json(HTTPStatus.OK, backup_export())
