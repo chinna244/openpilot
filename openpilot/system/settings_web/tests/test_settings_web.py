@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
+from unittest import mock
 import pytest
 
 from openpilot.common.params import Params
@@ -54,6 +55,11 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert self.params.get_bool("MazdaTjaButton")
     ok, _ = self.app.set_value("MazdaTjaButton", False)
     assert ok and not self.params.get_bool("MazdaTjaButton")
+
+  def test_update_request_only_via_software_page(self):
+    for v in (1, 2, 3, 5):  # check / download / install / confirm: the Software page has the parked checks
+      ok, msg = self.app.set_value("UpdateRequest", v)
+      assert not ok and "Software" in msg
 
   def test_car_on_settings_changeable_while_driving(self):
     self._car_on(engaged=True)
@@ -388,6 +394,22 @@ class TestSettingsWeb(OpenpilotTestCase):
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(comes_up=False), self.params, settle=0, tries=2, try_wait=0.05)
     assert [c for c in calls if c[0] == "t"] == [("t", True, {"keep_station": True})] * 2
+    # home Wi-Fi in range but not joined yet: never started (the wlan0 hotspot would block it)
+    calls.clear()
+    wm = FakeWM()
+    wm.wifi_state = SimpleNamespace(status=ConnectStatus.DISCONNECTED)
+    wm.networks = [SimpleNamespace(ssid="home", is_tethering=False)]
+    wm.is_connection_saved = lambda ssid: ssid == "home"
+    assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05) and calls == []
+    # at boot the Wi-Fi page is closed, so WifiManager has no scan: NetworkManager's list is used
+    wm.networks = []
+    with mock.patch.object(phone_bridge.subprocess, "run", return_value=SimpleNamespace(stdout="cafe\nhome\n")):
+      assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05) and calls == []
+    with mock.patch.object(phone_bridge.subprocess, "run", side_effect=OSError("no nmcli")):  # unsure: home Wi-Fi kept
+      assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=1, try_wait=0.05) and calls == []
+    # only unknown networks around (away from home): started, wlan0 allowed
+    with mock.patch.object(phone_bridge.subprocess, "run", return_value=SimpleNamespace(stdout="cafe\n")):
+      assert phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05)
     # already up (only the UI restarted): left alone
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(active=True), self.params) and calls == []

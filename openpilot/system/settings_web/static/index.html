@@ -1229,9 +1229,11 @@ function softwareView(panel) {
         const c = swCheck && nd && swCheck.commit === nd.commit ? swCheck : null;
         if (c && c.done) kids.push(b, h("div", { class: "hmeta", style: "margin-top:10px" }, `No newer version. This is the latest (checked ${new Date(c.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}).`));
         else {
-          const chk = h("button", { class: "btn secondary", style: "margin-top:10px", disabled: !!c }, c ? "Checking…" : "Check for Newer Version");
-          chk.addEventListener("click", () => { swCheck = { commit: nd ? nd.commit : "", at: Date.now(), result: x.UpdaterCheckResult, seen: false, done: false }; lastSig = ""; render(); swAction({ action: "check" }).then((ok) => { if (!ok) { swCheck = null; lastSig = ""; render(); return; } if (!swCheck.seen && sw && sw.UpdaterCheckResult === swCheck.result && swPhase(sw) !== "checking") setTimeout(() => { if (swCheck) { swCheck.done = true; lastSig = ""; render(); } }, 20000); }); });
+          const busy = c && !c.unconfirmed;
+          const chk = h("button", { class: "btn secondary", style: "margin-top:10px", disabled: !!busy }, busy ? "Checking…" : "Check for Newer Version");
+          chk.addEventListener("click", () => { swCheck = { commit: nd ? nd.commit : "", at: Date.now(), result: x.UpdaterCheckResult, seen: false, done: false }; lastSig = ""; render(); swAction({ action: "check" }).then((ok) => { if (!ok) { swCheck = null; lastSig = ""; render(); return; } if (!swCheck.seen && sw && sw.UpdaterCheckResult === swCheck.result && swPhase(sw) !== "checking") setTimeout(() => { if (swCheck && !swCheck.done) { swCheck.unconfirmed = true; lastSig = ""; render(); } }, 20000); }); });
           kids.push(b, chk);
+          if (c && c.unconfirmed) kids.push(h("div", { class: "hmeta", style: "margin-top:10px" }, "The C4 didn't run the check (it may still be starting up). Try again in a minute."));
         }
       }
     } else if (phase === "available") {

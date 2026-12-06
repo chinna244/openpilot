@@ -51,6 +51,16 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
 
     assert len(self.saved_params) == 0
 
+  def test_secret_params_not_readable_or_writable(self):
+    p = Params()
+    p.put("SettingsWebKonikToken", "secret-token")
+    p.put("JetlinkWebPassword", "secret-pw")
+    out = sunnylinkd.getParams(["SettingsWebKonikToken", "JetlinkWebPassword", "SettingsWebCommaToken", "SettingsWebNetRequest", "SettingsWebNetStatus", "MapboxToken", "IsMetric"])
+    assert set(out) - {"params"} == {"IsMetric"}
+    assert "secret" not in json.dumps(out)
+    sunnylinkd.saveParams({"SettingsWebKonikToken": base64.b64encode(b"x").decode()})
+    assert self.saved_params == []
+
   def test_saveParams_allowed(self):
     allowed_params = {
       "SpeedLimitOffset": "5",

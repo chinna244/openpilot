@@ -4,6 +4,7 @@ The hotspot (concurrent ap0 or fallback on wlan0), its band and password belong 
 second WifiManager in another process would fight it. The phone app writes SettingsWebNetRequest; this applies it and
 publishes the state back in SettingsWebNetStatus.
 """
+import subprocess
 import threading
 import time
 
@@ -70,6 +71,26 @@ def _wait(cond, timeout: float) -> bool:
   return True
 
 
+def _saved_wifi_in_range(wm) -> bool:
+  """Not joined, yet a saved network (not our own hotspot) is visible: the wlan0 hotspot would block it."""
+  if wm.wifi_state.status == ConnectStatus.CONNECTED:
+    return False
+  try:
+    own = getattr(wm, "_tethering_ssid", "")
+    return any(ssid != own and wm.is_connection_saved(ssid) for ssid in _visible_ssids(wm))
+  except Exception:
+    return True  # unsure: fail toward keeping home Wi-Fi
+
+
+def _visible_ssids(wm) -> set[str]:
+  # WifiManager only scans while the network page is open (inactive at boot), so ask NetworkManager directly
+  nets = {n.ssid for n in wm.networks if not n.is_tethering}
+  if nets:
+    return nets
+  out = subprocess.run(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list"], capture_output=True, text=True, timeout=15, check=True).stdout
+  return {line.replace("\\:", ":").replace("\\\\", "\\") for line in out.splitlines() if line}
+
+
 def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=TRIES, try_wait=TRY_WAIT_S) -> bool:
   """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on.
   It never takes wlan0 off home Wi-Fi: the client gets time to join first, and a failed start next to it is retried, not
@@ -86,6 +107,10 @@ def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=
   for i in range(tries):
     if wm.is_tethering_active() or not params.get_bool(HOTSPOT_KEY):
       return False
+    if _saved_wifi_in_range(wm):  # a known Wi-Fi is around but not joined yet: wait, never take wlan0 from it
+      cloudlog.info("phone_bridge: known Wi-Fi in range but not joined, hotspot restore waits")
+      if not _wait(lambda: wm.wifi_state.status == ConnectStatus.CONNECTED, try_wait):
+        continue
     cloudlog.info(f"phone_bridge: turning the hotspot back on (left on before restart), try {i + 1}")
     wm.set_ipv4_forward(not _full_prime())
     wm.set_tethering_active(True, keep_station=True)

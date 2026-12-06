@@ -67,7 +67,8 @@ PHONE_NOT_ENGAGED = {
 EXCLUSIVE_MODES = ("JoystickDebugMode", "LongitudinalManeuverMode", "LateralManeuverMode")
 # read when a drive starts: a change while the car is on applies next drive
 STARTUP_ONLY = {"Mads", "MazdaTjaButton", "MazdaCanFilter", "MazdaAutoHold", "EnforceTorqueControl", "NeuralNetworkLateralControl",
-                "LateralJerkTorqueController", "TorqueControlTune", "TorqueControlTuneBig"}
+                "LateralJerkTorqueController", "TorqueControlTune", "TorqueControlTuneBig", "MadsSteeringMode", "MadsMainCruiseAllowed",
+                "MadsUnifiedEngagementMode", "LiveTorqueParamsRelaxedToggle"}
 # asked before the change is sent
 PHONE_CONFIRM = {
   "OffroadModeRequested": "openpilot stops and the car goes offroad until you turn this off.",
@@ -420,6 +421,8 @@ class App:
       return False, "This setting can't be changed from the phone"
     if entry["readonly"]:
       return False, "This is a status, not a setting"
+    if key == "UpdateRequest":  # sunnylink's update buttons: updates go through the Software page and its parked checks
+      return False, "Use the Software page"
     with _write_lock:
       ctx = {"values": {k: read_value(k) for k in self._keys}, "caps": caps}
       ctx["values"]["IsEngaged"] = engaged = self.engaged()
@@ -2024,6 +2027,7 @@ def address_publisher(stop: threading.Event):
 
 def main():
   global APP, USAGE, HISTORY, PUSH, NOTIFIER
+  os.nice(10)  # before any thread starts, so all inherit it: never compete with driving processes
   APP = App()
   stop = threading.Event()
   from openpilot.common.hardware.hw import Paths

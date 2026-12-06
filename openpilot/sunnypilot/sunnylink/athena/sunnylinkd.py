@@ -79,6 +79,11 @@ BLOCKED_PARAMS = {
   "ParamsVersion",         # Device-managed version counter
 }
 
+# Phone app logins / hotspot request: never sent to or written from sunnylink
+SECRET_PARAMS = {"SettingsWebCommaToken", "SettingsWebKonikToken", "JetlinkWebPassword", "SettingsWebNetRequest", "SettingsWebNetStatus",
+                 "MapboxToken"}
+BLOCKED_PARAMS |= SECRET_PARAMS
+
 # Written by the device alone: a remote write of the key goes to the request it stands for
 REDIRECTED_PARAMS = {
   "OffroadMode": "OffroadModeRequested",  # hardwared applies it, after any stock ECU hand-back
@@ -251,7 +256,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys]
+    param_keys_validated = [key for key in params_keys if key in available_keys and key not in SECRET_PARAMS]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in param_keys_validated:
       value = get_param_as_byte(key)
