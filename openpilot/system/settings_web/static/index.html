@@ -1586,17 +1586,25 @@ function passwordSheet(current, warn) {
 function networkView() {
   const v = makeView("Network", "Settings"); v.append(h("h1", {}, "Network"));
   const hero = h("div", { class: "hero" }); v.append(hero);
-  const usageWrap = h("div", {}); v.append(h("div", { class: "group-title" }, "SIM Data"), usageWrap);
+  const usageWrap = h("div", {}); v.append(h("div", { class: "group-title" }, "Data Usage"), usageWrap);
   const cellCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Cellular"), cellCard);
   // Cellular Metered / Roaming switches from the schema
   const fns = [];
   for (const p of schema.panels) for (const sec of p.sections || []) if (sec.id === "network") { const b = sectionBlock({ ...sec, title: "Cellular Settings" }, [], p.label, false); v.append(b.el); fns.push(...b.fns); }
   const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi & Hotspot"), wifiCard);
-  v.append(h("div", { class: "group-desc" }, "SIM data counts everything over the C4's cellular link, including phones on its hotspot. Totals are kept on the C4 from when this app was installed."));
+  v.append(h("div", { class: "group-desc" }, "SIM counts everything over the C4's cellular link, including phones on its hotspot. Wi-Fi counts the C4's own Wi-Fi traffic (not while it is the hotspot), counted from this update on. Totals are kept on the C4."));
   let picked = null, lastSig = "";
   // usage range (7D / 30D / 12M / Custom): controls built once so the 3 s refresh never closes the date picker
   let rg = (() => { try { const r = JSON.parse(localStorage.getItem("c4usageRange")); const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || ""); return r && ["7d", "30d", "12m"].includes(r.k) ? r : r && r.k === "custom" && ok(r.from) && ok(r.to) ? r : { k: "7d" }; } catch (e) { return { k: "7d" }; } })();
   const usageStats = h("div", {}), usageChart = h("div", {});
+  // source (SIM / Wi-Fi / Both)
+  let src = (() => { try { const v = localStorage.getItem("c4usageSrc"); return ["sim", "wifi", "both"].includes(v) ? v : "both"; } catch (e) { return "both"; } })();
+  const srcBtns = {}, srcSeg = h("div", { class: "seg ctrl useg", style: "margin:0 0 10px" });
+  for (const [k, lab] of [["sim", "SIM"], ["wifi", "Wi-Fi"], ["both", "Both"]]) {
+    const bt = h("button", { class: src === k ? "sel" : "" }, lab); srcBtns[k] = bt; srcSeg.append(bt);
+    bt.addEventListener("click", () => { src = k; picked = null; lastSig = ""; try { localStorage.setItem("c4usageSrc", k); } catch (e) {}
+      for (const [kk, b] of Object.entries(srcBtns)) b.className = kk === k ? "sel" : ""; render(); });
+  }
   const segBtns = {}, rangeSeg = h("div", { class: "seg ctrl useg", style: "margin:0 0 10px" });
   const dFrom = h("input", { type: "date", class: "dinp" }), dTo = h("input", { type: "date", class: "dinp" });
   const customRow = h("div", { class: "drange" }, dFrom, h("span", {}, "to"), dTo);
@@ -1613,11 +1621,11 @@ function networkView() {
   const onDate = () => { if (dFrom.value && dTo.value) setRange({ k: "custom", from: dFrom.value, to: dTo.value }); };
   dFrom.addEventListener("change", onDate); dTo.addEventListener("change", onDate);
   if (rg.k === "custom") { dFrom.value = rg.from || ""; dTo.value = rg.to || ""; }
-  usageWrap.append(usageStats, h("div", { class: "chart" }, rangeSeg, customRow, usageChart)); paintSeg();
+  usageWrap.append(srcSeg, usageStats, h("div", { class: "chart" }, rangeSeg, customRow, usageChart)); paintSeg();
   const row = (t, val, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), extra || null, h("div", { class: "val" }, val ?? "–"));
   const render = () => {
     const x = net; if (!x) { hero.replaceChildren(h("div", { class: "spinner" })); return; }
-    const sig = JSON.stringify([x, picked && picked.k, rg]); if (sig === lastSig) return; lastSig = sig;
+    const sig = JSON.stringify([x, picked && picked.k, rg, src]); if (sig === lastSig) return; lastSig = sig;
     const c = x.cell || {};
     const kind = x.wifi.connected ? "wifi" : c.connected ? "cell" : "none";
     const ring = h("div", { class: "cring" + (kind !== "none" ? " on" : "") }, h("span", { class: "wave" }), h("span", { class: "wave" }),
@@ -1626,7 +1634,9 @@ function networkView() {
       h("div", { class: "hsub" }, kind === "wifi" ? "Wi-Fi" + (c.connected ? ` · cellular standby (${c.operator || "SIM"})` : "") : kind === "cell" ? `${(c.network_type || "").toUpperCase()} · ${c.band || ""}` : ""),
       h("div", { class: "hmeta" }, x.hotspot.on ? `Hotspot on · ${x.hotspot.clients} device${x.hotspot.clients === 1 ? "" : "s"} connected` : ""));
     // usage
-    const days = x.usage || {}, month = x.today.slice(0, 7);
+    const sim = x.usage || {}, wifi = x.wifi_usage || {}, month = x.today.slice(0, 7);
+    let days = src === "sim" ? sim : src === "wifi" ? wifi : {};
+    if (src === "both") for (const m of [sim, wifi]) for (const [d, r] of Object.entries(m)) days[d] = (days[d] || [0, 0, 0, 0]).map((v, i) => v + (r[i] || 0));
     const td = usageSum(days, (d) => d === x.today), mo = usageSum(days, (d) => d.startsWith(month));
     const stat = (k, t) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, fmtB(t[0] + t[1])),
       h("div", { class: "d" }, h("b", { class: "dn" }, "↓ "), fmtB(t[1]), "  ", h("b", { class: "up" }, "↑ "), fmtB(t[0])),

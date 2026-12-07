@@ -947,15 +947,19 @@ class UsageMeter:
   """Keeps SIM totals per day across reboots and modem reconnects (the modem only counts since it connected).
 
   SettingsWebDataUsage = {"boot": boot_id, "last": [tx, rx], "days": {"YYYY-MM-DD": [tx, rx, drive_tx, drive_rx]}}
+  SettingsWebWifiUsage has the same layout for wlan0.
   """
-  def __init__(self):
-    d = params.get("SettingsWebDataUsage")
+  def __init__(self, key: str = "SettingsWebDataUsage", baseline_first: bool = False):
+    self.key = key
+    d = params.get(key)
+    self._baseline_only = baseline_first and not isinstance(d, dict)  # new meter: count from now, not since boot
     self.data = d if isinstance(d, dict) else {}
     self.data.setdefault("days", {})
     self._dirty = False
     self._saved = time.monotonic()
 
-  def sample(self, tx: int, rx: int, driving: bool, day: str, boot: str) -> None:
+  def sample(self, tx: int, rx: int, driving: bool, day: str, boot: str, count: bool = True) -> None:
+    """count=False only moves the baseline (bytes that aren't this meter's, e.g. wlan0 while it is the hotspot)."""
     if tx < 0 or rx < 0:
       return
     with _usage_lock:
@@ -966,8 +970,12 @@ class UsageMeter:
         dtx, drx = tx - last[0], rx - last[1]
         if dtx < 0 or drx < 0:  # modem reconnected: counters restarted
           dtx, drx = tx, rx
+      if self._baseline_only:
+        self._baseline_only, dtx, drx = False, 0, 0
+      if self.data.get("boot") != boot or last != [tx, rx]:
+        self._dirty = True  # keep the baseline too, so a restart doesn't count uncounted (hotspot) bytes
       self.data["boot"], self.data["last"] = boot, [tx, rx]
-      if dtx or drx:
+      if count and (dtx or drx):
         row = self.data["days"].setdefault(day, [0, 0, 0, 0])
         row[0] += dtx
         row[1] += drx
@@ -982,7 +990,7 @@ class UsageMeter:
   def save(self, force: bool = False) -> None:
     with _usage_lock:
       if self._dirty and (force or time.monotonic() - self._saved > USAGE_SAVE_S):
-        params.put("SettingsWebDataUsage", self.data)
+        params.put(self.key, self.data)
         self._dirty = False
         self._saved = time.monotonic()
 
@@ -992,6 +1000,7 @@ class UsageMeter:
 
 
 USAGE: UsageMeter | None = None
+WIFI_USAGE: UsageMeter | None = None
 
 
 def usage_loop(stop: threading.Event):
@@ -1002,11 +1011,18 @@ def usage_loop(stop: threading.Event):
         continue
       ms = _modem_state()
       tx, rx = int(ms.get("tx_bytes", -1)), int(ms.get("rx_bytes", -1))
-      USAGE.sample(tx, rx, not params.get_bool("IsOffroad"), time.strftime("%Y-%m-%d"), boot)
+      driving, day = not params.get_bool("IsOffroad"), time.strftime("%Y-%m-%d")
+      USAGE.sample(tx, rx, driving, day, boot)
       USAGE.save()
+      # Wi-Fi: wlan0 joined to a network; as the hotspot its bytes are phones' traffic, already in the SIM count
+      wl_state, wl_conn = _nm_devices().get("wlan0", ("", ""))
+      wtx, wrx = _iface_bytes("wlan0")
+      WIFI_USAGE.sample(wtx, wrx, driving, day, boot, count=wl_state.startswith("connected") and wl_conn != "Hotspot")
+      WIFI_USAGE.save()
     except Exception:
       cloudlog.exception("settings_web.usage")
   USAGE.save(force=True)
+  WIFI_USAGE.save(force=True)
 
 
 _nm_cache: tuple[float, dict] = (-1e9, {})
@@ -1057,6 +1073,7 @@ def network_state() -> dict:
     "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0,
                 "auto": params.get_bool("SettingsWebHotspotAuto")},
     "usage": USAGE.days() if USAGE else {},
+    "wifi_usage": WIFI_USAGE.days() if WIFI_USAGE else {},
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
     "today": time.strftime("%Y-%m-%d"),
     "offroad": params.get_bool("IsOffroad"),
@@ -2086,7 +2103,7 @@ def address_publisher(stop: threading.Event):
 
 
 def main():
-  global APP, USAGE, HISTORY, PUSH, NOTIFIER
+  global APP, USAGE, WIFI_USAGE, HISTORY, PUSH, NOTIFIER
   os.nice(10)  # before any thread starts, so all inherit it: never compete with driving processes
   APP = App()
   stop = threading.Event()
@@ -2100,6 +2117,7 @@ def main():
   threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
   threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()
   USAGE = UsageMeter()
+  WIFI_USAGE = UsageMeter("SettingsWebWifiUsage", baseline_first=True)
   threading.Thread(target=usage_loop, args=(stop,), daemon=True, name="usage").start()
   ThreadingHTTPServer.allow_reuse_address = True
   ThreadingHTTPServer.daemon_threads = True
@@ -2112,6 +2130,7 @@ def main():
   finally:
     stop.set()
     USAGE.save(force=True)
+    WIFI_USAGE.save(force=True)
     srv.server_close()
 
 
