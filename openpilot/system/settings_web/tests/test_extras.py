@@ -513,7 +513,7 @@ class TestExtras(OpenpilotTestCase):
     assert sw.PUSH.send("report", "x", "y") == 0  # not subscribed to reports
     # the newest accepted notification is offered when the app comes back (iOS doesn't say which one was tapped)
     last = sw.PUSH.last_sent()
-    assert last["title"] == "C4 notifications work" and last["url"] == "/#/d/notify" and last["age"] == 0
+    assert last["title"] == "C4 notifications work" and last["url"] == "/#/d/notify" and last["age"] == 0 and last["tag"] == "test"
     assert sw.PUSH.send("update", "Update ready", "y", url="/#/p/software") == 1 and sw.PUSH.last_sent()["url"] == "/#/p/software"
     monkeypatch.setattr(sw.PUSH, "last", {**sw.PUSH.last, "t": sw.time.monotonic() - 601})
     assert sw.PUSH.last_sent() is None  # old news

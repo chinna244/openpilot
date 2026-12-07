@@ -2565,7 +2565,7 @@ function openLink(hash) {
 // Each tap opens once (t), not when the page already opened on that link (deep), and only once the app has loaded.
 let lastOpenT = 0;
 function openOnce(hash, t, deep) {
-  if (!hash || t === lastOpenT || Date.now() - t > 60000) return;
+  if (!hash || t === lastOpenT || Date.now() - t > 60000 || (lastLink.hash === hash && Date.now() - lastLink.at < 60000)) return; // not twice
   lastOpenT = t; if (hash !== deep) openLink(hash);
 }
 async function takeOpen(deep) {
@@ -2574,8 +2574,12 @@ async function takeOpen(deep) {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); setTimeout(offerLastPush, 1500); } });
 // iOS never tells an app that was open in the background which notification was tapped (WebKit bug 282935): it only
-// brings the app back. So when the app comes back, the C4's newest notification (last few minutes) is offered in a bar.
+// brings the app back. So when the app comes back, it looks at the C4's newest notification: if it went out in the last
+// 90 s and is gone from the phone's notification list (tapped, the way iOS clears it), its page opens like any app's.
+// Otherwise (still listed, older, or the phone can't say) it is offered in a bar for a few minutes.
+const TAP_WINDOW_S = 90;
 let pushBar = null;
+const pageTrace = (ev, hash) => fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify({ action: "trace", ev, hash }) }).catch(() => {});
 async function offerLastPush() {
   if (!schema || document.hidden) return;
   let last = null; try { last = (await api("/api/push")).last; } catch (e) { return; }
@@ -2584,6 +2588,17 @@ async function offerLastPush() {
   let seen = ""; try { seen = localStorage.getItem("c4-push-seen") || ""; } catch (e) {}
   if (seen === String(last.id) || (lastLink.hash === hash && Date.now() - lastLink.at < 300000)) return; // already shown or opened
   try { localStorage.setItem("c4-push-seen", String(last.id)); } catch (e) {}
+  // the notification list only counts once this phone has shown it lists anything (some iOS versions always return none)
+  let listed = null; // null: the phone can't say
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg && reg.getNotifications) {
+      if ((await reg.getNotifications()).length) localStorage.setItem("c4-lists-notifs", "1");
+      if (localStorage.getItem("c4-lists-notifs")) listed = (await reg.getNotifications({ tag: last.tag })).length > 0;
+    }
+  } catch (e) {}
+  if (last.age <= TAP_WINDOW_S && listed === false) { pageTrace("auto-open", hash); if (pushBar) pushBar.remove(); return openLink(hash); }
+  pageTrace(listed === null ? "bar-cant-tell" : listed ? "bar-still-listed" : "bar-older", hash);
   if (pushBar) pushBar.remove();
   const bar = h("button", { class: "pushbar" }, h("span", { class: "pbt" }, last.title), h("span", { class: "pbo" }, "Open"));
   bar.addEventListener("click", () => { bar.remove(); openLink(hash); });
@@ -2617,6 +2632,7 @@ async function boot() {
   }
   (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
   const deep = location.hash || "";
+  if (deep) lastLink = { hash: deep, at: Date.now() }; // opened by a tap with the app closed: not opened again below
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
   for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab]]) {
     const t = make(); tabs[id] = { el: t.v }; st.append(t.v); t.fns.forEach((f) => { updaters.add(f); f(null); });

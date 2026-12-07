@@ -177,7 +177,7 @@ class Push:
     for ep in gone:
       self.unsubscribe(ep)
     if ok:
-      self.last = {"title": title, "url": url, "id": os.urandom(6).hex(), "t": time.monotonic()}
+      self.last = {"title": title, "url": url, "tag": tag or event or "c4", "id": os.urandom(6).hex(), "t": time.monotonic()}
     return ok
 
   last: dict | None = None
@@ -188,7 +188,7 @@ class Push:
     x = self.last
     if not x or time.monotonic() - x["t"] > max_age:
       return None
-    return {"title": x["title"], "url": x["url"], "id": x["id"], "age": round(time.monotonic() - x["t"])}
+    return {"title": x["title"], "url": x["url"], "tag": x.get("tag", "c4"), "id": x["id"], "age": round(time.monotonic() - x["t"])}
 
   def _failed(self, endpoint: str) -> None:
     """Wait 30 s, 1 min, 2 min ... up to an hour before trying a failing phone again (offline C4, clock not set yet)."""
