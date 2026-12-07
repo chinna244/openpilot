@@ -252,6 +252,17 @@ class TestSettingsWeb(OpenpilotTestCase):
 
       code, st, _ = req("/api/state")
       assert code == 200 and "MazdaTjaButton" in st["values"]
+      # drive page data: checked names, parked only
+      assert req("/api/segdata?route=../x&seg=1")[0] == 400 and req("/api/segdata?route=0000000b--1234567890&seg=-1")[0] == 400
+      assert req("/api/segdata?route=0000000b--1234567890&seg=1")[0] == 404 and req("/api/segdata?route=0000000b--1234567890")[0] == 404
+      assert req("/api/tile/dark/3/1/x")[0] == 404 and req("/api/tile/dark/3/1")[0] == 404 and req("/api/tile/../../3/1/2")[0] == 404
+      assert req("/api/local/0000000b--1234567890--1/qlog.zst")[0] == 404 and req("/api/local/..%2F..%2Fetc/rlog.zst")[0] == 404
+      self.params.put_bool("IsOffroad", False, block=True)
+      assert req("/api/segdata?route=0000000b--1234567890&seg=1")[0] == 409
+      code, lists, _ = req("/api/segdata?route=0000000b--1234567890&only=segs")  # the video's segment list works while driving
+      assert code == 200 and lists == {"segs": [], "vsegs": []}
+      assert req("/api/local/0000000b--1234567890--1/rlog.zst")[0] == 409  # no 50 MB log reads while driving
+      self.params.put_bool("IsOffroad", True, block=True)
       # missing CSRF header
       assert req("/api/set", {"key": "MazdaTjaButton", "value": True}, headers={"X-C4": "0"})[0] == 403
       code, r, _ = req("/api/set", {"key": "MazdaTjaButton", "value": True})

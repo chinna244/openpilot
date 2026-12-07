@@ -1,4 +1,5 @@
 """Backup/restore, settings history, drive reports and push notifications of the phone app."""
+import itertools
 import json
 import os
 import tempfile
@@ -14,7 +15,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 import openpilot.system.settings_web.settings_web as sw
-from openpilot.system.settings_web import backup, drive_report, push, storage
+from openpilot.system.settings_web import backup, drive_data, drive_report, push, storage
 from openpilot.system.settings_web.history import SettingsHistory
 
 MAZDA_CAPS = {"brand": "mazda", "has_longitudinal_control": True, "alpha_long_available": True, "torque_allowed": True, "steer_control_type": "torque"}
@@ -226,6 +227,96 @@ class TestExtras(OpenpilotTestCase):
     ok, msg = sw.history_action({"action": "undo", "id": e["id"]})
     assert not ok and "Disengage" in msg and self.params.get_bool("TorqueParamsOverrideEnabled")
 
+  def test_drive_data_segment(self):
+    root = tempfile.mkdtemp()
+    route = "0000000b--1234567890"
+    steps = [(100 + i / 10, 20.0, 0.0, 10 <= i < 40, False, i == 5, "", "normal", []) for i in range(60)]
+    fp = os.path.join(root, f"{route}--3", "qlog.zst")
+    self._qlog(fp, steps)
+    extra = []
+    for t, present in ((101.0, True), (103.0, False)):  # lead seen at 1 s, gone at 3 s
+      rs = messaging.new_message("radarState")
+      rs.logMonoTime = int(t * 1e9) - 5
+      rs.radarState.leadOne.present, rs.radarState.leadOne.dRel, rs.radarState.leadOne.vLead = present, 30.0, 18.0
+      extra.append(rs.to_bytes())
+    ec = messaging.new_message("extrinsicsCalibration")  # mounted straight, camera 1.3 m up
+    ec.logMonoTime = int(100.5 * 1e9)
+    ec.extrinsicsCalibration.calStatus, ec.extrinsicsCalibration.rpyCalib, ec.extrinsicsCalibration.height = "calibrated", [0.0, 0.0, 0.0], [1.3]
+    ds = messaging.new_message("deviceState")
+    ds.logMonoTime, ds.deviceState.deviceType = int(100.5 * 1e9), "mici"
+    nc = messaging.new_message("narrowRoadCameraState")
+    nc.logMonoTime, nc.narrowRoadCameraState.sensor = int(100.5 * 1e9), "os04c10"
+    dm = messaging.new_message("drivingModelData")
+    dm.logMonoTime = int(101.0 * 1e9) - 3
+    path = dm.drivingModelData.path
+    path.xCoefficients, path.yCoefficients, path.zCoefficients = [0, 10, 0, 0, 0], [0.5, 0, 0, 0, 0], [0] * 5
+    dm.drivingModelData.laneLineMeta.leftY, dm.drivingModelData.laneLineMeta.leftProb = -1.8, 0.9
+    extra += [ec.to_bytes(), ds.to_bytes(), nc.to_bytes(), dm.to_bytes()]
+    cc = messaging.new_message("carControl")
+    cc.logMonoTime = int(102.0 * 1e9) - 5
+    cc.carControl.latActive, cc.carControl.actuators.torque = True, 0.25
+    extra.append(cc.to_bytes())
+    with open(fp, "rb") as f:
+      raw = zstandard.ZstdDecompressor().stream_reader(f.read()).read()
+    with open(fp, "wb") as f:
+      f.write(zstandard.ZstdCompressor().compress(raw + b"".join(extra)))
+    os.makedirs(os.path.join(root, f"{route}--4"))  # no qlog
+    open(os.path.join(root, f"{route}--4", "qcamera.ts"), "wb").close()
+    assert drive_data.route_files(root, route, 3) == {"segs": [3], "vsegs": [4], "files": {"qlog.zst": os.path.getsize(fp)}}
+    os.makedirs(os.path.join(root, f"{route}--6"))
+    open(os.path.join(root, f"{route}--6", "qcamera.ts"), "wb").close()
+    open(os.path.join(root, f"{route}--3", "rlog"), "wb").close()  # uncompressed full log: named as it is
+    assert drive_data.route_files(root, route, 3)["files"] == {"qlog.zst": os.path.getsize(fp), "rlog": 0}
+    from unittest import mock
+    with mock.patch.dict(os.environ, {"LOG_ROOT": root}):  # a missing minute (5) is marked in the video playlist
+      assert sw.local_playlist(route).split("\n")[5:9] == ["#EXTINF:60.0,", f"/api/local/{route}--4/qcamera.ts", "#EXT-X-DISCONTINUITY", "#EXTINF:60.0,"]
+    d = drive_data.segment(root, route, 3)
+    c = d["cols"]
+    assert len(c["t"]) == 60 and c["t"][0] == 0 and c["v"][0] == 20.0 and c["ped"][5] == 1
+    assert c["st"][0] == 0 and c["st"][11] == 1 and c["st"][25] == 2 and c["ot"][25] == 25  # carControl at 2 s -> steering
+    assert c["ld"][9] is None and c["ld"][10] == 30.0 and c["lv"][15] == 18.0 and c["ld"][25] is None  # stale after 1 s, gone at 3 s
+    assert d["mdl"] == [[1.0, 0, 10, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1.8, 0.0, 0.9, 0.0]]
+    m, hgt = d["cam"]["m"], d["cam"]["h"]
+    def proj(x, y, z):
+      w = m[6] * x + m[7] * y + m[8] * z
+      return (m[0] * x + m[1] * y + m[2] * z) / w, (m[3] * x + m[4] * y + m[5] * z) / w
+    assert hgt == 1.3 and all(abs(proj(x, 0, hgt)[0] - 0.5) < 0.01 for x in (5, 50))  # straight ahead: the middle of the picture
+    assert 0.5 < proj(100, 0, hgt)[1] < proj(10, 0, hgt)[1] < 1 and proj(10, 2, hgt)[0] > 0.5  # road below the horizon, nearer is lower; +y right
+    assert drive_data.segment(root, route, 3) is d  # cached
+    assert drive_data.segment(root, route, 4) is None and drive_data.segment(root, "../x", 3) is None and drive_data.segment(root, route, -1) is None
+
+  def test_drive_data_cloud_segment(self):
+    from unittest import mock
+    root = tempfile.mkdtemp()
+    fp = os.path.join(root, "q", "qlog.zst")
+    self._qlog(fp, [(100 + i / 10, 15.0, 0.0, True, False, False, "", "normal", []) for i in range(50)])
+    raw = open(fp, "rb").read()
+    full = "0123456789abcdef|0000000e--1234567890"
+    files = {"qlogs": [f"https://x/{full.replace('|', '/')}/{n}/qlog.zst" for n in (2, 3)] + ["http://evil/0000000e--1234567890--4/qlog.zst"],
+             "qcameras": [f"https://x/{full.replace('|', '/')}/{n}/qcamera.ts" for n in (2, 3, 5)]}
+
+    class Resp:
+      status_code = 200
+      def __init__(self, body): self.body = body
+      def __enter__(self): return self
+      def __exit__(self, *a): return False
+      def iter_content(self, n): return [self.body[i:i + n] for i in range(0, len(self.body), n)]
+    with mock.patch.object(sw, "_cached", return_value=files), mock.patch("requests.get", return_value=Resp(raw)) as g:
+      d = sw.remote_segdata("konik", full, "")
+      assert d["seg"] == 2 and d["segs"] == [2, 3] and d["vsegs"] == [2, 3, 5] and len(d["cols"]["t"]) == 50 and d["cols"]["st"][10] == 1
+      assert g.call_args[0][0] == files["qlogs"][0]  # only the server's https links
+      assert sw.remote_segdata("konik", full, "3")["seg"] == 3 and g.call_count == 2
+      assert sw.remote_segdata("konik", full, "2") is not None and g.call_count == 2  # cached
+      assert sw.remote_segdata("konik", full, "4") is None and g.call_count == 2  # the http link is never fetched
+      assert sw.remote_segdata("other", full, "2") is None and sw.remote_segdata("konik", "../x", "2") is None
+      assert sw.remote_segdata("konik", full, "-1") is None
+      assert sw.remote_segdata("konik", full, "", lists_only=True) == {"segs": [2, 3], "vsegs": [2, 3, 5]} and g.call_count == 2
+      pl = sw.remote_playlist("konik", full).split("\n")
+      assert pl.index("#EXT-X-DISCONTINUITY") == pl.index(files["qcameras"][2]) - 2 and pl.count("#EXT-X-DISCONTINUITY") == 1
+    with mock.patch.object(sw, "_cached", return_value=files), mock.patch("requests.get", return_value=Resp(b"x" * (drive_data.REMOTE_MAX_BYTES + 1))):
+      drive_data._cache.clear()
+      assert sw.remote_segdata("konik", full, "3") is None  # too big: dropped
+
   # ---- drive report ----
   @staticmethod
   def _qlog(path, steps):
@@ -303,6 +394,73 @@ class TestExtras(OpenpilotTestCase):
     assert drive_report.build_report(route, drive_report._seg_dirs(root, route), keep_going) is None
     # a drive still recording waits
     assert drive_report.make_next([{**drives[0], "recording": True}], root, lambda: True) is None
+
+  def test_drive_report_route_map(self):
+    root = tempfile.mkdtemp()
+    route = "0000000c--1234567890"
+    for seg in (0, 1):
+      msgs = []
+      for i in range(300):  # 30 s at 10 Hz, heading north at 10 m/s, GPS once a second
+        t = 100 + seg * 30 + i / 10
+        cs = messaging.new_message("carState")
+        cs.logMonoTime = int(t * 1e9)
+        cs.carState.vEgo = 10.0
+        msgs.append(cs.to_bytes())
+        if i == 150 and seg == 1:  # openpilot starts steering half way through segment 1
+          cc = messaging.new_message("carControl")
+          cc.logMonoTime = int(t * 1e9) + 1
+          cc.carControl.latActive = True
+          msgs.append(cc.to_bytes())
+        if i % 10 == 5:
+          g = messaging.new_message("gpsLocationExternal")
+          g.logMonoTime = int(t * 1e9) + 2
+          g.gpsLocationExternal.hasFix, g.gpsLocationExternal.speed = True, 10.0
+          g.gpsLocationExternal.latitude, g.gpsLocationExternal.longitude = 43.0 + (t - 100) * 10 / 111320, -88.0
+          msgs.append(g.to_bytes())
+      os.makedirs(os.path.join(root, f"{route}--{seg}"))
+      with open(os.path.join(root, f"{route}--{seg}", "qlog.zst"), "wb") as f:
+        f.write(zstandard.ZstdCompressor().compress(b"".join(msgs)))
+    drives = [{"route": route, "recording": False, "start": 1000.0, "end": 1060.0}]
+    rep = drive_report.make_next(drives, root, lambda: True)
+    p = rep["path"]
+    assert all(abs(b[2] - a[2]) * 111320 >= 29 or a[4] != b[4] for a, b in itertools.pairwise(p))  # a point every 30 m or on a change
+    assert 15 <= len(p) <= 22 and p[0][:2] == [0, 0.5] and {x[0] for x in p} == {0, 1}
+    assert [x[4] for x in p if x[0] == 1 and x[1] < 15] == [0] * len([x for x in p if x[0] == 1 and x[1] < 15]) and p[-1][4] == 2 and p[-1][5] == 22
+    # made before the route map: the path is added once, without a second "report ready"
+    old = {k: v for k, v in rep.items() if k != "path"}
+    storage.save_json(drive_report.report_file(route), old)
+    drive_report._complete.discard(route)
+    assert drive_report.make_next(drives, root, lambda: True) is None
+    again = drive_report.full(route)
+    assert again["path"] == p and again["miles"] == rep["miles"]
+    assert drive_report.make_next(drives, root, lambda: True) is None and drive_report.full(route) == again
+    # the view fits the whole path; the report request leaves the path out
+    v = drive_data.map_view(p)
+    assert abs(v["lat"] - (p[0][2] + p[-1][2]) / 2) < 1e-4 and abs(v["lng"] + 88.0) < 1e-6 and 14 <= v["zoom"] <= 16
+    assert drive_data.map_view([]) is None
+    # map tiles: fetched by the C4 with the token, kept, limited; never without a token or for a bad tile
+    from unittest import mock
+    sw.params = Params()
+    sw._tile_cache.clear()
+    sw._tile_times.clear()
+    fake = mock.Mock(status_code=200, content=b"\x89PNG fake")
+    with mock.patch.object(sw, "mapbox_token", return_value=""), mock.patch("requests.get", return_value=fake) as g:
+      assert sw.map_tile("dark", 3, 1, 2) is None and not g.called
+    with mock.patch.object(sw, "mapbox_token", return_value="pk.test"), mock.patch("requests.get", return_value=fake) as g:
+      assert sw.map_tile("dark", 3, 1, 2) == fake.content and sw.map_tile("dark", 3, 1, 2) == fake.content and g.call_count == 1
+      assert g.call_args[0][0].endswith("/styles/v1/mapbox/dark-v11/tiles/512/3/1/2@2x") and g.call_args[1]["params"]["access_token"] == "pk.test"
+      assert sw.map_tile("blue", 3, 1, 2) is None and sw.map_tile("dark", 3, 8, 2) is None and sw.map_tile("dark", 19, 0, 0) is None
+      with mock.patch.object(sw, "TILE_LIMIT", 2):
+        assert sw.map_tile("light", 3, 1, 2) is not None and sw.map_tile("light", 3, 1, 3) is None and g.call_count == 2  # over the limit
+    with mock.patch.object(sw, "mapbox_token", return_value="pk.test"), mock.patch("requests.get", return_value=mock.Mock(status_code=200, content=b"<html>")):
+      sw._tile_times.clear()
+      assert sw.map_tile("dark", 4, 1, 2) is None  # not a picture
+    # the deleter removed the drive: its report goes
+    import shutil
+    for seg in (0, 1):
+      shutil.rmtree(os.path.join(root, f"{route}--{seg}"))
+    os.makedirs(os.path.join(root, "0000000d--1234567890--0"))
+    assert drive_report.prune(root) >= 1 and drive_report.full(route) is None
 
   # ---- push ----
   def test_rfc8291_vector(self):

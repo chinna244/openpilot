@@ -29,7 +29,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.system.settings_web import backup, drive_report, jetlink_web, storage
+from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.push import Notifier, Push
 
@@ -772,10 +772,35 @@ def remote_playlist(svc: str, fullname: str) -> str | None:
     return int(m.group(1)) if m else 0
   urls.sort(key=seg)
   lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:61", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"]
-  for u in urls:
+  for i, u in enumerate(urls):
+    if i and seg(u) != seg(urls[i - 1]) + 1:
+      lines.append("#EXT-X-DISCONTINUITY")  # a segment that never uploaded
     lines += ["#EXTINF:60.0,", u]
   lines.append("#EXT-X-ENDLIST")
   return "\n".join(lines) + "\n"
+
+
+def remote_segdata(svc: str, fullname: str, seg: str, lists_only: bool = False) -> dict | None:
+  """Drive page data of a cloud drive: one segment's qlog, fetched by the C4 from the server's own signed links."""
+  import re
+  if svc not in ("comma", "konik") or not _route_ok(fullname) or not (seg == "" or (seg.isdecimal() and len(seg) <= 4)):
+    return None
+  files = _cached(("files", svc, fullname), FILES_TTL_S, lambda: _api(svc, f"v1/route/{fullname}/files", user=True))
+  def by_seg(kind):
+    out = {}
+    for u in files.get(kind) or []:
+      m = isinstance(u, str) and u.startswith("https://") and (re.search(rf"--(\d+)/{kind[:-1]}", u) or re.search(rf"/(\d+)/{kind[:-1]}", u))
+      if m:
+        out[int(m.group(1))] = u
+    return out
+  qlogs, vsegs = by_seg("qlogs"), sorted(by_seg("qcameras"))
+  if lists_only:
+    return {"segs": sorted(qlogs), "vsegs": vsegs}
+  if not qlogs:
+    return None
+  n = int(seg) if seg else min(qlogs)
+  data = drive_data.remote_segment(("remote", svc, fullname, n), qlogs[n], fullname.split("|")[1], n) if n in qlogs else None
+  return {**data, "segs": sorted(qlogs), "vsegs": vsegs, "files": {}} if data else None
 
 
 def local_playlist(route: str) -> str | None:
@@ -795,16 +820,18 @@ def local_playlist(route: str) -> str | None:
   if not segs:
     return None
   lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:61", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"]
-  for n in sorted(segs):
+  for i, n in enumerate(sorted(segs)):
+    if i and n != sorted(segs)[i - 1] + 1:
+      lines.append("#EXT-X-DISCONTINUITY")  # a missing minute: the next file's timestamps jump
     lines += ["#EXTINF:60.0,", f"/api/local/{route}--{n}/qcamera.ts"]
   lines.append("#EXT-X-ENDLIST")
   return "\n".join(lines) + "\n"
 
 
-def local_segment_path(folder: str) -> str | None:
+def local_segment_path(folder: str, name: str = "qcamera.ts") -> str | None:
   from openpilot.common.hardware.hw import Paths
   from openpilot.system.loggerd import konik_queue
-  res = konik_queue.resolve_recording(Paths.log_root(), f"{folder}/qcamera.ts", allow_locked=True)
+  res = konik_queue.resolve_recording(Paths.log_root(), f"{folder}/{name}", allow_locked=True)
   return res[1] if res else None
 
 
@@ -1424,6 +1451,42 @@ _place_busy = threading.Event()
 _place_try = [0.0]  # last background lookup; failures retry at most once a minute
 
 
+TILE_LIMIT = 1500  # Mapbox tiles the C4 fetches per 10 minutes (the free tier allows 200,000 a month)
+_tile_lock = threading.Lock()
+_tile_cache: dict = {}  # (theme, z, x, y) -> png, the newest ~200
+_tile_times: list = []
+
+
+def map_tile(theme: str, z: int, x: int, y: int) -> bytes | None:
+  """One Mapbox map tile for the drive page's route map, fetched by the C4 (the token never reaches the phone)."""
+  import requests
+  from openpilot.sunnypilot.navd.mapbox import MAPBOX_HOST
+  if theme not in ("dark", "light") or not (0 <= z <= 18 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+    return None
+  key, token = (theme, z, x, y), mapbox_token()
+  if not token:
+    return None
+  with _tile_lock:
+    if key in _tile_cache:
+      return _tile_cache[key]
+    now = time.monotonic()
+    _tile_times[:] = [t for t in _tile_times if now - t < 600]
+    if len(_tile_times) >= TILE_LIMIT:
+      return None
+    _tile_times.append(now)
+  try:
+    r = requests.get(f"{MAPBOX_HOST}/styles/v1/mapbox/{theme}-v11/tiles/512/{z}/{x}/{y}@2x", params={"access_token": token}, timeout=API_TIMEOUT)
+  except Exception:
+    return None
+  if r.status_code != 200 or len(r.content) > 2_000_000 or r.content[:4] not in (b"\x89PNG", b"\xff\xd8\xff\xe0", b"\xff\xd8\xff\xe1", b"RIFF"):
+    return None
+  with _tile_lock:
+    _tile_cache[key] = r.content
+    while len(_tile_cache) > 200:
+      _tile_cache.pop(next(iter(_tile_cache)))
+  return r.content
+
+
 def place_name_nowait(lat, lng) -> str | None:
   """Cached place name for the home card; a miss is looked up in the background so the state poll never waits on Mapbox."""
   if not mapbox_token():
@@ -1812,17 +1875,18 @@ class Handler(BaseHTTPRequestHandler):
     self.send_response(code)
     self.send_header("Content-Type", ctype)
     self.send_header("Content-Length", str(len(body)))
-    self.send_header("Cache-Control", "no-store")
+    self.send_header("Cache-Control", (headers or {}).get("Cache-Control", "no-store"))
     self.send_header("X-Content-Type-Options", "nosniff")
     self.send_header("Referrer-Policy", "no-referrer")
     self.send_header("X-Frame-Options", "DENY")
     for k, v in (headers or {}).items():
-      self.send_header(k, v)
+      if k != "Cache-Control":
+        self.send_header(k, v)
     self.end_headers()
     if self.command != "HEAD":
       self.wfile.write(body)
 
-  def _send_file(self, fp: str, ctype: str):
+  def _send_file(self, fp: str, ctype: str, headers: dict | None = None):
     try:
       size = os.path.getsize(fp)
       recording = any(n.endswith(".lock") for n in os.listdir(os.path.dirname(fp)))
@@ -1834,6 +1898,8 @@ class Handler(BaseHTTPRequestHandler):
       self.send_header("Content-Type", ctype)
       self.send_header("Content-Length", str(size))
       self.send_header("Cache-Control", "no-store" if recording else "private, max-age=3600")
+      for k, v in (headers or {}).items():
+        self.send_header(k, v)
       self.end_headers()
       if self.command == "HEAD":
         return
@@ -1932,7 +1998,50 @@ class Handler(BaseHTTPRequestHandler):
         route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
         from openpilot.system.loggerd import konik_queue
         rep = drive_report.full(route) if konik_queue.valid_route(route) else None
+        rep = {k: v for k, v in rep.items() if k != "path"} if rep else None  # the route map has its own request
         return self._json(HTTPStatus.OK, rep) if rep else self._json(HTTPStatus.NOT_FOUND, {"error": "No report for this drive yet"})
+      if path == "/api/drivemap":
+        q = parse_qs(urlsplit(self.path).query)
+        route = q.get("route", [""])[0]
+        from openpilot.system.loggerd import konik_queue
+        rep = drive_report.full(route) if konik_queue.valid_route(route) else None
+        if not rep or not rep.get("path"):
+          return self._json(HTTPStatus.NOT_FOUND, {"error": "The route map is made after the drive, while parked"})
+        return self._json(HTTPStatus.OK, {"path": rep["path"], "view": drive_data.map_view(rep["path"]), "tiles": bool(mapbox_token())})
+      if path.startswith("/api/tile/"):  # /api/tile/<theme>/<z>/<x>/<y>
+        parts = path[len("/api/tile/"):].split("/")
+        body = map_tile(parts[0], *map(int, parts[1:])) if len(parts) == 4 and all(x.isdecimal() and len(x) <= 6 for x in parts[1:]) else None
+        if not body:
+          return self._json(HTTPStatus.NOT_FOUND, {"error": "No map tile"})
+        return self._send(HTTPStatus.OK, body, "image/png" if body[:4] == b"\x89PNG" else "image/webp" if body[:4] == b"RIFF" else "image/jpeg",
+                          {"Cache-Control": "private, max-age=604800"})
+      if path == "/api/segdata":
+        q = parse_qs(urlsplit(self.path).query)
+        route, seg = q.get("route", [""])[0], q.get("seg", [""])[0]
+        from openpilot.common.hardware.hw import Paths
+        from openpilot.system.loggerd import konik_queue
+        if q.get("only") == ["segs"]:  # which segments have video / data: what the video needs, any time
+          info = remote_segdata(q["svc"][0], route, "", lists_only=True) if q.get("svc") else \
+                 drive_data.route_files(Paths.log_root(), route, -1) if konik_queue.valid_route(route) else None
+          if not info:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown drive"})
+          return self._json(HTTPStatus.OK, {"segs": info["segs"], "vsegs": info["vsegs"]})
+        if q.get("svc"):  # a drive only in the cloud
+          if not parked():
+            return self._json(HTTPStatus.CONFLICT, {"error": "Driving data shows when the car is parked"})
+          data = remote_segdata(q["svc"][0], route, seg)
+          return self._json(HTTPStatus.OK, data) if data else self._json(HTTPStatus.NOT_FOUND, {"error": "No driving data for this segment"})
+        if not konik_queue.valid_route(route) or not (seg == "" or (seg.isdecimal() and len(seg) <= 4)):
+          return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+        if not parked():
+          return self._json(HTTPStatus.CONFLICT, {"error": "Driving data shows when the car is parked"})
+        if seg == "":  # the drive's first segment still on the C4 (the deleter removes the oldest first)
+          segs = drive_data.route_files(Paths.log_root(), route, -1)["segs"]
+          seg = str(segs[0]) if segs else "0"
+        data = drive_data.segment(Paths.log_root(), route, int(seg))
+        if not data:
+          return self._json(HTTPStatus.NOT_FOUND, {"error": "No driving data on the C4 for this segment"})
+        return self._json(HTTPStatus.OK, {**data, **drive_data.route_files(Paths.log_root(), route, int(seg))})
       if path == "/api/push":
         return self._json(HTTPStatus.OK, {"key": PUSH.public_key()})
       if path == "/api/timeline":
@@ -1966,6 +2075,14 @@ class Handler(BaseHTTPRequestHandler):
           if not fp:
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
           return self._send_file(fp, "video/mp2t")
+        folder, _, name = rest.rpartition("/")
+        if name in ("qlog.zst", "rlog.zst"):  # log downloads for the drive page; parked only (a full log is 50+ MB of disk reads)
+          if not parked():
+            return self._json(HTTPStatus.CONFLICT, {"error": "Log downloads work when the car is parked"})
+          fp = local_segment_path(folder, name)
+          if not fp:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+          return self._send_file(fp, "application/octet-stream", {"Content-Disposition": f'attachment; filename="{folder}--{os.path.basename(fp)}"'})
     except Exception:
       cloudlog.exception("settings_web.get")
       return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "device error"})

@@ -3,6 +3,7 @@
 Made after the drive, only while parked with the ignition off, one route at a time at the lowest CPU priority.
 Saved as reports/<route>.json; a drive is never parsed twice.
 """
+import math
 import os
 import re
 import threading
@@ -18,6 +19,8 @@ REASON_WINDOW_S = 1.0
 NEWEST_ROUTES = 20
 READ_TRIES = 3  # an unreadable drive is tried again (on a later pass) before its error report is saved
 LOOP_S = 60.0
+PATH_STEP_M = 30.0  # route map: a GPS point every 30 m, or where engagement changes
+PATH_MAX = 20000
 PRUNE_S = 3600.0  # reports of drives the deleter removed
 
 
@@ -57,10 +60,27 @@ class _Builder:
     self.hard: list[dict] = []
     self.last_hard = -1e9
     self.wall0 = None  # unix time of the first message, from initData
+    self.lat_active = False
+    self.seg = 0  # segment being read, and its first carState time: map points carry the video position
+    self.seg_t0 = None
+    self.path: list[list] = []  # [segment, s into it, lat, lng, state 0 driver / 1 engaged, not steering / 2 openpilot steering, mph]
   def rel(self, t):
     return round(t - self.t0, 1)
 
+  def gps(self, t, g):
+    if not g.hasFix or abs(g.latitude) < 0.1 or self.seg_t0 is None or len(self.path) >= PATH_MAX:
+      return
+    st = 2 if self.lat_active else 1 if (self.enabled or self.mads) else 0
+    if self.path:
+      p = self.path[-1]
+      dy, dx = (g.latitude - p[2]) * 111320, (g.longitude - p[3]) * 111320 * math.cos(math.radians(p[2]))
+      if p[4] == st and dx * dx + dy * dy < PATH_STEP_M ** 2:
+        return
+    self.path.append([self.seg, round(t - self.seg_t0, 1), round(g.latitude, 5), round(g.longitude, 5), st, round(max(0.0, g.speed) * 2.237)])
+
   def car_state(self, t, cs):
+    if self.seg_t0 is None:
+      self.seg_t0 = t
     if self.cs_t is not None:
       dt = t - self.cs_t
       if 0 < dt < 2.0:
@@ -116,6 +136,10 @@ class _Builder:
       self.selfdrive_state(t, evt.selfdriveState)
     elif w == "selfdriveStateSP":
       self.mads = evt.selfdriveStateSP.mads.enabled
+    elif w == "carControl":
+      self.lat_active = evt.carControl.latActive
+    elif w == "gpsLocationExternal":
+      self.gps(t, evt.gpsLocationExternal)
     elif w == "onroadEvents":
       self.events = [(et, n) for et, n in self.events if t - et <= REASON_WINDOW_S] + [(t, str(e.name)) for e in evt.onroadEvents]
 
@@ -129,7 +153,7 @@ class _Builder:
             "avg_mph": round(self.dist / dur * 2.237) if dur > 0 else 0,
             "engaged_pct": round(100 * self.engaged_s / dur) if dur > 0 else 0, "mads_pct": round(100 * self.mads_s / dur) if dur > 0 else 0,
             "disengagements": self.disengagements[-50:], "disengage_reasons": dict(sorted(reasons.items(), key=lambda x: -x[1])),
-            "alerts": sorted(self.alerts.values(), key=lambda a: -a["count"])[:8], "hard_brakes": self.hard[-30:]}
+            "alerts": sorted(self.alerts.values(), key=lambda a: -a["count"])[:8], "hard_brakes": self.hard[-30:], "path": self.path}
 
 
 def build_report(route: str, seg_dirs: list[str], keep_going=lambda: True) -> dict | None:
@@ -138,6 +162,7 @@ def build_report(route: str, seg_dirs: list[str], keep_going=lambda: True) -> di
   for d in seg_dirs:
     if not keep_going():
       return None
+    b.seg, b.seg_t0 = int(d.rpartition("--")[2]), None
     fp = next((os.path.join(d, n) for n in ("qlog.zst", "qlog") if os.path.isfile(os.path.join(d, n))), None)
     if not fp:
       missing += 1
@@ -195,13 +220,19 @@ def full(route: str) -> dict | None:
 
 
 _read_fails: dict[str, int] = {}
+_complete: set[str] = set()  # routes whose saved report already has everything
 
 
 def make_next(drives: list[dict], log_root: str, keep_going) -> dict | None:
   """Builds the newest finished drive without a report. Returns it (or None when nothing was done)."""
   for d in drives[:NEWEST_ROUTES]:
     route = d["route"]
-    if d.get("recording") or os.path.exists(storage.path(report_file(route))):
+    have = os.path.exists(storage.path(report_file(route)))
+    if d.get("recording") or (have and route in _complete):
+      continue
+    old = full(route) if have else None
+    if old is not None and ("path" in old or old.get("error")):
+      _complete.add(route)
       continue
     try:
       rep = build_report(route, _seg_dirs(log_root, route), keep_going)
@@ -214,6 +245,9 @@ def make_next(drives: list[dict], log_root: str, keep_going) -> dict | None:
       _read_fails[route] = _read_fails.get(route, 0) + 1
       if _read_fails[route] < READ_TRIES:
         continue  # maybe a passing read error: the next drive now, this one again on a later pass
+    if old is not None:  # made before the route map: only the path is new
+      storage.save_json(report_file(route), {**old, "path": rep.get("path") or []})
+      return None
     rep["start"], rep["end"] = d.get("start"), d.get("end")
     storage.save_json(report_file(route), rep)
     return rep
@@ -236,6 +270,7 @@ def prune(log_root: str) -> int:
         os.unlink(storage.path("reports", name))
         _summary_cache.pop(name[:-5], None)
         _read_fails.pop(name[:-5], None)
+        _complete.discard(name[:-5])
         n += 1
       except OSError:
         pass
