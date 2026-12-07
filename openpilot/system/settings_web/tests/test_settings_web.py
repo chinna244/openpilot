@@ -252,6 +252,16 @@ class TestSettingsWeb(OpenpilotTestCase):
 
       code, st, _ = req("/api/state")
       assert code == 200 and "MazdaTjaButton" in st["values"]
+      # the app page goes compressed when the browser can take it (opens faster), plain otherwise; pictures as they are
+      import gzip
+      plain = open(sw.os.path.join(sw.STATIC_DIR, "index.html"), "rb").read()
+      for hdrs, enc in (({"Accept-Encoding": "gzip, deflate, br"}, "gzip"), ({}, None)):
+        with urllib.request.urlopen(urllib.request.Request(base + "/", headers=hdrs)) as resp:
+          raw = resp.read()
+          assert resp.headers.get("Content-Encoding") == enc and (gzip.decompress(raw) if enc else raw) == plain
+          assert enc is None or len(raw) < len(plain) / 2
+      with urllib.request.urlopen(urllib.request.Request(base + "/icon.png", headers={"Accept-Encoding": "gzip"})) as resp:
+        assert resp.headers.get("Content-Encoding") is None and resp.read()[:4] == b"\x89PNG"
       # drive page data: checked names, parked only
       assert req("/api/segdata?route=../x&seg=1")[0] == 400 and req("/api/segdata?route=0000000b--1234567890&seg=-1")[0] == 400
       assert req("/api/segdata?route=0000000b--1234567890&seg=1")[0] == 404 and req("/api/segdata?route=0000000b--1234567890")[0] == 404

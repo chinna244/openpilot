@@ -163,6 +163,9 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .btn:disabled { opacity: .4; }
 .btn.secondary { background: var(--card2); color: var(--accent); }
 .btn.red { background: var(--red); }
+.pushbar { position: fixed; z-index: 60; left: 12px; right: 12px; top: calc(env(safe-area-inset-top) + 8px); display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 16px; box-shadow: var(--shadow); color: var(--text); background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid var(--glass-edge); font-size: 15px; text-align: left; }
+.pushbar .pbt { flex: 1; font-weight: 600; }
+.pushbar .pbo { color: var(--accent); font-weight: 600; }
 .dcard { padding: 12px; }
 .dmap { margin-bottom: 14px; }
 .dmap summary { padding: 14px 16px; font-weight: 600; cursor: pointer; }
@@ -2550,7 +2553,9 @@ function notifyView() {
   if (pushView(v, [], "#/d/notify")) render();
 }
 // a tapped notification: open what it's about
+let lastLink = { hash: "", at: 0 };
 function openLink(hash) {
+  lastLink = { hash, at: Date.now() };
   const rm = (hash || "").match(/^#\/r\/([\w-]+)/); if (rm) return reportSheet(rm[1], "Drive report");
   const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
@@ -2567,7 +2572,23 @@ async function takeOpen(deep) {
   if (!schema || !window.caches) return; // caches: https only
   try { const c = await caches.open("c4-open"), r = await c.match("/__open"); if (!r) return; const j = await r.json(); await c.delete("/__open"); openOnce(j.hash, j.t, deep); } catch (e) {}
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); setTimeout(offerLastPush, 1500); } });
+// iOS never tells an app that was open in the background which notification was tapped (WebKit bug 282935): it only
+// brings the app back. So when the app comes back, the C4's newest notification (last few minutes) is offered in a bar.
+let pushBar = null;
+async function offerLastPush() {
+  if (!schema || document.hidden) return;
+  let last = null; try { last = (await api("/api/push")).last; } catch (e) { return; }
+  const hash = last && new URL(last.url, location.origin).hash;
+  if (!hash || last.age > 300) return;
+  let seen = ""; try { seen = localStorage.getItem("c4-push-seen") || ""; } catch (e) {}
+  if (seen === String(last.id) || (lastLink.hash === hash && Date.now() - lastLink.at < 300000)) return; // already shown or opened
+  try { localStorage.setItem("c4-push-seen", String(last.id)); } catch (e) {}
+  if (pushBar) pushBar.remove();
+  const bar = h("button", { class: "pushbar" }, h("span", { class: "pbt" }, last.title), h("span", { class: "pbo" }, "Open"));
+  bar.addEventListener("click", () => { bar.remove(); openLink(hash); });
+  document.body.append(bar); pushBar = bar; setTimeout(() => bar.remove(), 20000);
+}
 
 // last schema + state, so the app opens with them when the C4 can't be reached
 let fromCache = false, cacheT = 0;
@@ -2617,6 +2638,7 @@ async function boot() {
   swReg();
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
   takeOpen(deep);
+  setTimeout(offerLastPush, 1500);
   poll();
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {

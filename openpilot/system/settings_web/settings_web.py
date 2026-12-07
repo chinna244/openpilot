@@ -1822,8 +1822,17 @@ def history_action(body: dict) -> tuple[bool, str]:
   return APP.set_value(e["key"], old, source="undo")
 
 
+PUSH_TRACE: list = []  # what the phone's service worker saw (push arrived, notification tapped), newest last
+
+
 def push_action(body: dict, origin: str) -> tuple[bool, str, dict]:
   action, endpoint = body.get("action"), body.get("endpoint")
+  if action == "trace":  # from sw.js: shows whether iOS runs the push / tap handlers at all
+    ev, link = str(body.get("ev") or "")[:20], str(body.get("hash") or "")[:100]
+    PUSH_TRACE.append({"t": round(time.monotonic()), "ev": ev, "hash": link})
+    del PUSH_TRACE[:-30]
+    cloudlog.info(f"settings_web.push_trace {ev} {link}")
+    return True, "", {}
   if action == "subscribe":
     ok, msg = PUSH.subscribe(body.get("sub"), body.get("events"), origin)
     return ok, msg, {}
@@ -1837,7 +1846,7 @@ def push_action(body: dict, origin: str) -> tuple[bool, str, dict]:
     PUSH.unsubscribe(endpoint)
     return True, "Notifications off", {}
   if action == "test":
-    n = PUSH.send(None, "C4 notifications work", "You'll hear from your C4 here.", url="/", tag="test", endpoint=endpoint)
+    n = PUSH.send(None, "C4 notifications work", "You'll hear from your C4 here.", url="/#/d/notify", tag="test", endpoint=endpoint)
     return (True, "Test sent", {}) if n else (False, "Couldn't send. Is the C4 online?", {})
   return False, "bad request", {}
 
@@ -1861,6 +1870,27 @@ def notify_loop(stop: threading.Event):
 def _report_ready(rep: dict):
   if PUSH.has_subs():
     NOTIFIER.report_ready(rep)
+
+
+_static_gz: dict = {}  # name -> ((size, mtime), gzip bytes): the app page is ~230 KB, ~70 KB compressed (opens faster)
+
+
+def static_file(name: str, gz: bool) -> bytes | None:
+  fp = os.path.join(STATIC_DIR, name)
+  try:
+    st = os.stat(fp)
+    if gz:
+      hit = _static_gz.get(name)
+      if hit and hit[0] == (st.st_size, st.st_mtime_ns):
+        return hit[1]
+    with open(fp, "rb") as f:
+      body = f.read()
+  except OSError:
+    return None
+  if gz:
+    body = gzip.compress(body, 6)
+    _static_gz[name] = ((st.st_size, st.st_mtime_ns), body)
+  return body
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1952,12 +1982,11 @@ class Handler(BaseHTTPRequestHandler):
     path = self.path.split("?", 1)[0]
     if path in STATIC_FILES:
       name, ctype = STATIC_FILES[path]
-      try:
-        with open(os.path.join(STATIC_DIR, name), "rb") as f:
-          body = f.read()
-      except OSError:
+      gz = not ctype.startswith("image/") and "gzip" in (self.headers.get("Accept-Encoding") or "")
+      body = static_file(name, gz)
+      if body is None:
         return self._send(HTTPStatus.NOT_FOUND, b"missing", "text/plain")
-      return self._send(HTTPStatus.OK, body, ctype)
+      return self._send(HTTPStatus.OK, body, ctype, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"} if gz else {"Vary": "Accept-Encoding"})
     if path == jetlink_web.PREFIX:
       return self._send(HTTPStatus.FOUND, b"", "text/plain", {"Location": jetlink_web.PREFIX + "/"})
     if path.startswith(jetlink_web.PREFIX + "/"):
@@ -2043,7 +2072,9 @@ class Handler(BaseHTTPRequestHandler):
           return self._json(HTTPStatus.NOT_FOUND, {"error": "No driving data on the C4 for this segment"})
         return self._json(HTTPStatus.OK, {**data, **drive_data.route_files(Paths.log_root(), route, int(seg))})
       if path == "/api/push":
-        return self._json(HTTPStatus.OK, {"key": PUSH.public_key()})
+        if parse_qs(urlsplit(self.path).query).get("trace"):
+          return self._json(HTTPStatus.OK, list(PUSH_TRACE))
+        return self._json(HTTPStatus.OK, {"key": PUSH.public_key(), "last": PUSH.last_sent()})
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
         info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0], timeline=q.get("only", [""])[0] != "places")

@@ -176,7 +176,19 @@ class Push:
         cloudlog.warning(f"settings_web.push failed: {type(e).__name__}")
     for ep in gone:
       self.unsubscribe(ep)
+    if ok:
+      self.last = {"title": title, "url": url, "id": os.urandom(6).hex(), "t": time.monotonic()}
     return ok
+
+  last: dict | None = None
+
+  def last_sent(self, max_age: float = 600.0) -> dict | None:
+    """The newest notification phones accepted: iOS doesn't tell an app open in the background which one was tapped
+    (WebKit bug 282935), so the app offers this one when it comes back."""
+    x = self.last
+    if not x or time.monotonic() - x["t"] > max_age:
+      return None
+    return {"title": x["title"], "url": x["url"], "id": x["id"], "age": round(time.monotonic() - x["t"])}
 
   def _failed(self, endpoint: str) -> None:
     """Wait 30 s, 1 min, 2 min ... up to an hour before trying a failing phone again (offline C4, clock not set yet)."""

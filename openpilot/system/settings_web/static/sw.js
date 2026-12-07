@@ -32,16 +32,20 @@ self.addEventListener("fetch", (e) => {
     }
   })());
 });
+// tells the C4 what this worker saw, so a phone that drops a tap can be traced (never holds up the notification)
+const trace = (ev, url) => fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" },
+  body: JSON.stringify({ action: "trace", ev, hash: new URL(url || "/", self.location.origin).hash }) }).catch(() => {});
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }
-  e.waitUntil(self.registration.showNotification(d.title || "C4", { body: d.body || "", tag: d.tag || "c4", icon: "/icon.png", badge: "/icon.png", data: { url: d.url || "/" } }));
+  e.waitUntil(Promise.all([self.registration.showNotification(d.title || "C4", { body: d.body || "", tag: d.tag || "c4", icon: "/icon.png", badge: "/icon.png", data: { url: d.url || "/" } }), trace("push", d.url)]));
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || "/", self.location.origin).href;
   e.waitUntil((async () => {
+    trace("click", url);
     const hash = new URL(url).hash, t = Date.now();
     // also left where the page looks when it comes back (index.html takeOpen): iOS can drop the message to a
     // suspended app, or list one it already closed, which then reopens at / without the link

@@ -511,6 +511,16 @@ class TestExtras(OpenpilotTestCase):
     assert sw.push_action({"action": "test", "endpoint": sub["endpoint"]}, "")[0]
     assert sent[-1][1]["Content-Encoding"] == "aes128gcm" and sent[-1][1]["Authorization"].startswith("vapid t=")
     assert sw.PUSH.send("report", "x", "y") == 0  # not subscribed to reports
+    # the newest accepted notification is offered when the app comes back (iOS doesn't say which one was tapped)
+    last = sw.PUSH.last_sent()
+    assert last["title"] == "C4 notifications work" and last["url"] == "/#/d/notify" and last["age"] == 0
+    assert sw.PUSH.send("update", "Update ready", "y", url="/#/p/software") == 1 and sw.PUSH.last_sent()["url"] == "/#/p/software"
+    monkeypatch.setattr(sw.PUSH, "last", {**sw.PUSH.last, "t": sw.time.monotonic() - 601})
+    assert sw.PUSH.last_sent() is None  # old news
+    # the phone's worker reports what it saw; kept short
+    for i in range(35):
+      assert sw.push_action({"action": "trace", "ev": "click", "hash": f"#/r/{i}" + "x" * 200}, "")[0]
+    assert len(sw.PUSH_TRACE) == 30 and sw.PUSH_TRACE[-1]["hash"].startswith("#/r/34") and len(sw.PUSH_TRACE[-1]["hash"]) == 100
     codes[0] = 410  # phone gone
     assert sw.PUSH.send("update", "x", "y") == 0 and not sw.PUSH.has_subs()
 
