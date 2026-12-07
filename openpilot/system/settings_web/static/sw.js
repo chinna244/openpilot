@@ -1,7 +1,37 @@
-// Shows the notifications the C4 sends (settings_web/push.py). No caching: the app always loads live from the C4.
+// Shows the notifications the C4 sends (settings_web/push.py), and keeps the last page that loaded so the app
+// still opens (with its last data, see index.html) when the C4 can't be reached. The page always loads live when it can.
+const CACHE = "c4-shell-v1", KEEP = ["/", "/c4.png", "/icon.png", "/manifest.json"];
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
+self.addEventListener("fetch", (e) => {
+  const req = e.request, url = new URL(req.url);
+  if (req.method !== "GET" || url.origin !== self.location.origin) return;
+  const nav = req.mode === "navigate", path = url.pathname === "/index.html" ? "/" : url.pathname;
+  if (!KEEP.includes(path)) return;
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const net = fetch(req).then(async (r) => {
+      // only the app itself: not a login page, a redirect or a "C4 is offline" page from the proxy
+      if (r.ok && !r.redirected && (path !== "/" || (await r.clone().text()).includes("<title>C4 Settings</title>"))) { try { await cache.put(path, r.clone()); } catch (err) {} }
+      return r;
+    });
+    const kept = async () => {
+      const c = await cache.match(path); if (!c) return null;
+      if (path !== "/") return c;
+      const html = (await c.text()).replace("<html lang=\"en\">", "<html lang=\"en\" data-kept=\"1\">"); // tells the page it may be old
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    };
+    try {
+      const r = await Promise.race([net, new Promise((_, no) => setTimeout(() => no(new Error("slow")), nav ? 5000 : 8000))]);
+      if (r.status >= 502 && r.status <= 504) return (await kept()) || r; // proxy says the C4 is offline
+      return r;
+    } catch (err) {
+      net.catch(() => {});
+      return (await kept()) || net;
+    }
+  })());
+});
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }

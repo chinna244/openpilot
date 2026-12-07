@@ -7,7 +7,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="C4">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon.png">
 <title>C4 Settings</title>
@@ -129,6 +130,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 #banner { position: fixed; top: 0; left: 0; right: 0; z-index: 40; padding: calc(env(safe-area-inset-top) + 4px) 16px 6px; text-align: center;
   background: var(--orange); color: #000; font-size: 13px; font-weight: 600; transform: translateY(-100%); transition: transform .3s; }
 #banner.show { transform: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 #scrim { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 60; opacity: 0; pointer-events: none; transition: opacity .3s; }
 #scrim.show { opacity: 1; pointer-events: auto; }
 #sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 61; background: var(--bg); border-radius: 14px 14px 0 0;
@@ -407,6 +409,13 @@ async function api(path, body) {
 function setOnline(v) {
   if (v) lastOk = Date.now();
   online = v; $("#banner").classList.toggle("show", !v && schema);
+  if (v) {
+    if (fromCache) { // back from the last data: get the C4's settings list before saving it again
+      fromCache = false; cacheT = Date.now(); $("#banner").textContent = "Reconnecting to your C4…";
+      api("/api/schema").then((sc) => { if (JSON.stringify(sc) !== JSON.stringify(schema)) { schema = sc; cacheT = 0; saveCache(); location.reload(); } }, () => { cacheT = 0; });
+    }
+    saveCache();
+  }
   document.querySelectorAll(".dot").forEach((d) => d.classList.toggle("off", !v));
   document.querySelectorAll(".livetxt").forEach((d) => (d.textContent = v ? "Live" : "Offline"));
 }
@@ -415,7 +424,16 @@ let uiVersion = null;
 const busyUI = () => $("#sheet").classList.contains("show") || ["INPUT", "TEXTAREA"].includes((document.activeElement || {}).tagName);
 function checkVersion(v) {
   if (!v) return;
-  if (uiVersion === null) { uiVersion = v; return; }
+  if (uiVersion === null) {
+    // a page the app kept on the phone (sw.js) is the last one that loaded live: reload if the C4 has a newer one
+    let kept = null;
+    try {
+      kept = document.documentElement.dataset.kept ? localStorage.getItem("c4ui") : null;
+      if (!kept) localStorage.setItem("c4ui", v);
+      else if (kept !== v) { if (sessionStorage.getItem("c4kr") === v) kept = null; else sessionStorage.setItem("c4kr", v); } // one reload per version: no loop on a slow link
+    } catch (e) {}
+    uiVersion = kept || v;
+  }
   if (v !== uiVersion && !busyUI()) location.reload();
 }
 (() => {
@@ -482,6 +500,7 @@ function setValue(key, value, label) {
 // ---------- toast / sheet ----------
 let toastT = null;
 function toast(icon, text, bad) {
+  if (bad && !online && schema && /^(Couldn't reach your C4|Your C4 is offline)/.test(text)) return; // the banner already says so
   const t = $("#toast"); t.replaceChildren(h("span", { html: icon, style: `color:${bad ? "var(--red)" : "var(--green)"};display:flex` }), h("span", {}, text));
   t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), bad ? 2600 : 1300);
 }
@@ -1291,7 +1310,7 @@ function softwareView(panel) {
     if (swCheck && !swCheck.done) { if (phase === "checking") swCheck.seen = true; else if (phase === "ready" && (swCheck.seen || x.UpdaterCheckResult !== swCheck.result)) swCheck.done = true; }
     const sig = JSON.stringify([!!swRestarting(), phase, swCheck && swCheck.done, x.UpdaterState, x.UpdaterNewDescription, x.UpdaterCurrentDescription, x.LastUpdateTime && ago(x.LastUpdateTime), x.UpdaterCommitList, x.UpdaterTargetCommit, x.UpdaterTargetBranch, x.UpdaterRollbackDescription, x.UpdaterCheckResult, x.UpdaterFetchAvailable, x.IsOffroad, x.UpdaterRunning, x.UpdateFailedCount]);
     if (sig === lastSig) return; lastSig = sig;
-    if (phase !== lastPhase) { hero.animate([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "ease-out" }); lastPhase = phase; }
+    if (phase !== lastPhase && !matchMedia("(prefers-reduced-motion: reduce)").matches) { hero.animate([{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "ease-out" }); lastPhase = phase; }
     renderHero(x, phase);
     const cd = desc4(x.UpdaterCurrentDescription);
     const proven = x.UpdaterCurrentProven === "proven good";
@@ -2158,17 +2177,31 @@ function openLink(hash) {
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
 
+// last schema + state, so the app opens with them when the C4 can't be reached
+let fromCache = false, cacheT = 0;
+function saveCache() {
+  if (Date.now() - cacheT < 30000 || !schema) return; cacheT = Date.now();
+  try { localStorage.setItem("c4data", JSON.stringify({ schema, state })); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && online) { cacheT = 0; saveCache(); } });
+function loadCache() { try { const c = JSON.parse(localStorage.getItem("c4data")); return c && c.schema && c.state ? c : null; } catch (e) { return null; } }
+
 async function boot() {
   const st = $("#stack"); st.replaceChildren(h("div", { class: "view", style: "padding-top:calc(env(safe-area-inset-top) + 60px)" },
     h("h1", {}, "C4"), ...Array.from({ length: 7 }, () => h("div", { class: "skeleton" }))));
   try {
     const [sc, s] = await Promise.all([api("/api/schema"), api("/api/state")]);
-    schema = sc; state = s; setOnline(true);
-    (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
+    schema = sc; state = s; setOnline(true); cacheT = 0; saveCache();
   } catch (e) {
-    st.replaceChildren(h("div", { class: "view" }, h("div", { class: "empty", style: "padding-top:40vh" }, "Can't reach your C4.", h("br"), h("small", {}, "Join its hotspot or the same Wi-Fi. Retrying…"))));
-    setTimeout(boot, 3000); return;
+    const c = loadCache();
+    if (!c) {
+      st.replaceChildren(h("div", { class: "view" }, h("div", { class: "empty", style: "padding-top:40vh" }, "Can't reach your C4.", h("br"), h("small", {}, "Join its hotspot or the same Wi-Fi. Retrying…"))));
+      setTimeout(boot, 3000); return;
+    }
+    schema = c.schema; state = c.state; fromCache = true; online = false;
+    $("#banner").textContent = "Your C4 is offline · showing its last data";
   }
+  (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
   const deep = location.hash || "";
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
   for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab]]) {
@@ -2179,6 +2212,7 @@ async function boot() {
   if (!first) first = !m ? "drive" : "cnd".includes(m[1]) ? "c4" : "settings";
   curTab = tabs[first] ? first : "drive"; tabs[curTab].el.classList.remove("tabhide"); stack.push({ el: tabs[curTab].el, fns: [] });
   buildTabBar();
+  if (fromCache) setOnline(false);
   history.replaceState({ depth: 1 }, "", location.pathname);
   // restore deep link
   if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }
