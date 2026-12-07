@@ -2181,7 +2181,7 @@ function openLink(hash) {
 let fromCache = false, cacheT = 0;
 function saveCache() {
   if (Date.now() - cacheT < 30000 || !schema) return; cacheT = Date.now();
-  try { localStorage.setItem("c4data", JSON.stringify({ schema, state })); } catch (e) {}
+  try { localStorage.setItem("c4data", JSON.stringify({ schema, state, t: lastOk })); } catch (e) {}
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && online) { cacheT = 0; saveCache(); } });
 function loadCache() { try { const c = JSON.parse(localStorage.getItem("c4data")); return c && c.schema && c.state ? c : null; } catch (e) { return null; } }
@@ -2199,7 +2199,8 @@ async function boot() {
       setTimeout(boot, 3000); return;
     }
     schema = c.schema; state = c.state; fromCache = true; online = false;
-    $("#banner").textContent = "Your C4 is offline · showing its last data";
+    const shown = () => { if (fromCache) { $("#banner").textContent = c.t ? `Your C4 is offline · last update ${ageText((Date.now() - c.t) / 1000)}` : "Your C4 is offline · showing its last data"; setTimeout(shown, 30000); } };
+    shown();
   }
   (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
   const deep = location.hash || "";
