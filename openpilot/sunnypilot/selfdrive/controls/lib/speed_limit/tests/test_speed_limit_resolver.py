@@ -612,9 +612,7 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     resolver = self._settled_map(mocker, 35 * MPH)
     self._feed(resolver, mocker, 2., car_limit=35 * MPH, map_limit=0.)
     self._feed(resolver, mocker, .1, car_limit=35 * MPH, map_limit=30 * MPH)
-    # the car contradicts the new 30: the held 25 (not the car's outvoted 35) stays through the new-map wait
-    assert resolver.source == SpeedLimitSource.map and resolver.speed_limit == 25 * MPH
-    self._feed(resolver, mocker, NEW_MAP_WAIT_S, car_limit=35 * MPH, map_limit=30 * MPH)
+    # the car contradicts the new 30: given at once (2026-12-06), not waited on
     assert resolver.source == SpeedLimitSource.map and resolver.speed_limit == 30 * MPH
 
   def test_a_map_limit_shown_briefly_is_not_held(self, mocker):
@@ -623,6 +621,15 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     self._feed(resolver, mocker, 2., car_limit=30 * MPH, map_limit=50 * MPH)
     self._feed(resolver, mocker, 1., car_limit=30 * MPH, map_limit=0.)
     assert resolver.speed_limit == 30 * MPH
+
+  def test_a_cross_street_shown_past_the_settle_is_not_held_through_a_blank(self, mocker):
+    # review 2026-12-06: with the new-map wait gone a 50 shown 3.5-4.5 s settled and a blank then held it for 1000 m
+    for seconds in (3.5, 4.5):
+      resolver = self._settled_map(mocker, 30 * MPH, map_limit=30 * MPH)
+      self._feed(resolver, mocker, seconds, car_limit=30 * MPH, map_limit=50 * MPH)
+      assert resolver.speed_limit == 50 * MPH
+      self._feed(resolver, mocker, 20., car_limit=30 * MPH, map_limit=0.)
+      assert resolver.speed_limit == 30 * MPH
 
   def test_the_hold_gives_way_after_the_backstop_distance(self, mocker):
     resolver = self._settled_map(mocker, 35 * MPH)
@@ -784,13 +791,16 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
       for _ in range(int(seconds / DT_MDL)):
         resolver.update(22 * MPH, gps_sm(mocker, 30 * MPH, map_limit))
         seen.add(round(resolver.speed_limit / MPH))
-    assert seen == {30}
+    assert seen == {25, 30}  # the cross street is given at once (2026-12-06)
+    assert round(resolver.speed_limit / MPH) == 30  # the blank after it does not hold it
 
   def test_a_cross_street_after_a_settled_limit_is_not_taken(self, mocker):
     # town cross streets (Hanson/Nevada 25 for 1-3 s on a 30 road): far less than 20 mph below the speed
     resolver = self._settled_map(mocker, 30 * MPH, map_limit=30 * MPH, v=30 * MPH)
     self._feed(resolver, mocker, 3., v=30 * MPH, car_limit=30 * MPH, map_limit=25 * MPH)
-    assert resolver.speed_limit == 30 * MPH
+    assert resolver.speed_limit == 25 * MPH  # given at once (2026-12-06)
+    self._feed(resolver, mocker, 1., v=30 * MPH, car_limit=30 * MPH, map_limit=0.)
+    assert resolver.speed_limit == 30 * MPH  # but a blank holds the settled 30, not the cross street
 
   def test_a_new_map_limit_held_past_the_wait_is_taken(self, mocker):
     resolver = self._settled_map(mocker, 30 * MPH, map_limit=30 * MPH)
@@ -851,7 +861,9 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
       for _ in range(int(seconds / DT_MDL)):
         resolver.update(10., gps_sm(mocker, 30 * MPH, map_limit))
         seen.add(round(resolver.speed_limit / MPH))
-    assert seen == {30}
+    assert seen == {25, 30}  # each given at once (2026-12-06)
+    self._feed(resolver, mocker, 1., car_limit=30 * MPH, map_limit=0.)
+    assert resolver.speed_limit == 30 * MPH  # the blank after the second does not hold it
 
   def test_a_cross_street_after_a_real_change_waits(self, mocker):
     # review 2: a real 30 -> 25 taken after the wait, the car reads the 25, then a 35 cross street 3 s later
@@ -859,7 +871,8 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     self._feed(resolver, mocker, NEW_MAP_WAIT_S + .5, car_limit=30 * MPH, map_limit=25 * MPH)
     self._feed(resolver, mocker, 3., car_limit=25 * MPH, map_limit=25 * MPH)
     self._feed(resolver, mocker, 2., car_limit=25 * MPH, map_limit=35 * MPH)
-    assert resolver.speed_limit == 25 * MPH
+    self._feed(resolver, mocker, 1., car_limit=25 * MPH, map_limit=0.)
+    assert resolver.speed_limit == 25 * MPH  # the blank holds the real 25, not the cross street
 
   def test_a_cross_street_after_a_change_the_car_missed_waits(self, mocker):
     # a real 45 taken after the wait while the car still read the old 30, then a 25 cross street 3 s later
@@ -868,7 +881,8 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     assert resolver.speed_limit == 45 * MPH
     self._feed(resolver, mocker, 3., car_limit=30 * MPH, map_limit=45 * MPH)
     self._feed(resolver, mocker, 2., car_limit=30 * MPH, map_limit=25 * MPH)
-    assert resolver.speed_limit == 45 * MPH
+    self._feed(resolver, mocker, 1., car_limit=30 * MPH, map_limit=0.)
+    assert resolver.speed_limit == 45 * MPH  # the blank holds the real 45, not the cross street
 
   def test_a_limit_ahead_given_last_is_not_held_as_the_current_one(self, mocker):
     # review 2: a 30 ahead was given at 100 m; the map's own limit goes 45 and the ahead drops: 45, not 30 at distance 0
@@ -884,6 +898,8 @@ class TestSpeedLimitResolverMapDropout(OpenpilotTestCase):
     # review: a held map 55 equal to the car's reading was labelled car (it hides the UI's map-only boxes)
     resolver = self._settled_map(mocker, 55 * MPH, map_limit=55 * MPH)
     self._feed(resolver, mocker, .1, car_limit=55 * MPH, map_limit=45 * MPH)
+    assert resolver.source == SpeedLimitSource.map and resolver.speed_limit == 45 * MPH  # given at once (2026-12-06)
+    self._feed(resolver, mocker, 1., car_limit=55 * MPH, map_limit=0.)
     assert resolver.source == SpeedLimitSource.map and resolver.speed_limit == 55 * MPH
 
   def test_leaving_combined_forgets_the_hold(self, mocker):
