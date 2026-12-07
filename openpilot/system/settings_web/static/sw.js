@@ -13,8 +13,9 @@ self.addEventListener("notificationclick", (e) => {
   const url = new URL((e.notification.data && e.notification.data.url) || "/", self.location.origin).href;
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    // app already open: it opens the page itself (a hash-only navigate wouldn't reload it)
-    for (const w of wins) { if ("focus" in w) { await w.focus(); w.postMessage({ open: new URL(url).hash }); return; } }
+    // app already open: it opens the page itself (a hash-only navigate wouldn't reload it).
+    // Message first: iOS can reject focus() for a backgrounded app, which used to skip the message.
+    for (const w of wins) { if ("focus" in w) { w.postMessage({ open: new URL(url).hash }); try { await w.focus(); } catch (err) {} return; } }
     if (self.clients.openWindow) await self.clients.openWindow(url);
   })());
 });
