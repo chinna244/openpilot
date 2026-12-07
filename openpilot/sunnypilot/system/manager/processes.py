@@ -170,7 +170,7 @@ def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
   at = next((i + 1 for i, p in enumerate(procs) if p.name == "models_manager"), len(procs))
   procs.insert(at, jetlinkd)
 
-  # parked only, restarted if it dies; it stops tailscaled when it is stopped
+  # parked and driving, restarted if it dies; it stops tailscaled when it is stopped
   procs.append(RestartingPythonProcess("tailscaled", "openpilot.sunnypilot.tailscale.tailscaled", tailscale.should_run))
   # parked only: keeps /data/sign_vision (OpenCV + StarPilot sign models) filled for speed_limit_vision
   procs.append(RestartingPythonProcess("sign_vision_fetch", sign_vision_fetch.__name__, sign_vision_fetch.should_run))

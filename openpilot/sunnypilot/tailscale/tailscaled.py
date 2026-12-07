@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Keeps tailscaled installed and running while parked and reports its state to the UI.
+Keeps tailscaled installed and running (parked and driving) and reports its state to the UI.
 
 Writes TailscaleState (JSON: status, ip, name, auth_url, expiry) when it changes, plus
 TailscaleSummary (status, address and name, never the login URL) for sunnylink, and
 logs out when the UI sets TailscaleLogout. The pinned VERSION is the floor; once a day on
-unmetered Wi-Fi a newer stable release is installed, checked against the sha256 Tailscale
-publishes beside it, and rolled back if it will not stay up. manager stops this process when the car
-starts or the toggle goes off; tailscaled is stopped with it.
+unmetered Wi-Fi while parked a newer stable release is installed, checked against the sha256 Tailscale
+publishes beside it, and rolled back if it will not stay up. manager stops this process when the
+toggle goes off; tailscaled is stopped with it.
 """
 import ctypes
 import hashlib
@@ -234,7 +234,7 @@ class Tailscale:
   def check_update(self, now: float) -> None:
     if self.next_update is None:
       self.next_update = now + UPDATE_FIRST
-    if now < self.next_update or self.params.get_bool("NetworkMetered") or self.state.get("status") != "connected":
+    if now < self.next_update or self.params.get_bool("NetworkMetered") or self.params.get_bool("IsOnroad") or self.state.get("status") != "connected":
       return
     self.next_update = now + UPDATE_EVERY
     try:
@@ -340,7 +340,7 @@ class Tailscale:
 
 class Stop(BaseException):
   """Raised by the signal handler so a download or CLI call in progress ends at once:
-  manager stops this process with one SIGINT at the onroad edge and does not follow up."""
+  manager stops this process with one SIGINT when the toggle goes off and does not follow up."""
 
 
 def main() -> None:

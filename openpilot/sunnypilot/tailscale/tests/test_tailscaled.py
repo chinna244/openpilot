@@ -130,11 +130,12 @@ def test_parse_status():
   assert login["status"] == "log in needed" and login["auth_url"].endswith("/a/x") and login["ip"] == ""
 
 
-def test_should_run_parked_and_enabled_only(monkeypatch):
+def test_should_run_when_enabled_parked_or_driving(monkeypatch):
   monkeypatch.setattr(tailscale, "PC", False)
   on, off = FakeParams(TailscaleEnabled=True), FakeParams()
   assert tailscale.should_run(False, on, None)
-  assert not tailscale.should_run(True, on, None)
+  assert tailscale.should_run(True, on, None)
+  assert not tailscale.should_run(True, off, None)
   assert not tailscale.should_run(False, off, None)
 
 
@@ -350,10 +351,14 @@ def test_daily_update_installs_newer_and_keeps_previous(root, monkeypatch):
   assert len(calls) == 1, "once a day"
 
 
-def test_no_update_on_metered_or_not_connected(root, monkeypatch):
+def test_no_update_on_metered_driving_or_not_connected(root, monkeypatch):
   fake_install(root, tailscale.VERSION)
   monkeypatch.setattr(ts, "latest_release", lambda: pytest.fail("checked"))
   t = ts.Tailscale(FakeParams(NetworkMetered=True))
+  t.state = {"status": "connected"}
+  t.check_update(0.0)
+  t.check_update(ts.UPDATE_FIRST)
+  t = ts.Tailscale(FakeParams(IsOnroad=True))
   t.state = {"status": "connected"}
   t.check_update(0.0)
   t.check_update(ts.UPDATE_FIRST)

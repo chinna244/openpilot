@@ -21,8 +21,6 @@ def summary(params: Params) -> str:
   if not params.get_bool("TailscaleEnabled"):
     return "off"
   state = params.get("TailscaleState") or {}
-  if not ui_state.is_offroad():
-    return "paused while driving"
   return state.get("ip") or state.get("status") or "starting"
 
 
@@ -35,7 +33,7 @@ class TailscalePage(NavScroller):
     self._icon = gui_app.texture("icons_mici/settings/device/green_settings.png", 64, 64)
 
     self._toggle = BigParamControl("enable tailscale", "TailscaleEnabled",
-                                   description="Reach this device from anywhere on your tailnet while parked.")
+                                   description="Reach this device from anywhere on your tailnet.")
     self._status = GreyBigButton("status", "")
     self._ip = GreyBigButton("address", "")
     self._name = GreyBigButton("name", "")
@@ -45,7 +43,7 @@ class TailscalePage(NavScroller):
     self._logout.set_click_callback(self._confirm_logout)
     self._scroller.add_widgets([
       self._toggle, self._status, self._ip, self._name, self._expiry, self._login, self._logout,
-      GreyBigButton("", "Runs only while parked. For SSH, also turn on enable SSH and add ssh keys, then: ssh comma@<address>."),
+      GreyBigButton("", "Runs parked and driving. For SSH, also turn on enable SSH and add ssh keys, then: ssh comma@<address>."),
       GreyBigButton("", "Your tailnet can reach every port on this device. Routes, DNS and Wi-Fi are not changed."),
     ])
 
@@ -76,7 +74,7 @@ class TailscalePage(NavScroller):
     self._last_refresh = now
     self._toggle.refresh()
     enabled = self._params.get_bool("TailscaleEnabled")
-    state = (self._params.get("TailscaleState") or {}) if enabled and ui_state.is_offroad() else {}
+    state = (self._params.get("TailscaleState") or {}) if enabled else {}
     self._status.set_value(summary(self._params) if not state else state.get("status", ""))
     self._ip.set_value(state.get("ip", ""))
     self._name.set_value(state.get("name", ""))

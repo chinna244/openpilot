@@ -46,7 +46,7 @@ def test_button_summary(gui, params):
     assert btn.get_value() == "100.1.2.3"
   with offroad(False):
     render(btn)
-    assert btn.get_value() == "paused while driving"
+    assert btn.get_value() == "100.1.2.3"
 
 
 def test_page_login_then_connected(gui, params):

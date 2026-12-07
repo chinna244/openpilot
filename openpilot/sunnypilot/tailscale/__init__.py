@@ -1,5 +1,5 @@
 """
-Tailscale remote access: the device joins the owner's tailnet while parked, so
+Tailscale remote access: the device joins the owner's tailnet (parked and driving), so
 SSH and the device's local ports are reachable from anywhere at its 100.x address.
 
 tailscaled runs in userspace networking mode: it creates no network interface and
@@ -32,5 +32,5 @@ def bin_dir(version: str = VERSION) -> Path:
 
 
 def should_run(started: bool, params: Params, CP: car.CarParams) -> bool:
-  """Parked only: remote access never runs while driving."""
-  return not started and not PC and params.get_bool("TailscaleEnabled")
+  """Parked and driving, so the phone app stays reachable on the road; updates wait until parked."""
+  return not PC and params.get_bool("TailscaleEnabled")
