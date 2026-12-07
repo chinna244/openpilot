@@ -42,10 +42,14 @@ self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || "/", self.location.origin).href;
   e.waitUntil((async () => {
+    const hash = new URL(url).hash, t = Date.now();
+    // also left where the page looks when it comes back (index.html takeOpen): iOS can drop the message to a
+    // suspended app, or list one it already closed, which then reopens at / without the link
+    try { await (await caches.open("c4-open")).put("/__open", new Response(JSON.stringify({ hash, t }))); } catch (err) {}
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // app already open: it opens the page itself (a hash-only navigate wouldn't reload it).
     // Message first: iOS can reject focus() for a backgrounded app, which used to skip the message.
-    for (const w of wins) { if ("focus" in w) { w.postMessage({ open: new URL(url).hash }); try { await w.focus(); } catch (err) {} return; } }
+    for (const w of wins) { if ("focus" in w) { w.postMessage({ open: hash, t }); try { await w.focus(); } catch (err) {} return; } }
     if (self.clients.openWindow) await self.clients.openWindow(url);
   })());
 });

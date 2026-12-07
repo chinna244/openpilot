@@ -2176,6 +2176,18 @@ function openLink(hash) {
   if (hash === "#/d/logs") return logsView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
+// a tapped notification (sw.js): its message, or the copy it leaves in the cache, since iOS can drop the message.
+// Each tap opens once (t), not when the page already opened on that link (deep), and only once the app has loaded.
+let lastOpenT = 0;
+function openOnce(hash, t, deep) {
+  if (!hash || t === lastOpenT || Date.now() - t > 60000) return;
+  lastOpenT = t; if (hash !== deep) openLink(hash);
+}
+async function takeOpen(deep) {
+  if (!schema || !window.caches) return; // caches: https only
+  try { const c = await caches.open("c4-open"), r = await c.match("/__open"); if (!r) return; const j = await r.json(); await c.delete("/__open"); openOnce(j.hash, j.t, deep); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); } });
 
 // last schema + state, so the app opens with them when the C4 can't be reached
 let fromCache = false, cacheT = 0;
@@ -2224,9 +2236,14 @@ async function boot() {
   if (/^#\/r\//.test(deep)) openLink(deep);
   swReg();
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
+  takeOpen(deep);
   poll();
 }
-if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => { if (schema && e.data && e.data.open) openLink(e.data.open); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
+  if (!schema || !e.data || !e.data.open) return; // not loaded yet: boot() takes the cached copy
+  openOnce(e.data.open, e.data.t || Date.now());
+  if (window.caches) caches.open("c4-open").then((c) => c.delete("/__open")).catch(() => {});
+});
 boot();
 </script>
 </body>
