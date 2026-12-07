@@ -1410,13 +1410,6 @@ function driveProgress(svc, d) {
   const done = svc === "konik" ? d.konik_done : d.comma_qlog_done, total = svc === "konik" ? d.konik_total : d.segments;
   return { done, total, pct: total ? done / total : 0 };
 }
-function playVideo(title, src) {
-  const vid = h("video", { controls: true, playsinline: true, autoplay: true, "webkit-playsinline": true, style: "width:100%;aspect-ratio:526/330;background:#000;border-radius:12px;display:block" });
-  const note = h("div", { class: "sdesc", style: "margin-top:10px" }, "Road camera preview");
-  openSheet(h("div", {}, h("div", { class: "stitle" }, title), vid, note));
-  const done = attachHls(vid, src, () => { note.textContent = "Couldn't play this video."; note.style.color = "var(--red)"; });
-  const watch = () => { if ($("#sheet").classList.contains("show")) setTimeout(watch, 400); else done(); }; setTimeout(watch, 800);
-}
 function fmtRange(a, b) { const o = { hour: "numeric", minute: "2-digit" }; return `${new Date(a * 1000).toLocaleTimeString(undefined, o)} to ${new Date(b * 1000).toLocaleTimeString(undefined, o)}`; }
 function dayLabel(t) { const d = new Date(t * 1000), now = new Date(), y = new Date(Date.now() - 864e5);
   const full = d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
@@ -2131,8 +2124,8 @@ function openDrive(d) { return driveView(d); }
 async function reportSheet(route, title) {
   let r; try { r = await api(`/api/report?route=${encodeURIComponent(route)}`); } catch (e) { return toast(ICONS.warn, errText(e), true); }
   const tile = (k, val) => h("div", { class: "tile" }, h("div", { class: "tk" }, k), h("div", { class: "tv" }, val));
-  const play = h("button", { class: "btn", style: "margin-top:0" }, "Play Video");
-  play.addEventListener("click", () => playVideo(title, `/api/local/${encodeURIComponent(route)}.m3u8`));
+  const play = h("button", { class: "btn", style: "margin-top:0" }, "Open Drive Page");
+  play.addEventListener("click", () => openDrivePage(route));
   const kids = [h("div", { class: "stitle" }, title || "Drive report")];
   if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); return; }
   const t0 = r.start_wall || r.start; // the log's own clock; the folder time is up to a minute late
@@ -2500,7 +2493,12 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     stop = attachHls(vid, d.svc ? `/api/video/${d.svc}/${qr}.m3u8` : `/api/local/${encodeURIComponent(route)}.m3u8`, () => { note.textContent = "Couldn't play this video."; note.style.color = "var(--red)"; });
     requestAnimationFrame(tick);
   };
-  if (pushView(v, [], `#/r/${encodeURIComponent(route)}`)) start();
+  if (pushView(v, [], `#/drive/${encodeURIComponent(route)}`)) start();
+}
+async function openDrivePage(route) { // from a report or a link: the drive as the C4 lists it, else what its report knows
+  let d = ((cloud || {}).drives || []).find((x) => x.route === route);
+  if (!d) { try { const r = await api(`/api/report?route=${encodeURIComponent(route)}`); d = { route, start: r.start, segments: r.segments, report: true }; } catch (e) { d = { route, start: Date.now() / 1000, segments: 0 }; } }
+  closeSheet(); driveView(d);
 }
 
 const b64uBytes = (s) => { const b = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
@@ -2554,6 +2552,7 @@ function notifyView() {
 // a tapped notification: open what it's about
 function openLink(hash) {
   const rm = (hash || "").match(/^#\/r\/([\w-]+)/); if (rm) return reportSheet(rm[1], "Drive report");
+  const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
@@ -2614,7 +2613,7 @@ async function boot() {
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
   if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView }[m[2]] || logsView)();
-  if (/^#\/r\//.test(deep)) openLink(deep);
+  if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg();
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
   takeOpen(deep);
