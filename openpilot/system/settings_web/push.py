@@ -26,6 +26,7 @@ STORAGE_REPEAT_S = 86400.0
 STORAGE_LOW_PCT = 10
 REPORT_RECENT_S = 6 * 3600  # don't buzz for old drives the report worker catches up on
 BACKOFF_MAX_S = 3600.0
+BATTERY_WARN_V = 0.15  # parked drain is ~0.1 V/h (C4 logs 2026-12-08): about 1.5 h of warning
 
 
 def b64u(b: bytes) -> str:
@@ -199,6 +200,10 @@ class Push:
     with self._lock:
       return bool(self._subs())
 
+  def wants(self, event: str) -> bool:
+    with self._lock:
+      return any(event in s["events"] for s in self._subs())
+
   def state(self, key: str, default=None):
     with self._lock:
       return self._data.get("sent", {}).get(key, default)
@@ -248,6 +253,35 @@ class Notifier:
           self.push.set_state("storage", wall)
           sent.append("storage")
     return sent
+
+  def installed(self, commit: str, branch: str) -> bool:
+    """Once the C4 runs a commit it didn't run before (an update finished installing and building).
+    The first commit ever seen is only remembered."""
+    last = self.push.state("running")
+    if not commit or commit == last:
+      return False
+    if last is None or not self.push.wants("update"):  # nobody to tell: remembered, so turning alerts on later can't announce an old one
+      self.push.set_state("running", commit)
+      return False
+    if self.push.send("update", "Update installed", f"Now running {commit[:10]}" + (f" ({branch})." if branch else "."), url="/#/p/software", tag="installed"):
+      self.push.set_state("running", commit)
+      return True
+    return False
+
+  def battery(self, median: float | None, hours: float | None, limit: float | None, driving: bool) -> bool:
+    """Once per parking, when the parked car battery is within BATTERY_WARN_V of the C4's shutdown voltage."""
+    if driving:
+      if self.push.state("battery_warned"):
+        self.push.set_state("battery_warned", False)  # charged on the drive: warn again on the next parking
+      return False
+    if median is None or limit is None or self.push.state("battery_warned") or median > limit + BATTERY_WARN_V:
+      return False
+    when = "soon" if hours is None else (f"in about {round(hours * 60)} min" if hours < 1 else f"in about {hours:.1f} h")
+    body = f"Car battery {median:.2f} V. The C4 turns off at {limit:.1f} V, {when} at this rate."
+    if self.push.send("problem", "Car battery getting low", body, url="/#/d/battery", tag="battery"):
+      self.push.set_state("battery_warned", True)
+      return True
+    return False
 
   def report_ready(self, rep: dict) -> bool:
     end = rep.get("end") or 0

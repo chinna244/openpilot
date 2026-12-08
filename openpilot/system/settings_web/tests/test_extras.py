@@ -566,6 +566,69 @@ class TestExtras(OpenpilotTestCase):
     sw.shutdown_notice_loop(Stop(1))
     assert self.params.get("ShutdownNoticeSent") == "c"
 
+  def test_update_installed_push(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body)) or 1)
+    monkeypatch.setattr(sw.PUSH, "wants", lambda ev: True)
+    n = sw.NOTIFIER
+    assert not n.installed("aaaa111122223333", "develop")  # the first commit seen is only remembered
+    assert not n.installed("aaaa111122223333", "develop")
+    assert n.installed("bbbb111122223333", "develop")
+    assert calls == [("update", "Update installed", "Now running bbbb111122 (develop).")]
+    assert not sw.Notifier(sw.PUSH).installed("bbbb111122223333", "develop")  # remembered across restarts
+    monkeypatch.setattr(sw.PUSH, "send", lambda *a, **kw: 0)
+    assert not n.installed("cccc111122223333", "develop") and sw.PUSH.state("running") == "bbbb111122223333"  # failed: tried again later
+    monkeypatch.setattr(sw.PUSH, "wants", lambda ev: False)  # no phone wants update alerts: remembered, never announced later
+    assert not n.installed("dddd111122223333", "develop") and sw.PUSH.state("running") == "dddd111122223333"
+
+  def test_battery_warning_once_per_parking(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body)) or 1)
+    n = sw.NOTIFIER
+    assert not n.battery(12.2, 3.0, 12.0, False)  # more than 0.15 V above
+    assert not n.battery(None, None, 12.0, False) and not n.battery(12.1, 1.0, None, False)  # no parked median / rule off
+    assert n.battery(12.15, 1.5, 12.0, False)
+    assert calls[-1] == ("problem", "Car battery getting low", "Car battery 12.15 V. The C4 turns off at 12.0 V, in about 1.5 h at this rate.")
+    assert not n.battery(12.1, 1.0, 12.0, False)  # once per parking
+    assert not n.battery(12.6, None, 12.0, True)  # a drive
+    assert n.battery(12.05, 0.5, 12.0, False) and calls[-1][2].endswith("in about 30 min at this rate.")
+    n.battery(12.6, None, 12.0, True)
+    assert n.battery(12.1, None, 12.0, False) and calls[-1][2].endswith("soon at this rate.")
+
+  def test_battery_log(self):
+    b = sw.BatteryLog()
+    t0 = 1_800_000_000
+    for i in range(15):
+      b.add(t0 + i * 60, 13.9, True)
+    assert b.recent_median() is None  # driving
+    for i in range(15, 15 + 65):  # parked, falling 0.1 V/h, one load dip
+      b.add(t0 + i * 60, 11.6 if i == 70 else 12.3 - (i - 15) / 600, False)
+      if i == 19:
+        assert b.recent_median() is None  # the last 10 minutes still include the drive
+    assert abs(b.recent_median() - (12.3 - 59.5 / 600)) < 0.01
+    hours = b.hours_to(12.0)  # the trend is the parking only, not the 13.9 V drive before it
+    assert hours is not None and abs(hours - (b.recent_median() - 12.0) / 0.1) < 0.25
+    assert b.hours_to(13.0) == 0.0
+    b.save(0, force=True)
+    again = sw.BatteryLog()
+    assert again.samples == b.samples
+    c = again.chart()
+    assert len(c) <= 17 and all(x[0] % 300 == 0 for x in c) and c[0][2] == 1 and c[-1][2] == 0
+    b.add(t0 + 49 * 3600, 12.4, False)  # older than 48 h are dropped
+    assert b.samples[0][0] >= t0 + 3600
+    step = sw.BatteryLog()  # the wall clock steps back: readings "from the future" go, the rest stay in order
+    step.samples = []
+    for i in range(40):
+      step.add(t0 + i * 60, 12.2, False)
+    step.add(t0 + 10 * 60, 12.1, False)
+    assert [x[0] for x in step.samples] == sorted(x[0] for x in step.samples) and step.samples[-1] == [t0 + 600, 12.1, 0]
+    assert step.hours_to(12.0) is None and step.chart()
+    flat = sw.BatteryLog()
+    flat.samples = []
+    for i in range(60):
+      flat.add(t0 + i * 60, 12.2, False)
+    assert flat.hours_to(12.0) is None  # not falling
+
   def test_push_backs_off_failing_phone(self, monkeypatch):
     import requests
     posts = []
@@ -623,6 +686,12 @@ class TestExtras(OpenpilotTestCase):
       assert req("/api/report?route=00000001--abcdef1234")[0] == 404
       assert req("/api/report?route=../../etc")[0] == 404
       assert len(req("/api/push")[1]["key"]) > 80
+      sw.BATTERY = sw.BatteryLog()
+      for i in range(12):
+        sw.BATTERY.add(1_000_000 + i * 60, 12.2, False)
+      code, b = req("/api/battery")
+      assert code == 200 and b["samples"][0][1] == 12.2 and (b["limit"] is None or b["limit"] >= 11.8)
+      sw.BATTERY = None
       code, body = req("/sw.js")
       assert code == 200 and b"showNotification" in body
     finally:

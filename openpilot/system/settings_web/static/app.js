@@ -737,6 +737,7 @@ function deviceTab() {
   const loc = h("a", { class: "tile", target: "_blank", rel: "noopener", style: "text-decoration:none;color:inherit;display:block;min-width:0" },
     h("div", { class: "tk" }, h("span", { html: PIN_ICON, style: "display:flex;color:#ff375f" }), "Location"), locV, locD);
   const tiles = h("span", { style: "display:contents" }); grid.append(tiles, loc);
+  const battTile = (t) => { t.style.cursor = "pointer"; t.addEventListener("click", batteryView); return t; }; // its 48 h chart
   const locUpd = () => { const L = state.location;
     locV.textContent = L ? (L.place || `${L.lat.toFixed(3)}, ${L.lng.toFixed(3)}`) : "No GPS fix";
     locD.textContent = L ? (state.live ? "Driving now · Maps ›" : `${ageText(L.age)} · Maps ›`) : "";
@@ -748,7 +749,7 @@ function deviceTab() {
     const used = 100 - d.storage_free, thermal = (d.thermal || "").replace(/^\w/, (c) => c.toUpperCase());
     tiles.replaceChildren(
       tile(DI.temp, "Temperature", `${d.temp} °C`, (d.temp / 100) * 100, lvl(d.temp, 70, 85)),
-      tile(DI.volt, d.voltage != null && d.voltage < 7 ? "Supply (USB)" : "Car battery", d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–", null, voltColor(d.voltage)),
+      battTile(tile(DI.volt, d.voltage != null && d.voltage < 7 ? "Supply (USB)" : "Car battery ›", d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–", null, voltColor(d.voltage))),
       tile(DI.cpu, "CPU", `${d.cpu ?? "–"}%`, d.cpu, lvl(d.cpu, 75, 90)),
       tile(DI.gpu, "GPU", `${d.gpu}%`, d.gpu, lvl(d.gpu, 80, 95)),
       tile(DI.mem, "Memory", `${d.mem}%`, d.mem, lvl(d.mem, 80, 92)),
@@ -1796,6 +1797,57 @@ function backupView() {
   if (pushView(v, [upd], "#/d/backup")) { upd(); loadStatus(); prefetch(); renderSaved(); loadSaved(); }
 }
 
+function batteryView() { // car battery over the last 48 h, with the voltage the C4 turns itself off at
+  const v = makeView("Car Battery", "C4"); v.append(h("h1", {}, "Car Battery"));
+  const hero = h("div", { class: "hero" }), readout = h("div", { class: "desc", style: "min-height:18px;margin:4px 2px" }), chart = h("div", { class: "card", style: "padding:10px 8px 6px" });
+  const table = h("details", { style: "margin:10px 2px" }); v.append(hero, h("div", { class: "group-title" }, "Last 48 hours"), readout, chart, table,
+    h("div", { class: "group-desc" }, "Measured by the C4 once a minute. The shaded parts are drives (the alternator charges the battery). While parked the battery slowly drains; at the dashed line the C4 turns itself off to protect it."));
+  let data = null, sig = "";
+  const when = (t) => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  function render() {
+    const s = JSON.stringify(data); if (s === sig) return; sig = s;
+    if (data.error) return hero.replaceChildren(h("div", { class: "empty" }, data.error));
+    const S = data.samples || [], lim = data.limit, last = S[S.length - 1];
+    if (!S.length) { hero.replaceChildren(h("div", { class: "empty" }, "No readings yet. The C4 records the car battery once a minute from this update on.")); chart.replaceChildren(); table.replaceChildren(); return; }
+    const left = data.hours == null ? (last[2] ? "Charging (driving)" : "Not dropping right now") : data.hours < 1 ? `About ${Math.round(data.hours * 60)} min until the C4 turns off` : `About ${data.hours.toFixed(1)} h until the C4 turns off`;
+    hero.replaceChildren(h("div", { class: "tv", style: "font-size:34px" }, `${last[1].toFixed(2)} V`), h("div", { class: "desc" }, lim ? `${left} · turns off at ${lim.toFixed(1)} V` : "Low-battery turn-off is off"));
+    const W = 340, H = 170, L = 34, R = 6, T = 8, B = 20, t0 = Math.min(S[0][0], last[0] - 6 * 3600), t1 = last[0];
+    // the scale fits the parked readings (the drain is what matters); charging on drives runs off the top, inside its shaded band
+    const parked = S.filter((x) => !x[2]).map((x) => x[1]), vs = (parked.length ? parked : S.map((x) => x[1])).concat(lim ? [lim] : []);
+    const lo = Math.floor((Math.min(...vs) - 0.15) * 10) / 10, hi = Math.ceil((Math.max(...vs) + 0.05) * 10) / 10;
+    const X = (t) => L + ((t - t0) / Math.max(1, t1 - t0)) * (W - L - R), Y = (val) => T + (1 - (Math.min(hi, Math.max(lo, val)) - lo) / (hi - lo)) * (H - T - B);
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.cssText = "width:100%;display:block;touch-action:pan-y";
+    const mk = (tag, a, txt) => { const e = document.createElementNS(ns, tag); for (const [k, val] of Object.entries(a)) e.setAttribute(k, val); if (txt != null) e.textContent = txt; svg.append(e); return e; };
+    for (let i = 0; i < S.length; i++) if (S[i][2]) { let j = i; while (j + 1 < S.length && S[j + 1][2] && S[j + 1][0] - S[j][0] <= 600) j++; mk("rect", { x: X(S[i][0]), y: T, width: Math.max(1.5, X(S[j][0] + 300) - X(S[i][0])), height: H - T - B, fill: "var(--track)" }); i = j; }
+    const ystep = hi - lo > 1 ? 0.5 : hi - lo > 0.4 ? 0.2 : 0.1;
+    for (let y = Math.ceil(lo / ystep) * ystep; y <= hi + 1e-6; y += ystep) { mk("line", { x1: L, x2: W - R, y1: Y(y), y2: Y(y), stroke: "var(--track)", "stroke-width": 0.5 }); mk("text", { x: L - 4, y: Y(y) + 3, "text-anchor": "end", "font-size": 9, fill: "var(--sub)" }, y.toFixed(1)); }
+    for (let day = new Date(t0 * 1000); day.getTime() / 1000 <= t1; day.setHours(day.getHours() + 1, 0, 0, 0)) { // local midnight = weekday, noon = "noon"
+      const hr = day.getHours(), t = day.getTime() / 1000; if ((hr !== 0 && hr !== 12) || t < t0) continue;
+      mk("line", { x1: X(t), x2: X(t), y1: T, y2: H - B, stroke: "var(--track)", "stroke-width": hr ? 0.5 : 1 });
+      mk("text", { x: X(t), y: H - 6, "text-anchor": "middle", "font-size": 9, fill: "var(--sub)" }, hr ? "noon" : day.toLocaleDateString(undefined, { weekday: "short" }));
+    }
+    if (lim) { mk("line", { x1: L, x2: W - R, y1: Y(lim), y2: Y(lim), stroke: "var(--sub)", "stroke-width": 1, "stroke-dasharray": "4 3" }); mk("text", { x: W - R, y: Y(lim) + 11, "text-anchor": "end", "font-size": 9, fill: "var(--sub)" }, `C4 turns off ${lim.toFixed(1)} V`); }
+    let d = ""; S.forEach((x, i) => { d += `${i && x[0] - S[i - 1][0] <= 600 ? "L" : "M"}${X(x[0]).toFixed(1)},${Y(x[1]).toFixed(1)}`; });
+    mk("path", { d, fill: "none", stroke: "var(--accent)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+    const cross = mk("line", { y1: T, y2: H - B, stroke: "var(--sub)", "stroke-width": 1, visibility: "hidden" }), dot = mk("circle", { r: 4, fill: "var(--accent)", stroke: "var(--card)", "stroke-width": 2, visibility: "hidden" });
+    const hover = (e) => { // crosshair: the nearest reading to the finger or pointer
+      const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W; let best = S[0];
+      for (const x of S) if (Math.abs(X(x[0]) - px) < Math.abs(X(best[0]) - px)) best = x;
+      cross.setAttribute("x1", X(best[0])); cross.setAttribute("x2", X(best[0])); dot.setAttribute("cx", X(best[0])); dot.setAttribute("cy", Y(best[1]));
+      cross.setAttribute("visibility", "visible"); dot.setAttribute("visibility", "visible");
+      readout.textContent = `${when(best[0])} · ${best[1].toFixed(2)} V${best[2] ? " · driving" : ""}`;
+    };
+    svg.addEventListener("pointermove", hover); svg.addEventListener("pointerdown", hover);
+    chart.replaceChildren(svg); readout.textContent = "Touch the chart to read a time.";
+    const hourly = S.filter((x, i) => i === S.length - 1 || Math.floor(x[0] / 3600) !== Math.floor(S[i + 1][0] / 3600)).reverse();
+    table.replaceChildren(h("summary", { class: "desc" }, "Readings by hour"), h("div", { class: "card" }, ...hourly.map((x) => h("div", { class: "row" },
+      h("div", { class: "body" }, h("div", { class: "title" }, when(x[0]))), h("div", { class: "val" }, `${x[1].toFixed(2)} V${x[2] ? " · driving" : ""}`)))));
+  }
+  const load = async () => { try { data = await api("/api/battery"); } catch (e) { if (!data) data = { error: errText(e) }; } render(); };
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 60000); };
+  if (pushView(v, [], "#/d/battery")) loop();
+}
+
 function historyView() {
   const v = makeView("Settings History", "Settings"); v.append(h("h1", {}, "Settings History"));
   const wrap = h("div", {}); v.append(wrap);
@@ -2265,6 +2317,7 @@ function openLink(hash) {
   const rm = (hash || "").match(/^#\/r\/([\w-]+)/); if (rm) return reportSheet(rm[1], "Drive report");
   const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
+  if (hash === "#/d/battery") return batteryView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
 // a tapped notification (sw.js): its message, or the copy it leaves in the cache, since iOS can drop the message.
@@ -2376,7 +2429,7 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView }[m[2]] || logsView)();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg();
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);

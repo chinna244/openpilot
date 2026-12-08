@@ -33,6 +33,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
+from openpilot.system.settings_web.battery import BatteryLog
 from openpilot.system.settings_web.push import Notifier, Push
 
 PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
@@ -318,6 +319,7 @@ class App:
             "storage_free": round(ds.freeSpacePercent), "temp": round(ds.maxTempC), "fan": ds.fanSpeedPercentDesired,
             # the comma four has no INA231, so powerDrawW is always 0 there: use the SOM's battery-side draw
             "power_w": round(ds.powerDrawW or ds.somPowerDrawW, 2), "thermal": str(ds.thermalStatus), "voltage": round(volt / 1000, 1) if volt else None,
+            "volts": volt / 1000 if volt else None,
             "ignition": any(p.ignitionLine or p.ignitionCan for p in pandas) if len(pandas) else None}
 
   @staticmethod
@@ -1086,6 +1088,7 @@ class UsageMeter:
 
 
 USAGE: UsageMeter | None = None
+BATTERY: BatteryLog | None = None
 WIFI_USAGE: UsageMeter | None = None
 
 
@@ -1976,8 +1979,39 @@ def notify_loop(stop: threading.Event):
       procs = APP.procs[1] if APP and APP.procs and time.monotonic() - APP.procs[0] < 10 else None
       dev = APP.device_stats if APP and APP.device_stats and time.monotonic() - APP.device_stats["t"] < 10 else None
       NOTIFIER.check(desc, procs, dev)
+      NOTIFIER.installed(params.get("GitCommit") or "", params.get("GitBranch") or "")
     except Exception:
       cloudlog.exception("settings_web.notify")
+
+
+BATTERY_SAMPLE_S = 60.0
+
+
+def shutdown_voltage() -> float | None:
+  """The C4's low-battery shutdown voltage; None when that rule is off (below 11.8 V, as power_monitoring reads it)."""
+  try:
+    v = float(params.get("CustomShutdownVoltage", return_default=True))
+  except (TypeError, ValueError):
+    return None
+  return v if v >= 11.8 else None
+
+
+def battery_loop(stop: threading.Event):
+  """Car battery once a minute (while the C4 is in the car: not on USB power) -> BATTERY, and the low-battery warning."""
+  while not stop.wait(BATTERY_SAMPLE_S):
+    try:
+      dev = APP.device_stats if APP and APP.device_stats and time.monotonic() - APP.device_stats["t"] < 10 else None
+      if not dev or not dev.get("volts") or dev["volts"] < 7 or not system_time_valid():
+        continue
+      now = time.time()  # noqa: TID251 - wall clock (the chart's time axis)
+      BATTERY.add(now, dev["volts"], bool(dev.get("ignition")))
+      BATTERY.save(now)
+      if PUSH.has_subs():
+        limit = shutdown_voltage()
+        NOTIFIER.battery(BATTERY.recent_median(), BATTERY.hours_to(limit) if limit else None, limit, bool(dev.get("ignition")))
+    except Exception:
+      cloudlog.exception("settings_web.battery")
+  BATTERY.save(0, force=True)
 
 
 def shutdown_notice_loop(stop: threading.Event):
@@ -2167,6 +2201,10 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/history":
         return self._json(HTTPStatus.OK, {"entries": HISTORY.entries() if HISTORY else [],
                                           "titles": {k: t for k, (t, _) in HISTORY_EXTRA.items()}})
+      if path == "/api/battery":
+        limit = shutdown_voltage()
+        return self._json(HTTPStatus.OK, {"limit": limit, "samples": BATTERY.chart() if BATTERY else [],
+                                          "hours": BATTERY.hours_to(limit) if BATTERY and limit else None})
       if path == "/api/report":
         route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
         from openpilot.system.loggerd import konik_queue
@@ -2396,7 +2434,7 @@ def address_publisher(stop: threading.Event):
 
 
 def main():
-  global APP, USAGE, WIFI_USAGE, HISTORY, PUSH, NOTIFIER
+  global APP, USAGE, WIFI_USAGE, HISTORY, PUSH, NOTIFIER, BATTERY
   os.nice(10)  # before any thread starts, so all inherit it: never compete with driving processes
   APP = App()
   stop = threading.Event()
@@ -2407,6 +2445,8 @@ def main():
   threading.Thread(target=HISTORY.loop, args=(stop,), daemon=True, name="history").start()
   threading.Thread(target=notify_loop, args=(stop,), daemon=True, name="notify").start()
   threading.Thread(target=shutdown_notice_loop, args=(stop,), daemon=True, name="shutdown_notice").start()
+  BATTERY = BatteryLog()
+  threading.Thread(target=battery_loop, args=(stop,), daemon=True, name="battery").start()
   threading.Thread(target=drive_report.loop, args=(stop, scan_drives, parked, Paths.log_root, _report_ready), daemon=True, name="report").start()
   threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
   threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()
