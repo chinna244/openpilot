@@ -73,7 +73,10 @@ const trace = (ev, url) => fetch("/api/push", { method: "POST", credentials: "sa
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }
-  e.waitUntil(Promise.all([self.registration.showNotification(d.title || "C4", { body: d.body || "", tag: d.tag || "c4", icon: "/icon.png", badge: "/icon.png", data: { url: d.url || "/" } }), trace("push", d.url)]));
+  // navigate: the phone opens the link itself on a tap (no notificationclick then): iOS never sends notificationclick to an
+  // app that is open in the background (WebKit bug 282935). Phones that don't know it ignore it and use notificationclick.
+  const url = new URL(d.url || "/", self.location.origin).href;
+  e.waitUntil(Promise.all([self.registration.showNotification(d.title || "C4", { body: d.body || "", tag: d.tag || "c4", icon: "/icon.png", badge: "/icon.png", data: { url }, navigate: url }), trace("push", d.url)]));
 });
 
 self.addEventListener("notificationclick", (e) => {

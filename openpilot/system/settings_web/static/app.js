@@ -444,7 +444,10 @@ function pushView(v, fns, route) {
     v.classList.add("anim"); v.classList.remove("off");
     if (prev) { prev.el.classList.add("anim", "below"); }
   }));
-  if (route) history.pushState({ depth: stack.length }, "", route);
+  if (route) {
+    if (!history.state) history.replaceState({ depth: stack.length - 1 }, ""); // a link entry the phone left without a state is never mistaken for a new one on Back
+    history.pushState({ depth: stack.length }, "", route);
+  }
   return true;
 }
 function popView(animated = true) {
@@ -457,7 +460,17 @@ function popView(animated = true) {
   else { prev.el.classList.remove("below"); setTimeout(done, 400); } // swipe already slid it out: let it finish
   closeSheet();
 }
-window.addEventListener("popstate", (e) => { const d = (e.state && e.state.depth) || 1; while (stack.length > d) popView(!swiping); swiping = false; });
+// Every entry the app makes has a state (boot's replaceState marks the first one), so an entry without one is the phone opening a
+// notification's link in the running app (sw.js navigate): open its page on top, don't treat it as Back.
+function linkNavigated() {
+  if (history.state || !location.hash || !schema) return false;
+  history.replaceState({ depth: stack.length }, "");
+  pageTrace("navigate", location.hash);
+  if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (auto-open, notificationclick)
+  return true;
+}
+window.addEventListener("popstate", (e) => { if (linkNavigated()) return; const d = (e.state && e.state.depth) || 1; while (stack.length > d) popView(!swiping); swiping = false; });
+window.addEventListener("hashchange", linkNavigated); // in case the phone sends only this one
 
 let swiping = false;
 (() => { // iOS-style edge swipe back
@@ -510,7 +523,10 @@ function openPanel(panel, route) {
   if (panel.description) v.append(h("div", { class: "hero-sub" }, panel.description));
   const fns = [];
   const ro = panel.remote_configurable === false;
-  for (const s of panel.sections || []) { const b = sectionBlock(s, [], panel.label, ro || !!s.attestation_required); v.append(b.el); fns.push(...b.fns); }
+  for (const s of panel.sections || []) {
+    if (s.id === "network") continue; // Cellular Metered / Roaming: on the Network page (networkView)
+    const b = sectionBlock(s, [], panel.label, ro || !!s.attestation_required); v.append(b.el); fns.push(...b.fns);
+  }
   if (ro) v.append(h("div", { class: "foot" }, "This page is view-only on the phone."));
   pushView(v, fns, route);
 }
@@ -879,7 +895,7 @@ function searchView() {
     };
     for (const p of panels) for (const s of p.sections || []) {
       const g = [s.visibility || []]; const ro = p.remote_configurable === false || !!s.attestation_required;
-      scan(`${p.label}${s.title ? " · " + s.title : ""}`, s.items || [], g, ro, s.enablement || []);
+      scan(s.id === "network" ? "Network · Cellular Settings" : `${p.label}${s.title ? " · " + s.title : ""}`, s.items || [], g, ro, s.enablement || []);
       for (const sp of s.sub_panels || []) scan(`${p.label} · ${sp.label}`, sp.items || [], [...g, sp.trigger_condition ? [sp.trigger_condition] : []], ro, s.enablement || []);
     }
     for (const [brand, d] of Object.entries(schema.vehicle_settings || {})) scan(d.title || brand, d.items || [], [[{ type: "capability", field: "brand", equals: brand }]], false);
@@ -1810,7 +1826,7 @@ function backupView() {
 }
 
 function batteryView() { // car battery over the last 48 h, with the voltage the C4 turns itself off at
-  const v = makeView("Car Battery", "Settings"); // back names the page it came from (Health, or any tab a notification opened it on) v.append(h("h1", {}, "Car Battery"));
+  const v = makeView("Car Battery", "Settings"); v.append(h("h1", {}, "Car Battery")); // back names the page it came from (Health, or any tab a notification opened it on)
   const hero = h("div", { class: "hero" }), readout = h("div", { class: "desc", style: "min-height:18px;margin:4px 2px" }), chart = h("div", { class: "card", style: "padding:10px 8px 6px" });
   const table = h("details", { style: "margin:10px 2px" });
   // when the C4 turns itself off while parked (Settings › Device): Minimum Battery Voltage and Max Time Offroad
@@ -2380,6 +2396,7 @@ function openLink(hash) {
   const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
   if (hash === "#/d/battery") return batteryView();
+  if (hash === "#/d/notify") return notifyView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
 // a tapped notification (sw.js): its message, or the copy it leaves in the cache, since iOS can drop the message.
@@ -2395,31 +2412,23 @@ async function takeOpen(deep) {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); setTimeout(offerLastPush, 1500); } });
 // iOS never tells an app that was open in the background which notification was tapped (WebKit bug 282935): it only
-// brings the app back. So when the app comes back, it looks at the C4's newest notification: if it went out in the last
-// 90 s and is gone from the phone's notification list (tapped, the way iOS clears it), its page opens like any app's.
-// Otherwise (still listed, older, or the phone can't say) it is offered in a bar for a few minutes.
-const TAP_WINDOW_S = 90;
-let pushBar = null;
+// brings the app back, and its notification list is always empty (WebKit bug 258922). So when the app comes back, it
+// asks the C4 for its newest notification: if it went out while the app was in the background (in the last 5 min) its
+// page opens, like any app's. Otherwise (it came while the app was open, or the app was closed) it is offered in a bar.
+const PUSH_OPEN_S = 300;
+let pushBar = null, hiddenAt = 0;
+document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = Date.now(); });
 const pageTrace = (ev, hash) => fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify({ action: "trace", ev, hash }) }).catch(() => {});
 async function offerLastPush() {
   if (!schema || document.hidden) return;
   let last = null; try { last = (await api("/api/push")).last; } catch (e) { return; }
   const hash = last && new URL(last.url, location.origin).hash;
-  if (!hash || last.age > 300) return;
+  if (!hash || last.age > PUSH_OPEN_S) return;
   let seen = ""; try { seen = localStorage.getItem("c4-push-seen") || ""; } catch (e) {}
-  if (seen === String(last.id) || (lastLink.hash === hash && Date.now() - lastLink.at < 300000)) return; // already shown or opened
+  if (seen === String(last.id) || (lastLink.hash === hash && Date.now() - lastLink.at < PUSH_OPEN_S * 1000)) return; // already shown or opened
   try { localStorage.setItem("c4-push-seen", String(last.id)); } catch (e) {}
-  // the notification list only counts once this phone has shown it lists anything (some iOS versions always return none)
-  let listed = null; // null: the phone can't say
-  try {
-    const reg = await navigator.serviceWorker.getRegistration();
-    if (reg && reg.getNotifications) {
-      if ((await reg.getNotifications()).length) localStorage.setItem("c4-lists-notifs", "1");
-      if (localStorage.getItem("c4-lists-notifs")) listed = (await reg.getNotifications({ tag: last.tag })).length > 0;
-    }
-  } catch (e) {}
-  if (last.age <= TAP_WINDOW_S && listed === false) { pageTrace("auto-open", hash); if (pushBar) pushBar.remove(); return openLink(hash); }
-  pageTrace(listed === null ? "bar-cant-tell" : listed ? "bar-still-listed" : "bar-older", hash);
+  if (hiddenAt && Date.now() - last.age * 1000 >= hiddenAt - 2000) { pageTrace("auto-open", hash); if (pushBar) pushBar.remove(); return openLink(hash); } // sent while away
+  pageTrace("bar", hash);
   if (pushBar) pushBar.remove();
   const bar = h("button", { class: "pushbar" }, h("span", { class: "pbt" }, last.title), h("span", { class: "pbo" }, "Open"));
   bar.addEventListener("click", () => { bar.remove(); openLink(hash); });
