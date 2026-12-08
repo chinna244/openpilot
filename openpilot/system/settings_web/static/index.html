@@ -241,7 +241,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .minibar { height: 4px; border-radius: 2px; background: var(--track); margin-top: 7px; overflow: hidden; }
 .minibar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .6s ease; }
 .minibar.done i { background: var(--green); }
-.sdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--sub); }
+.sdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 6px 0 3px; /* left room for the .on ring: .desc clips overflow */ vertical-align: 1px; background: var(--sub); }
 .sdot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(48,209,88,.2); }
 .bigstats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
 .stat { background: var(--card); border-radius: 14px; padding: 14px 16px; }
