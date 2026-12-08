@@ -218,6 +218,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   off_ts: float | None = None
   started_ts: float | None = None
   started_seen = False
+  parked_prev = None
   startup_blocked_ts: float | None = None
   thermal_status = ThermalStatus.ok
 
@@ -437,6 +438,12 @@ def hardware_thread(end_event, hw_queue) -> None:
       started_ts = None
       if off_ts is None:
         off_ts = time.monotonic()
+
+    # the app's "turns off in": the same off_ts/started_seen the shutdown rules use (monotonic), written on change only
+    parked = {"off": off_ts, "started": started_seen}
+    if parked != parked_prev:
+      params.put("ParkedSince", parked)
+      parked_prev = parked
 
     # Offroad power monitoring
     voltage = None if peripheralState.pandaType == log.PandaState.PandaType.unknown else peripheralState.voltage

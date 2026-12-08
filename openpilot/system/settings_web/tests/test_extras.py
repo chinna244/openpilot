@@ -629,6 +629,81 @@ class TestExtras(OpenpilotTestCase):
       flat.add(t0 + i * 60, 12.2, False)
     assert flat.hours_to(12.0) is None  # not falling
 
+  def test_battery_health(self):
+    t0 = 1_800_000_000
+
+    def log(drive_min, parked, gap=None, after_ign=False, v0=12.6):  # drive, `parked` falling minutes, then optionally the C4 off `gap` s
+      b = sw.BatteryLog()
+      b.samples, b.health = [], []
+      for i in range(drive_min + 1):
+        b.add(t0 + i * 60, 14.0, True, 12.0)
+      end = t0 + drive_min * 60
+      for i in range(1, parked + 1):
+        b.add(end + i * 60, v0 - i / 1000, False, 12.0)
+      if gap:
+        b.add(end + parked * 60 + gap, 14.0 if after_ign else 12.3, after_ign, 12.0)
+      return b, end
+
+    b, end = log(20, 60)  # read once, 25-35 min after the drive, median
+    assert b.health == [[end, round(12.6 - 30 / 1000, 3), 20]]
+    b.save(0, force=True)
+    again = sw.BatteryLog()  # a restart reads it back and never scores the same parking twice
+    assert again.health == b.health
+    again.add(end + 61 * 60, 12.5, False)
+    assert again.health == b.health
+    assert log(10, 60)[0].health == []  # too short a drive
+    assert log(20, 30)[0].health == []  # the window isn't over yet
+    b, end = log(20, 10, gap=3 * 3600, after_ign=True, v0=12.1)  # the C4 turned off 10 min in at the 12.0 V limit: a weak day
+    assert b.health == [[end, None, 20]]
+    assert log(20, 10, gap=3 * 3600, after_ign=True)[0].health == []  # off at 12.59 V: a restart (install, Power Off), not the battery
+    assert log(20, 10, gap=60, after_ign=True)[0].health == []  # drove again: not a parking that counts
+    b, end = log(20, 28, gap=3 * 3600)  # off in the middle of the window with too few readings: neither
+    assert b.health == []
+    started_parked = sw.BatteryLog()
+    started_parked.samples, started_parked.health = [], []
+    for i in range(60):
+      started_parked.add(t0 + i * 60, 12.4, False)
+    assert started_parked.health == []
+    b, end = log(20, 40)
+    b.add(end - 86400, 12.4, False)  # the wall clock steps back a day: health history stays
+    assert len(b.health) == 1
+    b.add(end + 91 * 86400, 12.4, False)  # 90 days kept
+    assert b.health == []
+
+  def test_turns_off_in(self, monkeypatch):
+    class P:
+      def __init__(self, d):
+        self.d = d
+
+      def get(self, k, return_default=False):
+        return self.d.get(k)
+
+      def get_bool(self, k):
+        return bool(self.d.get(k))
+    now = 10_000.0
+    monkeypatch.setattr(sw.time, "monotonic", lambda: now)
+    set_p = lambda **d: monkeypatch.setattr(sw, "params", P(d))  # noqa: E731
+    off_in = lambda hours, parked=True: sw.turns_off_in(hours, parked)  # noqa: E731
+    set_p(ParkedSince={"off": now - 3600, "started": True}, MaxTimeOffroad=1440)
+    assert off_in(None) == (23 * 3600, "time")
+    assert off_in(2.0) == (7200, "voltage")  # the earlier rule wins
+    set_p(ParkedSince={"off": now - 60, "started": True}, MaxTimeOffroad=0)
+    assert off_in(0.0) == (240, "voltage")  # not in the first 5 min parked
+    set_p(ParkedSince={"off": 100.0, "started": False}, MaxTimeOffroad=0)
+    monkeypatch.setattr(sw.time, "monotonic", lambda: 1000.0)
+    assert off_in(0.0) == (2600, "voltage")  # no drive since boot: not in the first hour
+    assert off_in(None) == (None, None)  # both rules off
+    set_p(ParkedSince={"off": None, "started": True}, MaxTimeOffroad=1440)
+    assert off_in(1.0) == (None, None)  # driving
+    set_p(ParkedSince={"off": 100.0, "started": True}, MaxTimeOffroad=1440, DisablePowerDown=True)
+    assert off_in(1.0) == (None, None)
+    set_p(MaxTimeOffroad=1440)
+    assert off_in(1.0) == (None, None)  # hardwared hasn't written it yet
+    set_p(ParkedSince={"off": 100.0, "started": True}, MaxTimeOffroad=1440)
+    assert off_in(None, parked=False) == (None, None)  # ignition on (startup blocked) or on USB: never shuts down
+    set_p(ParkedSince={"off": 100.0, "started": True}, MaxTimeOffroad=-1)
+    assert off_in(None) == (100 + 30 * 3600 - 1000, "time")  # negative = the 30 h default, as power_monitoring
+
   def test_push_backs_off_failing_phone(self, monkeypatch):
     import requests
     posts = []
@@ -691,6 +766,7 @@ class TestExtras(OpenpilotTestCase):
         sw.BATTERY.add(1_000_000 + i * 60, 12.2, False)
       code, b = req("/api/battery")
       assert code == 200 and b["samples"][0][1] == 12.2 and (b["limit"] is None or b["limit"] >= 11.8)
+      assert b["rest"] == 12.2 and b["health"] == [] and "off_in" in b and "off_by" in b
       sw.BATTERY = None
       code, body = req("/sw.js")
       assert code == 200 and b"showNotification" in body

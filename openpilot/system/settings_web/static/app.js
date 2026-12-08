@@ -963,6 +963,7 @@ function softwareView(panel) {
   let lastPhase = null, lastSig = "";
   // "Check for Newer Version" tapped on a downloaded update: once that check ends with nothing newer, say so instead of offering the button again
   let swCheck = null;
+  const swBatt = { at: 0, b: null };
 
   const infoRow = (title, value, extra) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, title)), h("div", { class: "val" }, value), extra || null);
   const navRow = (title, value, onClick, red) => { const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: red ? "color:var(--red)" : null }, title)), value ? h("div", { class: "val" }, value) : null, h("span", { class: "chev", html: CHEV })); r.addEventListener("click", onClick); return r; };
@@ -979,7 +980,12 @@ function softwareView(panel) {
     else if (phase === "downloading") kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Downloading…"), h("div", { class: "hsub" }, x.UpdaterState.replace(/\.+$/, "") + "…"), h("div", { class: "progress" }, h("i")), h("div", { class: "hmeta" }, "Keep the C4 on Wi-Fi. When it's done, press Install Now (or it installs on the next start)."));
     else if (phase === "ready") {
       const b = h("button", { class: "btn", disabled: !off }, off ? "Install Now" : "Park to Install");
-      b.addEventListener("click", () => confirmSheet("Install update?", `Your C4 restarts and updates to ${nd ? nd.version + " (" + nd.commit + ")" : "the new version"}. Takes a few minutes; don't drive until it's back.`, "Install Now", () => swAction({ action: "install" })));
+      if (off && Date.now() - swBatt.at > 60000) { swBatt.at = Date.now(); api("/api/battery").then((bt) => { swBatt.b = bt; }, () => {}); } // for the warning below, fetched ahead so the tap opens at once
+      b.addEventListener("click", () => { // parked on a low car battery: a restart keeps the C4 on at least 1 h and restarts its parked time limit
+        const bt = swBatt.b; let warn = "";
+        if (bt && bt.rest != null && bt.limit && bt.rest <= bt.limit + 0.3) warn = ` Car battery ${bt.rest.toFixed(2)} V, close to the ${bt.limit.toFixed(1)} V turn-off: after the restart the C4 stays on at least 1 hour and its parked time limit starts over, so the battery keeps draining. Installing after a drive is easier on it.`;
+        confirmSheet("Install update?", `Your C4 restarts and updates to ${nd ? nd.version + " (" + nd.commit + ")" : "the new version"}. Takes a few minutes; don't drive until it's back.${warn}`, "Install Now", () => swAction({ action: "install" }));
+      });
       kids.push(icon, h("div", { class: "htitle" }, nd ? nd.version : "Update ready"), h("div", { class: "hsub" }, nd ? `${nd.branch} · ${nd.commit} · ${nd.date}` : "Downloaded"), h("div", { class: "hmeta" }, "Downloaded and ready to install"));
       if (x.UpdaterFetchAvailable) { // a newer commit came out after this download: fetch it so both arrive in one install
         const list = Array.isArray(x.UpdaterCommitList) ? x.UpdaterCommitList : [], i = nd ? list.findIndex((c) => c.sha.startsWith(nd.commit)) : -1;
@@ -1819,15 +1825,54 @@ function batteryView() { // car battery over the last 48 h, with the voltage the
   };
   v.append(hero, h("div", { class: "card" }, rules), h("div", { class: "group-title" }, "Last 48 hours"), readout, chart, table,
     h("div", { class: "group-desc" }, "Measured by the C4 once a minute. The shaded parts are drives (the alternator charges the battery). While parked the battery slowly drains; at the dashed line the C4 turns itself off to protect it."));
+  // battery health: one reading 30 min after each drive of 15 min or more (battery.py), 90 days
+  const hTitle = h("div", { class: "group-title" }, "Battery health · 90 days"), hSum = h("div", { class: "desc", style: "min-height:18px;margin:4px 2px" }), hChart = h("div", { class: "card", style: "padding:10px 8px 6px", hidden: true });
+  const hNote = h("div", { class: "group-desc" }, "Read 30 min after each drive of 15 min or more, so the days compare. A slow drop over weeks is an aging battery. Cold weather lowers it too, so compare weeks, not days.");
+  v.append(hTitle, hSum, hChart, hNote);
+  let hSig = "";
+  function healthRender(H) {
+    const s = JSON.stringify(H); if (s === hSig) return; hSig = s;
+    const P = H.filter((x) => x[1] != null), now = Date.now() / 1000, day = 86400;
+    const early = H.filter((x) => x[1] == null && now - x[0] <= 30 * day).length;
+    const avg = (a, b) => { const xs = P.filter((x) => now - x[0] > a * day && now - x[0] <= b * day).map((x) => x[1]); return xs.length >= 5 ? xs.reduce((m, x) => m + x, 0) / xs.length : null; };
+    const a = avg(0, 30), b = avg(30, 60);
+    const earlyTxt = early ? ` The C4 turned off before the reading after ${plural(early, "drive")} in the last 30 days (battery too low).` : "";
+    if (!P.length) { hSum.textContent = "No readings yet. One comes 30 min after each drive of 15 min or more." + earlyTxt; hChart.replaceChildren(); hChart.hidden = true; return; }
+    hChart.hidden = false;
+    hSum.textContent = (a != null && b != null ? `Last 30 days ${a.toFixed(2)} V · the 30 before ${b.toFixed(2)} V (${a - b >= 0 ? "+" : "−"}${Math.abs(a - b).toFixed(2)} V).` : `${plural(P.length, "reading")} so far. The 30-day comparison needs 5 in each month.`) + earlyTxt;
+    const W = 340, Hh = 130, L = 34, R = 8, T = 8, B = 20, t1 = now, t0 = Math.min(P[0][0], now - 14 * day);
+    const vs = P.map((x) => x[1]), lo = Math.floor((Math.min(...vs) - 0.05) * 10) / 10, hi = Math.ceil((Math.max(...vs) + 0.05) * 10) / 10;
+    const X = (t) => L + ((t - t0) / Math.max(1, t1 - t0)) * (W - L - R), Y = (x) => T + (1 - (x - lo) / Math.max(0.1, hi - lo)) * (Hh - T - B);
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`); svg.style.cssText = "width:100%;display:block;touch-action:pan-y";
+    const mk = (tag, at, txt) => { const e = document.createElementNS(ns, tag); for (const [k, x] of Object.entries(at)) e.setAttribute(k, x); if (txt != null) e.textContent = txt; svg.append(e); return e; };
+    const ystep = hi - lo > 1 ? 0.5 : hi - lo > 0.4 ? 0.2 : 0.1;
+    for (let y = Math.ceil(lo / ystep - 1e-6) * ystep; y <= hi + 1e-6; y += ystep) { mk("line", { x1: L, x2: W - R, y1: Y(y), y2: Y(y), stroke: "var(--track)", "stroke-width": 0.5 }); mk("text", { x: L - 4, y: Y(y) + 3, "text-anchor": "end", "font-size": 9, fill: "var(--sub)" }, y.toFixed(1)); }
+    const span = t1 - t0, step = span > 45 * day ? 30 : span > 20 * day ? 14 : 7;
+    for (let k = 0; k * step * day <= span; k++) { const t = t1 - k * step * day; mk("text", { x: Math.max(L + 14, X(t)), y: Hh - 6, "text-anchor": k ? "middle" : "end", "font-size": 9, fill: "var(--sub)" }, k ? new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "today"); }
+    P.forEach((x) => mk("circle", { cx: X(x[0]), cy: Y(x[1]), r: 4, fill: "var(--accent)", stroke: "var(--card)", "stroke-width": 2 }));
+    const ring = mk("circle", { r: 7, fill: "none", stroke: "var(--sub)", "stroke-width": 1.5, visibility: "hidden" });
+    const hover = (e) => {
+      const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W; let best = P[0];
+      for (const x of P) if (Math.abs(X(x[0]) - px) < Math.abs(X(best[0]) - px)) best = x;
+      ring.setAttribute("cx", X(best[0])); ring.setAttribute("cy", Y(best[1])); ring.setAttribute("visibility", "visible");
+      hSum.textContent = `${new Date(best[0] * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${best[1].toFixed(2)} V · after a ${best[2]} min drive`;
+    };
+    svg.addEventListener("pointermove", hover); svg.addEventListener("pointerdown", hover);
+    hChart.replaceChildren(svg);
+  }
   let data = null, sig = "";
   const when = (t) => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
   function render() {
     const s = JSON.stringify(data); if (s === sig) return; sig = s;
     if (data.error) return hero.replaceChildren(h("div", { class: "empty" }, data.error));
     const S = data.samples || [], lim = data.limit, last = S[S.length - 1];
-    if (!S.length) { hero.replaceChildren(h("div", { class: "empty" }, "No readings yet. The C4 records the car battery once a minute from this update on.")); chart.replaceChildren(); table.replaceChildren(); return; }
+    if (!S.length) { hero.replaceChildren(h("div", { class: "empty" }, "No readings yet. The C4 records the car battery once a minute from this update on.")); chart.replaceChildren(); table.replaceChildren(); healthRender(data.health || []); return; }
     const left = data.hours == null ? (last[2] ? "Charging (driving)" : "Not dropping right now") : data.hours < 1 ? `About ${Math.round(data.hours * 60)} min until ${lim.toFixed(1)} V at this rate` : `About ${data.hours.toFixed(1)} h until ${lim.toFixed(1)} V at this rate`;
-    hero.replaceChildren(h("div", { class: "tv", style: "font-size:34px" }, `${last[1].toFixed(2)} V`), h("div", { class: "desc" }, lim ? left : "Low-battery turn-off is off"));
+    const inTxt = (sec) => sec < 60 ? "less than a minute" : fmtDur(sec).replace(/ h 0 min$/, " h");
+    const off = data.off_in == null ? null : data.off_by === "time" ? `Turns off in about ${inTxt(data.off_in)} · ${fmtDur((parseInt(val("MaxTimeOffroad") ?? 1800, 10) || 0) * 60).replace(/ h 0 min$/, " h")} parked limit`
+      : `Turns off in about ${inTxt(data.off_in)} · battery reaches ${lim.toFixed(1)} V at this rate`;
+    hero.replaceChildren(h("div", { class: "tv", style: "font-size:34px" }, `${last[1].toFixed(2)} V`), h("div", { class: "desc" }, off || (lim ? left : "Low-battery turn-off is off")));
+    healthRender(data.health || []);
     const W = 340, H = 170, L = 34, R = 6, T = 8, B = 20, t0 = Math.min(S[0][0], last[0] - 6 * 3600), t1 = last[0];
     // the scale fits the parked readings (the drain is what matters); charging on drives runs off the top, inside its shaded band
     const parked = S.filter((x) => !x[2]).map((x) => x[1]), vs = (parked.length ? parked : S.map((x) => x[1])).concat(lim ? [lim] : []);

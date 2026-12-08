@@ -1996,6 +1996,30 @@ def shutdown_voltage() -> float | None:
   return v if v >= 11.8 else None
 
 
+def turns_off_in(hours: float | None, parked: bool) -> tuple[float | None, str | None]:
+  """Seconds until the C4 turns itself off while parked, and which rule ("time" or "voltage"), from hardwared's own
+  off_ts/started_seen (ParkedSince, monotonic) and power_monitoring's rules: no shutdown in the first 5 min parked
+  nor in the first hour after boot until a drive was seen. `hours`: the voltage trend's estimate. The battery budget
+  rule is left out: the C4 has no INA231, its power draw reads 0 so the budget never runs out. `parked`: ignition off and
+  on car power (hardwared also sets off_ts with the ignition on when startup is blocked; that never shuts down)."""
+  p = params.get("ParkedSince")
+  if not parked or not isinstance(p, dict) or p.get("off") is None or params.get_bool("DisablePowerDown"):
+    return None, None
+  now, off = time.monotonic(), float(p["off"])
+  floor = max(off + 300, 0 if p.get("started") else 3600)
+  rules = []
+  mins = params.get("MaxTimeOffroad", return_default=True)
+  mins = 1800 if mins is None or int(mins) < 0 else int(mins)  # as power_monitoring: unset or negative = 30 h
+  if mins:
+    rules.append((max(off + int(mins) * 60, floor), "time"))
+  if hours is not None:
+    rules.append((max(now + hours * 3600, floor), "voltage"))
+  if not rules:
+    return None, None
+  at, by = min(rules)
+  return max(0.0, at - now), by
+
+
 def battery_loop(stop: threading.Event):
   """Car battery once a minute (while the C4 is in the car: not on USB power) -> BATTERY, and the low-battery warning."""
   while not stop.wait(BATTERY_SAMPLE_S):
@@ -2004,7 +2028,7 @@ def battery_loop(stop: threading.Event):
       if not dev or not dev.get("volts") or dev["volts"] < 7 or not system_time_valid():
         continue
       now = time.time()  # noqa: TID251 - wall clock (the chart's time axis)
-      BATTERY.add(now, dev["volts"], bool(dev.get("ignition")))
+      BATTERY.add(now, dev["volts"], bool(dev.get("ignition")), shutdown_voltage())
       BATTERY.save(now)
       if PUSH.has_subs():
         limit = shutdown_voltage()
@@ -2203,8 +2227,12 @@ class Handler(BaseHTTPRequestHandler):
                                           "titles": {k: t for k, (t, _) in HISTORY_EXTRA.items()}})
       if path == "/api/battery":
         limit = shutdown_voltage()
-        return self._json(HTTPStatus.OK, {"limit": limit, "samples": BATTERY.chart() if BATTERY else [],
-                                          "hours": BATTERY.hours_to(limit) if BATTERY and limit else None})
+        hours = BATTERY.hours_to(limit) if BATTERY and limit else None
+        dev = APP.device_stats if APP else None
+        off_in, off_by = turns_off_in(hours, bool(dev and (dev.get("volts") or 0) >= 7 and dev.get("ignition") is False))
+        return self._json(HTTPStatus.OK, {"limit": limit, "samples": BATTERY.chart() if BATTERY else [], "hours": hours,
+                                          "off_in": off_in, "off_by": off_by, "rest": BATTERY.recent_median() if BATTERY else None,
+                                          "health": list(BATTERY.health) if BATTERY else []})
       if path == "/api/report":
         route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
         from openpilot.system.loggerd import konik_queue
