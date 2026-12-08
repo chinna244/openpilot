@@ -1569,7 +1569,8 @@ function cloudView(svc) {
 
 // ---------- network ----------
 let net = null; const netListeners = new Set();
-async function refreshNet() { try { net = await api("/api/network"); netListeners.forEach((f) => f()); } catch (e) {} }
+const phoneTZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
+async function refreshNet() { try { net = await api(`/api/network${phoneTZ ? `?tz=${encodeURIComponent(phoneTZ)}` : ""}`); netListeners.forEach((f) => f()); } catch (e) {} }
 const WIFI_ICON = P('<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>');
 const CELL_ICON = P('<path d="M4 20v-3M9 20v-7M14 20V9M19 20V4"/>');
 function fmtB(b) { if (b == null || b < 0) return "–"; if (b < 1e6) return `${Math.round(b / 1e3)} KB`; if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`; return `${(b / 1e9).toFixed(2)} GB`; }

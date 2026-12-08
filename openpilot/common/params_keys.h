@@ -127,6 +127,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SettingsWebAddress", {CLEAR_ON_MANAGER_START, STRING}},
     {"SettingsWebDataUsage", {PERSISTENT, JSON}},
     {"SettingsWebWifiUsage", {PERSISTENT, JSON}},  // like SettingsWebDataUsage, for wlan0 (not while it is the hotspot)
+    {"SettingsWebTimeZone", {PERSISTENT, STRING}},  // phone time zone (IANA name) for data-usage days; the C4 clock is UTC
     {"SettingsWebHotspotOn", {PERSISTENT, BOOL}},  // last hotspot switch (C4 screen or phone), turned back on at boot
     {"SettingsWebHotspotAuto", {PERSISTENT, BOOL, "1"}},  // hotspot on while driving / Jetson woken, off 10 min after (phone_bridge)
     {"SettingsWebCommaToken", {PERSISTENT | DONT_LOG, STRING}},

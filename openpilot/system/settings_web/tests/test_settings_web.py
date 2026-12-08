@@ -252,6 +252,8 @@ class TestSettingsWeb(OpenpilotTestCase):
 
       code, st, _ = req("/api/state")
       assert code == 200 and "MazdaTjaButton" in st["values"]
+      code, _, _ = req("/api/network?tz=America%2FChicago")
+      assert code == 200 and self.params.get("SettingsWebTimeZone") == "America/Chicago"
       # the app page goes compressed when the browser can take it (opens faster), plain otherwise; pictures as they are
       import gzip
       plain = open(sw.os.path.join(sw.STATIC_DIR, "index.html"), "rb").read()
@@ -347,6 +349,22 @@ class TestSettingsWeb(OpenpilotTestCase):
       assert k.encode() in dont_log or k in dont_log, k
 
   # ---- network / hotspot ----
+  def test_usage_day_in_phone_time_zone(self):
+    # the C4 clock is UTC: Mon 2026-12-07 23:00 CST = Tue 05:00 UTC must count as Monday
+    t = 1796706000.0
+    assert sw.local_day(t) == time.strftime("%Y-%m-%d", time.localtime(t))  # no zone sent yet: C4 local time
+    sw.set_time_zone("America/Chicago")
+    assert self.params.get("SettingsWebTimeZone") == "America/Chicago"
+    assert sw.local_day(t) == "2026-12-07" and sw.local_day(t + 3600) == "2026-12-08"  # midnight CST
+    assert sw.local_day(1783051200.0) == "2026-07-02"  # 2026-07-02 23:00 CDT (daylight time)
+    for bad in ("", "Not/AZone", "../../etc/passwd", "/etc/localtime", "x" * 80):
+      sw.set_time_zone(bad)
+      assert self.params.get("SettingsWebTimeZone") == "America/Chicago"
+    m = sw.UsageMeter("SettingsWebDataUsage")
+    m.sample(0, 0, False, sw.local_day(t), "b")
+    m.sample(100, 50, False, sw.local_day(t), "b")
+    assert m.days() == {"2026-12-07": [100, 50, 0, 0]}
+
   def test_network_action_and_bridge(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
     assert not sw.network_action({"op": "tethering", "value": True})[0]  # C4 UI bridge not up yet

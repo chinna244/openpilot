@@ -24,6 +24,8 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
@@ -1030,6 +1032,30 @@ USAGE: UsageMeter | None = None
 WIFI_USAGE: UsageMeter | None = None
 
 
+TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
+
+
+def _zone(name: str) -> ZoneInfo | None:
+  if not name or len(name) > 64 or not TZ_RE.match(name):
+    return None
+  try:
+    return ZoneInfo(name)
+  except Exception:
+    return None
+
+
+def set_time_zone(name: str) -> None:
+  """The app sends the phone's time zone; the C4 clock is UTC, so days would flip at 6 PM in Texas."""
+  if _zone(name) and params.get("SettingsWebTimeZone") != name:
+    params.put("SettingsWebTimeZone", name, block=True)
+
+
+def local_day(now: float | None = None) -> str:
+  """YYYY-MM-DD in the phone's time zone (C4 local time if the app hasn't sent one)."""
+  tz = _zone(params.get("SettingsWebTimeZone") or "")  # None: C4 local time
+  return (datetime.now(tz) if now is None else datetime.fromtimestamp(now, tz)).strftime("%Y-%m-%d")
+
+
 def usage_loop(stop: threading.Event):
   boot = _boot_id()
   while not stop.wait(USAGE_SAMPLE_S):
@@ -1038,7 +1064,7 @@ def usage_loop(stop: threading.Event):
         continue
       ms = _modem_state()
       tx, rx = int(ms.get("tx_bytes", -1)), int(ms.get("rx_bytes", -1))
-      driving, day = not params.get_bool("IsOffroad"), time.strftime("%Y-%m-%d")
+      driving, day = not params.get_bool("IsOffroad"), local_day()
       USAGE.sample(tx, rx, driving, day, boot)
       USAGE.save()
       # Wi-Fi: wlan0 joined to a network; as the hotspot its bytes are phones' traffic, already in the SIM count
@@ -1102,7 +1128,7 @@ def network_state() -> dict:
     "usage": USAGE.days() if USAGE else {},
     "wifi_usage": WIFI_USAGE.days() if WIFI_USAGE else {},
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
-    "today": time.strftime("%Y-%m-%d"),
+    "today": local_day(),
     "offroad": params.get_bool("IsOffroad"),
   }
 
@@ -2003,6 +2029,7 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/cloud":
         return self._json(HTTPStatus.OK, cloud_state())
       if path == "/api/network":
+        set_time_zone(parse_qs(urlsplit(self.path).query).get("tz", [""])[0])
         return self._json(HTTPStatus.OK, network_state())
       if path == "/api/vehicle":
         return self._json(HTTPStatus.OK, vehicle_state())
