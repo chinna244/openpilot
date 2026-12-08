@@ -791,15 +791,14 @@ function deviceTab() {
       const n = navRowEl(icon, color, title, fn); n.dot.remove(); n.sub.textContent = sub; card.append(n.r);
     }
     v.append(card); }
-  // power
-  const off = offroadRow(); fns.push(off.upd);
+  // power (Offroad mode is a Drive tab quick switch)
   const power = async (action) => { try { const r = await api("/api/device", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
   const rb = h("button", { class: "btn secondary" }, "Restart C4"), po = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Power Off");
   const pnote = h("div", { class: "group-desc", style: "text-align:center" });
   rb.addEventListener("click", () => confirmSheet("Restart the C4?", "openpilot stops and starts again in about a minute.", "Restart", () => power("reboot")));
   po.addEventListener("click", () => confirmSheet("Power off the C4?", "To turn it back on, unplug it and plug it back in.", "Power Off", () => power("poweroff")));
   fns.push(() => { const parked = !!state.values.IsOffroad; rb.disabled = po.disabled = !parked; pnote.textContent = parked ? "" : "Turn the car off to restart or power off."; });
-  v.append(h("div", { class: "group-title" }, "Power"), h("div", { class: "card" }, off.el), rb, po, pnote);
+  v.append(h("div", { class: "group-title" }, "Power"), rb, po, pnote);
   return { v, fns };
 }
 
@@ -830,7 +829,7 @@ function searchView() {
   const openP = (p) => (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`));
   const onC4 = (title) => () => { showTab("c4"); if (title) jumpTo(title); };
   const PAGES = [
-    ["Offroad mode", "C4", "off road parked stop openpilot", onC4("Offroad mode")],
+    ["Offroad mode", "Drive", "off road parked stop openpilot", () => { showTab("drive"); jumpTo("Offroad mode"); }],
     ["Restart C4", "C4", "reboot restart", onC4()],
     ["Power off", "C4", "shutdown turn off shut down", onC4()],
     ["Device health", "Health", "temperature cpu gpu memory storage fan voltage supply power battery", () => showTab("health")],
@@ -1805,9 +1804,20 @@ function backupView() {
 }
 
 function batteryView() { // car battery over the last 48 h, with the voltage the C4 turns itself off at
-  const v = makeView("Car Battery", "C4"); v.append(h("h1", {}, "Car Battery"));
+  const v = makeView("Car Battery", "Settings"); // back names the page it came from (Health, or any tab a notification opened it on) v.append(h("h1", {}, "Car Battery"));
   const hero = h("div", { class: "hero" }), readout = h("div", { class: "desc", style: "min-height:18px;margin:4px 2px" }), chart = h("div", { class: "card", style: "padding:10px 8px 6px" });
-  const table = h("details", { style: "margin:10px 2px" }); v.append(hero, h("div", { class: "group-title" }, "Last 48 hours"), readout, chart, table,
+  const table = h("details", { style: "margin:10px 2px" });
+  // when the C4 turns itself off while parked (Settings › Device): Minimum Battery Voltage and Max Time Offroad
+  const rulesSub = h("div", { class: "desc" }), rules = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Turns itself off"), rulesSub),
+    h("div", { class: "val", style: "color:var(--accent)" }, "Change ›"));
+  rules.addEventListener("click", () => { const p = schema.panels.find((x) => x.id === "device"); if (p) { openPanel(p, "#/p/device"); jumpTo("Max Time Offroad"); } });
+  const rulesUpd = () => {
+    const volts = parseFloat(val("CustomShutdownVoltage") ?? 11.8), mins = parseInt(val("MaxTimeOffroad") ?? 1800, 10), parts = [];
+    if (volts >= 11.8) parts.push(`at ${volts.toFixed(1)} V`);
+    if (mins > 0) parts.push(`after ${mins % 60 ? (mins < 60 ? `${mins} min` : `${(mins / 60).toFixed(1)} h`) : `${mins / 60} h`} parked`);
+    const txt = parts.join(", or "); rulesSub.textContent = txt ? txt[0].toUpperCase() + txt.slice(1) : "Never (both rules are off)";
+  };
+  v.append(hero, h("div", { class: "card" }, rules), h("div", { class: "group-title" }, "Last 48 hours"), readout, chart, table,
     h("div", { class: "group-desc" }, "Measured by the C4 once a minute. The shaded parts are drives (the alternator charges the battery). While parked the battery slowly drains; at the dashed line the C4 turns itself off to protect it."));
   let data = null, sig = "";
   const when = (t) => new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -1816,8 +1826,8 @@ function batteryView() { // car battery over the last 48 h, with the voltage the
     if (data.error) return hero.replaceChildren(h("div", { class: "empty" }, data.error));
     const S = data.samples || [], lim = data.limit, last = S[S.length - 1];
     if (!S.length) { hero.replaceChildren(h("div", { class: "empty" }, "No readings yet. The C4 records the car battery once a minute from this update on.")); chart.replaceChildren(); table.replaceChildren(); return; }
-    const left = data.hours == null ? (last[2] ? "Charging (driving)" : "Not dropping right now") : data.hours < 1 ? `About ${Math.round(data.hours * 60)} min until the C4 turns off` : `About ${data.hours.toFixed(1)} h until the C4 turns off`;
-    hero.replaceChildren(h("div", { class: "tv", style: "font-size:34px" }, `${last[1].toFixed(2)} V`), h("div", { class: "desc" }, lim ? `${left} · turns off at ${lim.toFixed(1)} V` : "Low-battery turn-off is off"));
+    const left = data.hours == null ? (last[2] ? "Charging (driving)" : "Not dropping right now") : data.hours < 1 ? `About ${Math.round(data.hours * 60)} min until ${lim.toFixed(1)} V at this rate` : `About ${data.hours.toFixed(1)} h until ${lim.toFixed(1)} V at this rate`;
+    hero.replaceChildren(h("div", { class: "tv", style: "font-size:34px" }, `${last[1].toFixed(2)} V`), h("div", { class: "desc" }, lim ? left : "Low-battery turn-off is off"));
     const W = 340, H = 170, L = 34, R = 6, T = 8, B = 20, t0 = Math.min(S[0][0], last[0] - 6 * 3600), t1 = last[0];
     // the scale fits the parked readings (the drain is what matters); charging on drives runs off the top, inside its shaded band
     const parked = S.filter((x) => !x[2]).map((x) => x[1]), vs = (parked.length ? parked : S.map((x) => x[1])).concat(lim ? [lim] : []);
@@ -1852,7 +1862,7 @@ function batteryView() { // car battery over the last 48 h, with the voltage the
   }
   const load = async () => { try { data = await api("/api/battery"); } catch (e) { if (!data) data = { error: errText(e) }; } render(); };
   const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 60000); };
-  if (pushView(v, [], "#/d/battery")) loop();
+  if (pushView(v, [rulesUpd], "#/d/battery")) { rulesUpd(); loop(); }
 }
 
 function historyView() {
