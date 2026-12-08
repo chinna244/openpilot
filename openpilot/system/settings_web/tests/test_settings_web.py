@@ -256,13 +256,19 @@ class TestSettingsWeb(OpenpilotTestCase):
       assert code == 200 and self.params.get("SettingsWebTimeZone") == "America/Chicago"
       # the app page goes compressed when the browser can take it (opens faster), plain otherwise; pictures as they are
       import gzip
-      plain = open(sw.os.path.join(sw.STATIC_DIR, "index.html"), "rb").read()
+      plain = open(sw.os.path.join(sw.STATIC_DIR, "index.html"), "rb").read().replace(b"__C4V__", sw.ui_version().encode())
+      assert b"/app.js?v=" + sw.ui_version().encode() in plain and b"__C4V__" not in plain
       for hdrs, enc in (({"Accept-Encoding": "gzip, deflate, br"}, "gzip"), ({}, None)):
         with urllib.request.urlopen(urllib.request.Request(base + "/", headers=hdrs)) as resp:
           raw = resp.read()
           assert resp.headers.get("Content-Encoding") == enc and (gzip.decompress(raw) if enc else raw) == plain
           assert enc is None or len(raw) < len(plain) / 2
           assert resp.headers.get("X-C4-UI") == sw.ui_version() == st["ui"]  # the kept copy on the phone knows its version (sw.js)
+      # the app's code: kept by the phone for good under its own version, never under an old one
+      for v, cc in ((sw.ui_version(), "immutable"), ("old", "no-store")):
+        with urllib.request.urlopen(urllib.request.Request(base + "/app.js?v=" + v, headers={"Accept-Encoding": "gzip"})) as resp:
+          assert gzip.decompress(resp.read()).startswith(b'"use strict"') and cc in resp.headers.get("Cache-Control")
+          assert resp.headers.get("X-C4-UI") == sw.ui_version()  # what it really is: sw.js keeps it only under that version
       with urllib.request.urlopen(urllib.request.Request(base + "/icon.png", headers={"Accept-Encoding": "gzip"})) as resp:
         assert resp.headers.get("Content-Encoding") is None and resp.read()[:4] == b"\x89PNG" and resp.headers.get("X-C4-UI") is None
       # drive page data: checked names, parked only

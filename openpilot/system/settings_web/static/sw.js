@@ -1,7 +1,13 @@
 // Shows the notifications the C4 sends (settings_web/push.py), and keeps the last page that loaded so the app
 // opens at once (with its last data, see index.html): the kept page is shown right away and replaced in the background;
 // the page reloads itself with ?fresh (network first) when the C4 has a newer version of it.
-const CACHE = "c4-shell-v1", KEEP = ["/", "/c4.png", "/icon.png", "/manifest.json"];
+const CACHE = "c4-shell-v1", KEEP = ["/", "/app.js", "/c4.png", "/icon.png", "/manifest.json"];
+// the app's code is kept per version (/app.js?v=...): the kept page always gets its own code, and a new page brings its code along
+const codeOk = (r, key) => r.ok && !r.redirected && r.headers.get("X-C4-UI") === new URL(key, self.location.origin).searchParams.get("v"); // never one version's code under another's address
+const keepCode = async (cache, key, r) => {
+  await cache.put(key, r);
+  for (const k of await cache.keys()) { const u = new URL(k.url); if (u.pathname === "/app.js" && u.pathname + u.search !== key) await cache.delete(k); }
+};
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
@@ -10,11 +16,35 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET" || url.origin !== self.location.origin) return;
   const nav = req.mode === "navigate", path = url.pathname === "/index.html" ? "/" : url.pathname, fresh = url.searchParams.has("fresh");
   if (!KEEP.includes(path)) return;
+  if (path === "/app.js") {
+    const key = path + url.search;
+    e.respondWith((async () => {
+      const cache = await caches.open(CACHE), c = await cache.match(key);
+      if (c) return c;
+      const any = async () => { for (const k of await cache.keys()) if (new URL(k.url).pathname === "/app.js") return cache.match(k); return null; };
+      try {
+        const r = await fetch(req);
+        if (codeOk(r, key)) { try { await keepCode(cache, key, r.clone()); } catch (err) {} }
+        if (r.ok) return r;
+        return (await any()) || r;
+      } catch (err) { const k = await any(); if (k) return k; throw err; } // C4 unreachable: the kept code still opens the app
+    })());
+    return;
+  }
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const net = fetch(req).then(async (r) => {
       // only the app itself: not a login page, a redirect or a "C4 is offline" page from the proxy
-      if (r.ok && !r.redirected && (path !== "/" || (await r.clone().text()).includes("<title>C4 Settings</title>"))) { try { await cache.put(path, r.clone()); } catch (err) {} }
+      const html = path === "/" ? await r.clone().text() : "";
+      if (r.ok && !r.redirected && (path !== "/" || html.includes("<title>C4 Settings</title>"))) {
+        try {
+          // the new page's code first: the page is kept only once its code is, so the next open (maybe offline) has both
+          const code = (html.match(/\/app\.js\?v=[\w.-]+/) || [])[0];
+          let ok = !code || !!(await cache.match(code));
+          if (!ok) { const c = await fetch(code); if (codeOk(c, code)) { await keepCode(cache, code, c); ok = true; } }
+          if (ok) await cache.put(path, r.clone());
+        } catch (err) {}
+      }
       return r;
     });
     try { e.waitUntil(net.catch(() => {})); } catch (err) {} // the kept copy is refreshed even when the page was answered without it

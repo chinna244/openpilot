@@ -40,8 +40,10 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC_FILES = {
   "/": ("index.html", "text/html; charset=utf-8"),
   "/index.html": ("index.html", "text/html; charset=utf-8"),
+  "/app.js": ("app.js", "text/javascript"),  # the app's code; index.html loads it as /app.js?v=<ui_version>
   "/manifest.json": ("manifest.json", "application/manifest+json"),
   "/icon.png": ("icon.png", "image/png"),
+  "/launch.png": ("launch.png", "image/png"),  # iPhone 16 Pro Max launch screen (dark, tab bar only), shown by iOS while the app starts
   "/c4.png": ("c4.png", "image/png"),  # comma 4 device icon (selfdrive/assets/icons_mici/settings/device_icon.png)
   "/hls.min.js": ("hls.min.js", "text/javascript"),  # hls.js 1.5.13 (Apache-2.0), for browsers without native HLS
   "/sw.js": ("sw.js", "text/javascript"),  # service worker: shows the C4's push notifications
@@ -50,9 +52,9 @@ CAPS_TTL_S = 5.0
 
 
 def ui_version() -> str:
-  """Changes when an update replaces the page, so an open app reloads itself."""
+  """Changes when an update replaces the page or its code, so an open app reloads itself."""
   try:
-    return str(os.stat(os.path.join(STATIC_DIR, "index.html")).st_mtime_ns)
+    return "-".join(str(os.stat(os.path.join(STATIC_DIR, n)).st_mtime_ns) for n in ("index.html", "app.js"))
   except OSError:
     return ""
 STATE_EXTRA_KEYS = ("IsOffroad", "IsEngaged", "IsMetric", "ParamsVersion")
@@ -1903,19 +1905,22 @@ _static_gz: dict = {}  # name -> ((size, mtime), gzip bytes): the app page is ~2
 
 def static_file(name: str, gz: bool) -> bytes | None:
   fp = os.path.join(STATIC_DIR, name)
+  ver = ui_version() if name == "index.html" else ""
   try:
     st = os.stat(fp)
     if gz:
       hit = _static_gz.get(name)
-      if hit and hit[0] == (st.st_size, st.st_mtime_ns):
+      if hit and hit[0] == (st.st_size, st.st_mtime_ns, ver):
         return hit[1]
     with open(fp, "rb") as f:
       body = f.read()
   except OSError:
     return None
+  if ver:
+    body = body.replace(b"__C4V__", ver.encode())  # index.html loads the app.js of the same version
   if gz:
     body = gzip.compress(body, 6)
-    _static_gz[name] = ((st.st_size, st.st_mtime_ns), body)
+    _static_gz[name] = ((st.st_size, st.st_mtime_ns, ver), body)
   return body
 
 
@@ -2012,7 +2017,10 @@ class Handler(BaseHTTPRequestHandler):
       body = static_file(name, gz)
       if body is None:
         return self._send(HTTPStatus.NOT_FOUND, b"missing", "text/plain")
-      extra = {"X-C4-UI": ui_version()} if name == "index.html" else {}  # the phone keeps the page (sw.js) and checks it against state "ui"
+      # the phone keeps the page and its code (sw.js) and checks them against state "ui"
+      extra = {"X-C4-UI": ui_version()} if name in ("index.html", "app.js") else {}
+      if name == "app.js" and parse_qs(urlsplit(self.path).query).get("v", [""])[0] == ui_version():
+        extra["Cache-Control"] = "private, max-age=31536000, immutable"  # this version's code never changes under this address
       return self._send(HTTPStatus.OK, body, ctype, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding", **extra} if gz else
                         {"Vary": "Accept-Encoding", **extra})
     if path == jetlink_web.PREFIX:
