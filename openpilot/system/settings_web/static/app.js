@@ -1832,7 +1832,12 @@ function batteryView() { // car battery over the last 48 h, with the voltage the
   // when the C4 turns itself off while parked (Settings › Device): Minimum Battery Voltage and Max Time Offroad
   const rulesSub = h("div", { class: "desc" }), rules = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Turns itself off"), rulesSub),
     h("div", { class: "val", style: "color:var(--accent)" }, "Change ›"));
-  rules.addEventListener("click", () => { const p = schema.panels.find((x) => x.id === "device"); if (p) { openPanel(p, "#/p/device"); jumpTo("Max Time Offroad"); } });
+  rules.addEventListener("click", () => { // just the two rules (the rest of Settings › Device has nothing to do with the battery)
+    const items = ["CustomShutdownVoltage", "MaxTimeOffroad"].map(findItem).filter(Boolean);
+    const rv = makeView("Turns Itself Off", "Car Battery"); rv.append(h("h1", {}, "Turns Itself Off"));
+    const b = sectionBlock({ items, description: "While parked, the C4 turns itself off at whichever comes first. Also in Settings › Device." }, [], "Car Battery", false); rv.append(b.el);
+    if (pushView(rv, b.fns, null)) history.pushState({ depth: stack.length }, "", location.hash);
+  });
   const rulesUpd = () => {
     const volts = parseFloat(val("CustomShutdownVoltage") ?? 11.8), mins = parseInt(val("MaxTimeOffroad") ?? 1800, 10), parts = [];
     if (volts >= 11.8) parts.push(`at ${volts.toFixed(1)} V`);
