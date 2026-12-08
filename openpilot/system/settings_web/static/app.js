@@ -74,7 +74,7 @@ function evalRule(r) {
   return false;
 }
 const ok = (rules) => (rules || []).every(evalRule);
-const HIDDEN_KEYS = new Set(["UpdateRequest"]); // sunnylink's update buttons: the Software page replaces them
+const HIDDEN_KEYS = new Set(["UpdateRequest", "OffroadModeRequested"]); // sunnylink's update buttons: the Software page replaces them; Force Offroad Mode: the Drive tab's Offroad mode switch
 const keyTitles = {}; // param key -> setting title, for "Turn on X first"
 function findParamRule(r, negated = false) {
   if (!r) return null;
@@ -500,6 +500,7 @@ function sectionBlock(section, gates, parent, readonly) {
   const sGates = [...gates, section.visibility || []];
   const sEnable = section.enablement || [];
   const addItem = (item, sub, g) => {
+    if (HIDDEN_KEYS.has(item.key)) return;
     const it = itemRow({ ...item, enablement: [...sEnable, ...(item.enablement || [])] }, g, { sub, readonly });
     card.append(it.row); fns.push(it.update);
     for (const s of item.sub_items || []) addItem(s, true, [...g, item.visibility || []]);
@@ -1079,8 +1080,7 @@ function softwareView(panel) {
     const cd = desc4(x.UpdaterCurrentDescription);
     const proven = x.UpdaterCurrentProven === "proven good";
     cur.replaceChildren(
-      infoRow("Version", cd ? cd.version : (x.Version || "–")),
-      infoRow("Branch", cd ? cd.branch : (x.GitBranch || "–")),
+      infoRow("Version", cd ? cd.version : (x.Version || "–")), // the branch: the Branch row below (also where it's changed)
       infoRow("Commit", cd ? `${cd.commit} · ${cd.date}` : (x.GitCommit || "").slice(0, 7)),
       infoRow("Drove clean", x.UpdaterCurrentProven ? (proven ? "Yes" : "Not yet") : "–", null));
     if (x.UpdaterCurrentReleaseNotes) {
@@ -1214,8 +1214,7 @@ function cloudView(svc) {
     const latest = (remote.drives || [])[0];
     const did = svc === "konik" ? (c.konik || {}).dongle_id : (c.comma || {}).dongle_id;
     vehWrap.replaceChildren(h("div", { class: "group-title" }, "Vehicle info"), h("div", { class: "card" },
-      infoRow("Dongle ID", did, true), infoRow("Vehicle", (c.device || {}).car || (latest && latest.platform), true),
-      infoRow("Branch", (c.device || {}).branch || (latest && latest.git_branch), true), infoRow("Commit", (c.device || {}).commit || (latest && latest.git_commit), true)));
+      infoRow("Dongle ID", did, true), infoRow("Vehicle", (c.device || {}).car || (latest && latest.platform), true))); // branch and commit: Settings › Software
     if (!remote.ok) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "empty" }, remote.error || "Couldn't load drives")); return; }
     const localNames = new Set(((cloud || {}).drives || []).map((d) => d.route));
     const out = [h("div", { class: "group-title" }, "Drives")];
