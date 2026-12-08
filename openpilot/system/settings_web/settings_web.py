@@ -1980,6 +1980,25 @@ def notify_loop(stop: threading.Event):
       cloudlog.exception("settings_web.notify")
 
 
+def shutdown_notice_loop(stop: threading.Event):
+  """hardwared's ShutdownNotice (a parked power-off: low battery, max time offroad) -> one push, then
+  ShutdownNoticeSent = its id, which lets the power-off go ahead (it waits at most 10 s for it)."""
+  done = ""
+  while not stop.wait(1.0):
+    try:
+      notice = params.get("ShutdownNotice")
+      if not isinstance(notice, dict) or not notice.get("id") or notice["id"] == done:
+        continue
+      done = notice["id"]
+      if PUSH.has_subs():
+        reason = notice.get("reason") or "power off"
+        PUSH.send("problem", "C4 shutting down", f"Shutting down now: {reason}.", url="/", tag="shutdown")
+      params.put("ShutdownNoticeSent", done, block=True)
+      params.remove("ShutdownNotice")  # a restarted settings_web does not push it again
+    except Exception:
+      cloudlog.exception("settings_web.shutdown_notice")
+
+
 def _report_ready(rep: dict):
   if PUSH.has_subs():
     NOTIFIER.report_ready(rep)
@@ -2387,6 +2406,7 @@ def main():
   NOTIFIER = Notifier(PUSH)
   threading.Thread(target=HISTORY.loop, args=(stop,), daemon=True, name="history").start()
   threading.Thread(target=notify_loop, args=(stop,), daemon=True, name="notify").start()
+  threading.Thread(target=shutdown_notice_loop, args=(stop,), daemon=True, name="shutdown_notice").start()
   threading.Thread(target=drive_report.loop, args=(stop, scan_drives, parked, Paths.log_root, _report_ready), daemon=True, name="report").start()
   threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
   threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()

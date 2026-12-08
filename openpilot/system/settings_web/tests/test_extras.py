@@ -539,6 +539,33 @@ class TestExtras(OpenpilotTestCase):
     assert n.report_ready({"route": "r", "end": time.time(), "miles": 3.2, "engaged_pct": 80, "disengagements": [{}], "hard_brakes": []})  # noqa: TID251
     assert calls[-1] == ("report", "Drive report")
 
+  def test_shutdown_notice_pushed_once_then_acked(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body)) or 1)
+
+    class Stop:  # runs the loop `n` times
+      def __init__(self, n): self.n = n
+      def wait(self, _t):
+        self.n -= 1
+        return self.n < 0
+
+    # no phone subscribed: acked at once, nothing sent
+    monkeypatch.setattr(sw.PUSH, "has_subs", lambda: False)
+    self.params.put("ShutdownNotice", {"id": "a", "reason": "parked 24 h"}, block=True)
+    sw.shutdown_notice_loop(Stop(1))
+    assert calls == [] and self.params.get("ShutdownNoticeSent") == "a"
+
+    monkeypatch.setattr(sw.PUSH, "has_subs", lambda: True)
+    self.params.put("ShutdownNotice", {"id": "b", "reason": "car battery 11.9 V (limit 12.0 V)"}, block=True)
+    sw.shutdown_notice_loop(Stop(3))  # the same notice is pushed once
+    assert calls == [("problem", "C4 shutting down", "Shutting down now: car battery 11.9 V (limit 12.0 V).")]
+    assert self.params.get("ShutdownNoticeSent") == "b" and self.params.get("ShutdownNotice") is None
+
+    monkeypatch.setattr(sw.PUSH, "send", lambda *a, **kw: 0)  # a push that fails still lets the power-off go
+    self.params.put("ShutdownNotice", {"id": "c", "reason": "parked 10 min"}, block=True)
+    sw.shutdown_notice_loop(Stop(1))
+    assert self.params.get("ShutdownNoticeSent") == "c"
+
   def test_push_backs_off_failing_phone(self, monkeypatch):
     import requests
     posts = []

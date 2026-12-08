@@ -10,7 +10,7 @@ from openpilot.common.params import ParamKeyFlag
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import HANDBACK_WAIT_T, REQUEST_KEY
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeParams, answer
 from openpilot.sunnypilot.system.hardware import hardwared_ext
-from openpilot.sunnypilot.system.hardware.hardwared_ext import ACCELERATOR_OFF_WAIT_T, HardwaredExt
+from openpilot.sunnypilot.system.hardware.hardwared_ext import ACCELERATOR_OFF_WAIT_T, NOTICE_WAIT_T, HardwaredExt
 
 
 def _ext(**values):
@@ -160,11 +160,17 @@ class FakeAccelerator:
 
 
 def _power_off(monkeypatch, **kwargs):
-  ext, _, clock = _ext()
+  ext, params, clock = _ext()
   ext.now = clock
   jetlink = FakeAccelerator(**kwargs)
   monkeypatch.setattr(hardwared_ext, "jetlink_adapter", jetlink)
+  ext.params_ = params
   return ext, jetlink, clock
+
+
+def _ack(ext):
+  """settings_web has pushed the notice to the phone"""
+  ext.params_.put("ShutdownNoticeSent", ext.params_.get("ShutdownNotice")["id"])
 
 
 class TestPowerOff:
@@ -178,10 +184,13 @@ class TestPowerOff:
     assert not any(ext.shutdown_ready(False, 12.0) for _ in range(3))
     assert [wanted for wanted, _ in jetlink.steps] == [False] * 3 and not ext.powering_off
 
-  def test_nothing_to_wait_for_goes_down_at_once(self, monkeypatch):
+  def test_nothing_to_wait_for_goes_down_once_the_phone_is_told(self, monkeypatch):
     ext, jetlink, _ = _power_off(monkeypatch, taken=True)
-    assert ext.shutdown_ready(True, 12.0)
-    assert jetlink.steps == [(True, "comma shutting down, offroad since 12.0")]
+    assert not ext.shutdown_ready(True, 12.0, "parked 24 h")
+    assert ext.params_.get("ShutdownNotice")["reason"] == "parked 24 h"
+    _ack(ext)
+    assert ext.shutdown_ready(False, 12.0)
+    assert jetlink.steps == [(True, "comma shutting down, offroad since 12.0")] * 2
 
   def test_the_first_shutdown_holds_until_jetlink_says_go(self, monkeypatch):
     ext, jetlink, clock = _power_off(monkeypatch)
@@ -190,6 +199,7 @@ class TestPowerOff:
     clock.t = 5.0
     assert not ext.shutdown_ready(False, 12.0)  # the power monitor is not asked again
     jetlink.taken = True
+    _ack(ext)
     assert ext.shutdown_ready(False, 12.0)
     assert [wanted for wanted, _ in jetlink.steps] == [True] * 3
 
@@ -200,6 +210,46 @@ class TestPowerOff:
     assert not ext.shutdown_ready(True, 12.0)
     clock.t = ACCELERATOR_OFF_WAIT_T
     assert ext.shutdown_ready(True, 12.0)
+
+  def test_no_ack_costs_the_notice_wait_and_no_more(self, monkeypatch):
+    ext, _, clock = _power_off(monkeypatch, taken=True)
+    assert not ext.shutdown_ready(True, 12.0, "car battery 11.9 V (limit 12.0 V)")
+    clock.t = NOTICE_WAIT_T - 0.1
+    assert not ext.shutdown_ready(False, 12.0)
+    clock.t = NOTICE_WAIT_T
+    assert ext.shutdown_ready(False, 12.0)
+
+  def test_an_ignition_ends_the_wait_for_the_phone(self, monkeypatch):
+    ext, _, _ = _power_off(monkeypatch, taken=True)
+    assert not ext.shutdown_ready(True, 12.0, "parked 24 h")
+    assert ext.shutdown_ready(False, 12.0, ignition=True)
+
+  def test_the_notice_is_written_once(self, monkeypatch):
+    ext, _, clock = _power_off(monkeypatch)
+    ext.shutdown_ready(True, 12.0, "parked 24 h")
+    first = ext.params_.get("ShutdownNotice")
+    clock.t = 3.0
+    ext.shutdown_ready(True, 12.0, "car battery 11.9 V (limit 12.0 V)")
+    assert ext.params_.get("ShutdownNotice") == first
+
+  def test_a_stale_ack_does_not_skip_the_wait(self, monkeypatch):
+    ext, _, _ = _power_off(monkeypatch, taken=True)
+    ext.params_.put("ShutdownNoticeSent", "old-id")
+    assert not ext.shutdown_ready(True, 12.0, "parked 24 h")
+    assert not ext.shutdown_ready(False, 12.0)
+
+  def test_an_ack_does_not_skip_jetlink(self, monkeypatch):
+    ext, _, clock = _power_off(monkeypatch)
+    assert not ext.shutdown_ready(True, 12.0)
+    _ack(ext)
+    clock.t = ACCELERATOR_OFF_WAIT_T - 0.1
+    assert not ext.shutdown_ready(False, 12.0)
+    clock.t = ACCELERATOR_OFF_WAIT_T
+    assert ext.shutdown_ready(False, 12.0)
+
+  def test_a_notice_left_by_an_earlier_hardwared_is_dropped(self):
+    ext, params, _ = _ext(ShutdownNotice={"id": "1", "reason": "parked 24 h"})
+    assert params.get("ShutdownNotice") is None and not ext.powering_off
 
   def test_the_cap_outlasts_jetlinks_own_deadline(self):
     import jetlink.openpilot as jl  # unittest's runner has no jetlink_repo on the path

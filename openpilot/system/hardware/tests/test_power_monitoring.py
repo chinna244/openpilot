@@ -114,6 +114,17 @@ class TestPowerMonitoring(OpenpilotTestCase):
     assert not pm.should_shutdown(ignition, True, start_time, False)
     set_mock_time(start_time + MOCKED_MAX_OFFROAD_TIME)
     assert pm.should_shutdown(ignition, True, start_time, False)
+    assert pm.shutdown_reason == "parked 1 h"
+
+  def test_max_time_offroad_reason_in_minutes(self, mocker):
+    pm_patch(mocker, "HARDWARE.get_current_power_draw", 0)
+    self.params.put("MaxTimeOffroad", 10, block=True)
+    pm = PowerMonitoring()
+    pm.car_battery_capacity_uWh = CAR_BATTERY_CAPACITY_uWh
+    start_time = ssb
+    set_mock_time(start_time + 600)
+    assert pm.should_shutdown(False, True, start_time, False)
+    assert pm.shutdown_reason == "parked 10 min"
 
   def test_car_voltage(self, mocker):
     POWER_DRAW = 0 # To stop shutting down for other reasons
@@ -133,6 +144,7 @@ class TestPowerMonitoring(OpenpilotTestCase):
                           (ssb - start_time) > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S and \
                             (ssb - start_time) > DELAY_SHUTDOWN_TIME_S)
     assert pm.should_shutdown(ignition, True, start_time, True)
+    assert pm.shutdown_reason.startswith("car battery ") and " V (limit " in pm.shutdown_reason
 
   # Test to check policy of not stopping charging when DisablePowerDown is set
   def test_disable_power_down(self, mocker):

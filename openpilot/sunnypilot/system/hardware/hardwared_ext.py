@@ -4,6 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import os
 import time
 from collections.abc import Callable
 
@@ -15,6 +16,8 @@ from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBa
 # the longest a shutdown waits on the accelerator: jetlink's own deadline
 # (SHUTDOWN_TIMEOUT) and 5 s, so a jetlink regression never keeps a comma on
 ACCELERATOR_OFF_WAIT_T = 25.0 + 5.0
+# the longest a shutdown waits for settings_web to push "C4 shutting down" to the phone (ShutdownNoticeSent)
+NOTICE_WAIT_T = 10.0
 
 
 class HardwaredExt:
@@ -46,7 +49,10 @@ class HardwaredExt:
     self.handback = StockEcuHandBackGate(params)
     self.now = time.monotonic
     self.accelerator_off_ts: float | None = None
+    self.notice_id = ""
     self.chestnut_seen = params.get_bool("ChestnutSeen")
+    # a notice an earlier hardwared left (restarted without manager) is not sent again
+    params.remove("ShutdownNotice")
 
   @property
   def powering_off(self) -> bool:
@@ -63,16 +69,25 @@ class HardwaredExt:
       self.chestnut_seen = True
       self.params.put_bool("ChestnutSeen", True)
 
-  def shutdown_ready(self, should_shutdown: bool, off_ts: float | None) -> bool:
+  def shutdown_ready(self, should_shutdown: bool, off_ts: float | None, reason: str = "", ignition: bool = False) -> bool:
     """True once hardwared may put DoShutdown. From the first should_shutdown on, the power
-    monitor is not consulted again."""
+    monitor is not consulted again. settings_web gets up to NOTICE_WAIT_T to push the reason to
+    the phone (ShutdownNotice, acked by echoing its id in ShutdownNoticeSent); ACCELERATOR_OFF_WAIT_T
+    stays the hard cap. A shutdown already under way is not withdrawn, so an ignition that comes back
+    ends the wait for the phone rather than lengthening the power-off."""
     if should_shutdown and self.accelerator_off_ts is None:
-      cloudlog.warning(f"shutting device down, offroad since {off_ts}")
+      cloudlog.warning(f"shutting device down, offroad since {off_ts}: {reason}")
       self.accelerator_off_ts = self.now()
+      self.notice_id = os.urandom(4).hex()
+      self.params.put("ShutdownNotice", {"id": self.notice_id, "reason": reason})
     wanted = self.accelerator_off_ts is not None
     # every loop from boot: the first also clears a request an earlier hardwared left
     ready = jetlink_adapter.shutdown_step(wanted, f"comma shutting down, offroad since {off_ts}")
-    return wanted and (ready or self.now() - self.accelerator_off_ts >= ACCELERATOR_OFF_WAIT_T)
+    if not wanted:
+      return False
+    waited = self.now() - self.accelerator_off_ts
+    noticed = ignition or waited >= NOTICE_WAIT_T or self.params.get("ShutdownNoticeSent") == self.notice_id
+    return (ready and noticed) or waited >= ACCELERATOR_OFF_WAIT_T
 
   def update(self, started: bool, ignition: bool = True) -> bool:
     cycle = self.params.get_bool("OnroadCycleRequested")

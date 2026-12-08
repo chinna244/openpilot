@@ -47,6 +47,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DongleId", {PERSISTENT, STRING}},
     {"DoReboot", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DoShutdown", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"ShutdownNotice", {CLEAR_ON_MANAGER_START, JSON}},
+    {"ShutdownNoticeSent", {CLEAR_ON_MANAGER_START, STRING}},
     {"DoUninstall", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DriverTooDistracted", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"DriverLockoutCount", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, INT, "0"}},
