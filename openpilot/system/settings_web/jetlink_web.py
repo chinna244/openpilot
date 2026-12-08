@@ -61,6 +61,7 @@ class Jetlink:
     self.host: str | None = None
     self.seen = 0.0
     self.swept = -1e9
+    self._status_swept = False  # the kept status was made with the sweep allowed
     self.cookie = ""
     self.login_lock = threading.Lock()
     self.hold_until = 0.0  # the Jetson said "too many tries": no automatic sign-in before this
@@ -194,7 +195,8 @@ class Jetlink:
           return host
     return None
 
-  def find(self) -> str | None:
+  def find(self, sweep_ok: bool = True) -> str | None:
+    """sweep_ok False: no 254-host sweep (the app's C4 tab while driving); the Jetlink page and parked checks still sweep."""
     now = time.monotonic()
     if self.host and now - self.seen < SEEN_FRESH:
       return self.host
@@ -204,9 +206,9 @@ class Jetlink:
         return self.host
       host = self.host if self.host and self.probe(self.host, 2.0) else None
       if not host:
-        likely, sweep = self.candidates()
+        likely, sweep = self.candidates()  # fresh each time: a shared Wi-Fi must never inherit the hotspot's list
         host = self._first(likely, 0.8)
-        if not host and sweep and now - self.swept > SWEEP_EVERY:
+        if not host and sweep and sweep_ok and now - self.swept > SWEEP_EVERY:
           self.swept = now
           host = self._first(sweep, 0.5)
       with self.lock:
@@ -323,11 +325,12 @@ class Jetlink:
       c.close()
     return got
 
-  def status(self) -> dict:
+  def status(self, sweep_ok: bool = True) -> dict:
     with self.status_lock:
-      if self._status and time.monotonic() - self._status_t < STATUS_FRESH:
+      fresh = self._status and time.monotonic() - self._status_t < STATUS_FRESH
+      if fresh and (self._status.get("found") or self._status_swept or not sweep_ok):  # the Jetlink page doesn't take a no-sweep miss
         return self._status
-      self._status = self._make_status()
+      self._status, self._status_swept = self._make_status(sweep_ok), sweep_ok
       self._status_t = time.monotonic()
       return self._status
 
@@ -342,8 +345,8 @@ class Jetlink:
     finally:
       c.close()
 
-  def _make_status(self) -> dict:
-    host = self.find()
+  def _make_status(self, sweep_ok: bool = True) -> dict:
+    host = self.find(sweep_ok)
     out: dict = {"found": bool(host), "host": host or "", "port": self.port, "password_saved": bool(self.password())}
     if not host:
       return out

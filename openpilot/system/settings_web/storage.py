@@ -33,6 +33,8 @@ def save_json(name: str, obj) -> None:
   try:
     with os.fdopen(fd, "w") as f:
       json.dump(obj, f, separators=(",", ":"), default=str)
+      f.flush()
+      os.fsync(f.fileno())  # on disk before the rename: a power cut at key-off can't leave an empty file (writes are rare)
     os.replace(tmp, fp)
   except BaseException:
     try:

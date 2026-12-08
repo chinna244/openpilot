@@ -141,12 +141,25 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert keys == set(self.app._index)
 
   def test_client_allowed(self):
-    sw._allowed_nets = [ipaddress.ip_network("192.168.43.0/24")]  # hotspot only
-    assert sw.client_allowed("192.168.43.20")
-    assert sw.client_allowed("127.0.0.1")
-    assert not sw.client_allowed("10.0.0.5")  # e.g. a carrier LTE peer
-    assert not sw.client_allowed("8.8.8.8")
-    assert not sw.client_allowed("100.64.1.1")  # CGNAT / tailscale
+    ifaces = [ipaddress.ip_interface("192.168.43.1/24")]  # hotspot only
+    calls = []
+    orig = sw.local_networks
+    sw.local_networks = lambda: calls.append(1) or list(ifaces)
+    try:
+      sw.refresh_networks()
+      assert sw.client_allowed("192.168.43.20")
+      assert sw.client_allowed("127.0.0.1")
+      assert not sw.client_allowed("8.8.8.8")
+      assert not sw.client_allowed("100.64.1.1")  # CGNAT / tailscale
+      n = len(calls)
+      assert not sw.client_allowed("10.0.0.5") and len(calls) == n  # e.g. a carrier LTE peer; just checked: no new lookup
+      # the C4 joins home Wi-Fi: a phone there gets in at once (not after the 30 s address check), at most one lookup per 3 s
+      ifaces.append(ipaddress.ip_interface("192.168.1.254/24"))
+      sw._nets_t -= sw.NETS_RECHECK_S + 1
+      assert sw.client_allowed("192.168.1.30") and len(calls) == n + 1
+      assert not sw.client_allowed("10.0.0.5") and len(calls) == n + 1
+    finally:
+      sw.local_networks = orig
 
   def test_host_allowed(self):
     for ok_host in ("192.168.43.1:8088", "localhost:8088", "comma-abc.local:8088", "[::1]:8088", "10.0.0.2"):
@@ -778,3 +791,51 @@ class TestSettingsWeb(OpenpilotTestCase):
     gate.set()
     [t.join() for t in ts]
     assert out == ["v"] * 4 and len(calls) == 1
+
+
+def _ts(pts_list: list[int]) -> bytes:
+  """MPEG-TS packets, one video PES start each with the given 90 kHz PTS."""
+  out = b""
+  for pts in pts_list:
+    b = bytes([0x21 | ((pts >> 29) & 0x0E), (pts >> 22) & 0xFF, ((pts >> 14) & 0xFE) | 1, (pts >> 7) & 0xFF, ((pts << 1) & 0xFE) | 1])
+    pes = b"\x00\x00\x01\xe0\x00\x00\x80\x80\x05" + b
+    out += (b"\x47\x41\x00\x10" + pes).ljust(188, b"\xff")
+  return out
+
+
+def test_ts_duration_and_short_last_segment(tmp_path, monkeypatch):
+  # the drive's last minute is cut short at key-off: the playlist says its real length, the others 60 s
+  route = "0000000b--1234567890"
+  for n, secs in ((0, 60.0), (1, 60.0), (2, 3.5)):
+    d = tmp_path / f"{route}--{n}"
+    d.mkdir()
+    (d / "qcamera.ts").write_bytes(_ts([90000 * 10, int(90000 * (10 + secs / 2)), int(90000 * (10 + secs))]))
+  assert abs(sw.ts_duration(str(tmp_path / f"{route}--2" / "qcamera.ts")) - 3.55) < 0.01
+  assert sw.ts_duration(str(tmp_path / "missing.ts")) is None
+  from openpilot.common.hardware.hw import Paths
+  monkeypatch.setattr(Paths, "log_root", staticmethod(lambda: str(tmp_path)))
+  pl = sw.local_playlist(route)
+  assert pl.count("#EXTINF:60.0,") == 2 and "#EXTINF:3.550," in pl and pl.index("#EXTINF:3.550,") > pl.rindex("#EXTINF:60.0,")
+
+
+def test_network_today_only_and_wlan_station(monkeypatch):
+  sw.params = Params()
+  meter = SimpleNamespace(days=lambda: {"2026-12-01": [1, 2, 3, 4], sw.local_day(): [5, 6, 7, 8]})
+  assert sw._usage_days(meter, True) == {sw.local_day(): [5, 6, 7, 8]} and len(sw._usage_days(meter, False)) == 2
+  assert sw._usage_days(None, True) == {}
+  # Wi-Fi bytes count unless the hotspot runs on wlan0 (on_station), from the UI's status, no nmcli
+  monkeypatch.setattr(sw, "_nm_devices", lambda: pytest.fail("nmcli used"))
+  cases = (({"active": True, "on_station": True}, False), ({"active": True, "on_station": False}, True), ({"active": False, "on_station": False}, True))
+  for st, station in cases:
+    sw.params.put("SettingsWebNetStatus", st, block=True)
+    assert sw._wlan_is_station() is station, st
+
+
+def test_jetlink_sweep_only_when_allowed(monkeypatch):
+  from openpilot.system.settings_web import jetlink_web
+  jl = jetlink_web.Jetlink()
+  monkeypatch.setattr(jl, "candidates", lambda: ([], [f"192.168.43.{i}" for i in range(2, 10)]))
+  swept = []
+  monkeypatch.setattr(jl, "_first", lambda hosts, timeout: swept.append(len(hosts)) and None)
+  assert jl.find(sweep_ok=False) is None and swept == [0]  # likely list only (empty), no sweep
+  assert jl.find(sweep_ok=True) is None and swept == [0, 0, 8]  # parked / the Jetlink page: the sweep runs

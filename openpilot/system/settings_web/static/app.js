@@ -123,18 +123,21 @@ async function api(path, body) {
   return j;
 }
 function setOnline(v) {
+  const wasCache = fromCache;
   if (v) lastOk = Date.now();
   online = v; $("#banner").classList.toggle("show", !v && schema);
   if (v) {
     if (fromCache) { // back from the last data: get the C4's settings list before saving it again
       fromCache = false; cacheT = Date.now(); $("#banner").textContent = "Reconnecting to your C4…";
-      const same = (a, b) => JSON.stringify({ ...a, generated_at: 0 }) === JSON.stringify({ ...b, generated_at: 0 }); // generated_at changes on every call
-      api("/api/schema").then((sc) => { if (!same(sc, schema)) { schema = sc; cacheT = 0; saveCache(); location.reload(); } }, () => { cacheT = 0; });
+      // only a changed settings list needs a reload; these fields change while the C4 runs (model switch, every call)
+      const shape = (x) => JSON.stringify({ ...x, generated_at: 0, capabilities: 0, default_big_model: 0, chestnut_active: 0 });
+      api("/api/schema").then((sc) => { const re = shape(sc) !== shape(schema); schema = sc; cacheT = 0; saveCache(); if (re) location.reload(); }, () => { cacheT = 0; });
     }
     saveCache();
   }
   document.querySelectorAll(".dot").forEach((d) => d.classList.toggle("off", !v));
   document.querySelectorAll(".livetxt").forEach((d) => (d.textContent = v ? "Live" : "Offline"));
+  if (wasCache || fromCache) updaters.forEach((fn) => fn(null)); // status card: "Connecting…" -> live state, or "C4 offline"
 }
 // ---------- refresh: pull down at the top, or by itself when the C4 has a new version of this page ----------
 let uiVersion = null;
@@ -171,10 +174,17 @@ function checkVersion(v) {
     else { ptr.style.opacity = 0; ptr.style.transform = ""; }
   }, { passive: true });
 })();
+// redraws that show the per-second parts of the state (device, live, location); everything else only redraws when the
+// settings, caps or pending writes change, and at least every 10 s (each poll used to redraw every row of every page)
+const tick = (fn) => { fn.tick = true; return fn; };
+let stateSig = "", fullDrawT = 0;
 function applyState(s, changedByDevice) {
   checkVersion(s.ui);
   const prev = state.values; state = s;
   for (const [k, v] of pending) if (eq(state.values[k], v)) pending.delete(k);
+  const sig = JSON.stringify([s.values, s.caps, s.maps, [...pending.keys()]]);
+  if (sig === stateSig && Date.now() - fullDrawT < 10000) { updaters.forEach((fn) => { if (fn.tick) fn(null); }); return; }
+  stateSig = sig; fullDrawT = Date.now();
   updaters.forEach((fn) => fn(changedByDevice ? prev : null));
 }
 let pollTimer = null, polling = false, setGen = 0;
@@ -409,7 +419,7 @@ function buildTabBar() {
   tabUI();
   // badges: Settings = software update waiting, C4 = a health value in the red
   swListeners.add(() => { const ph = swPhase(sw); btn.settings._dot.classList.toggle("show", ph === "ready" || ph === "available" || ph === "failed"); });
-  updaters.add(() => { const d = state.device; btn.c4._dot.classList.toggle("show", !!d && [lvl(d.temp, 70, 85), lvl(d.cpu, 75, 90), lvl(d.mem, 80, 92), lvl(100 - d.storage_free, 80, 92), voltColor(d.voltage)].includes("var(--red)")); });
+  updaters.add(tick(() => { const d = state.device; btn.c4._dot.classList.toggle("show", !!d && [lvl(d.temp, 70, 85), lvl(d.cpu, 75, 90), lvl(d.mem, 80, 92), lvl(100 - d.storage_free, 80, 92), voltColor(d.voltage)].includes("var(--red)")); }));
   // shrink while scrolling down, grow back when scrolling up or near the top
   const last = new WeakMap();
   document.addEventListener("scroll", (e) => {
@@ -518,10 +528,15 @@ function openSubPanel(sp, gates, enable, backText, readonly) {
   if (pushView(v, b.fns, null)) history.pushState({ depth: stack.length }, "", location.hash);
 }
 
+const CACHE_SUB = "settings from the last update";
 function statusCard() {
   const ring = h("div", { class: "ring" }); const main = h("div", { class: "st-main" }); const sub = h("div", { class: "st-sub" });
   const el = h("div", { class: "status" }, ring, h("div", {}, main, sub), h("div", { class: "live" }, h("span", { class: "dot" }), h("span", { class: "livetxt" }, "Live")));
   const upd = () => {
+    if (fromCache) { // the last data, maybe saved while driving: engaged/parked is unknown until the C4 answers
+      ring.style.background = "#8e8e93"; ring.innerHTML = ICONS.vehicle;
+      main.textContent = $("#banner").classList.contains("show") ? "C4 offline" : "Connecting…"; sub.textContent = CACHE_SUB; return;
+    }
     const eng = !!state.values.IsEngaged, off = !!state.values.IsOffroad;
     ring.style.background = eng ? "var(--green)" : off ? "#8e8e93" : "var(--accent)";
     ring.innerHTML = eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
@@ -537,8 +552,8 @@ function liveCard() {
   const spd = h("div", { class: "lv-spd" }), unit = h("div", { class: "lv-unit" }), set = h("div", { class: "lv-set" });
   const chips = h("div", { class: "lv-chips" }), alert = h("div", { class: "lv-alert", hidden: true });
   const el = h("div", { class: "lv", hidden: true }, h("div", { class: "lv-top" }, h("div", {}, spd, unit), set), chips, alert);
-  const upd = () => {
-    const L = state.live; el.hidden = !L; if (!L) return;
+  const upd = tick(() => {
+    const L = fromCache ? null : state.live; el.hidden = !L; if (!L) return; // no old speed/alert from the last data
     const metric = !!state.values.IsMetric;
     spd.textContent = Math.round(Math.max(0, L.speed) * (metric ? 3.6 : 2.23694)); unit.textContent = metric ? "km/h" : "mph";
     set.replaceChildren(h("div", { class: "lv-k" }, "SET"), h("div", { class: "lv-v" }, L.set_kph != null ? String(Math.round(metric ? L.set_kph : L.set_kph / 1.609344)) : "–"));
@@ -552,7 +567,7 @@ function liveCard() {
       alert.style.color = L.alert_status === "normal" ? "var(--text)" : "#fff";
       alert.replaceChildren(L.alert1, L.alert2 ? h("small", {}, L.alert2) : "");
     }
-  };
+  });
   return { el, upd };
 }
 
@@ -634,7 +649,8 @@ function driveTab() {
   let sig = "", placesBusy = false; const places = new Map(), tried = new Map(); // route -> "A to B" (needs a Konik/comma login + Mapbox token)
   const loadPlaces = async (ds) => {
     const c = cloud || {}, svc = c.login && c.login.konik ? "konik" : c.login && c.login.comma ? "comma" : null;
-    const want = ds.filter((d) => !places.has(d.route) && Date.now() - (tried.get(d.route) || 0) > 120000); if (!svc || !want.length || placesBusy) return;
+    // a drive still recording isn't in the cloud yet
+    const want = ds.filter((d) => !d.recording && !places.has(d.route) && Date.now() - (tried.get(d.route) || 0) > 120000); if (!svc || !want.length || placesBusy) return;
     want.forEach((d) => tried.set(d.route, Date.now())); // a drive not in the cloud yet (or a failed lookup) is asked again 2 min later
     placesBusy = true;
     try {
@@ -667,7 +683,8 @@ function driveTab() {
   };
   cloudListeners.add(drawDrives); drawDrives();
   refreshCloud(); refreshNet();
-  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshCloud(); }, 15000);
+  // drives + cloud status: shown on the Drive and C4 tabs only (the C4 scans every drive folder for it)
+  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1 && curTab !== "settings") refreshCloud(); }, 15000);
   if (!window.__netTimer) window.__netTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshNet(); }, 15000);
   const foot = h("div", { class: "foot" }); v.append(foot);
   fns.push(() => { foot.textContent = state.values.ParamsVersion != null ? "Updates live from your C4" : ""; });
@@ -724,7 +741,7 @@ function deviceTab() {
     locV.textContent = L ? (L.place || `${L.lat.toFixed(3)}, ${L.lng.toFixed(3)}`) : "No GPS fix";
     locD.textContent = L ? (state.live ? "Driving now · Maps ›" : `${ageText(L.age)} · Maps ›`) : "";
     if (L) loc.href = `https://maps.apple.com/?ll=${L.lat},${L.lng}&q=${encodeURIComponent("My C4")}`; else loc.removeAttribute("href"); };
-  fns.push(() => {
+  fns.push(tick(() => {
     const d = state.device;
     locUpd(); loc.hidden = !d;
     if (!d) { tiles.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "Waiting for the C4…")); return; }
@@ -739,7 +756,7 @@ function deviceTab() {
       tile(DI.fan, "Fan", `${d.fan}%`, d.fan, "var(--accent)"),
       tile(DI.power, "Power draw", `${d.power_w} W`, null, "var(--accent)"));
     note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
-  });
+  }));
   v.append(grid, note);
   // connections
   const ccard = h("div", { class: "card" });
@@ -1249,7 +1266,15 @@ function cloudView(svc) {
 // ---------- network ----------
 let net = null; const netListeners = new Set();
 const phoneTZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
-async function refreshNet() { try { net = await api(`/api/network${phoneTZ ? `?tz=${encodeURIComponent(phoneTZ)}` : ""}`); netListeners.forEach((f) => f()); } catch (e) {} }
+// full: with the usage history (the Network page); the tabs' rows only need today's
+async function refreshNet(full) {
+  try {
+    const q = [phoneTZ ? `tz=${encodeURIComponent(phoneTZ)}` : "", full ? "" : "usage=today"].filter(Boolean).join("&");
+    const r = await api(`/api/network${q ? "?" + q : ""}`);
+    if (!full && net && net.today === r.today) { r.usage = { ...net.usage, ...r.usage }; r.wifi_usage = { ...net.wifi_usage, ...r.wifi_usage }; } // keep the history already here
+    net = r; netListeners.forEach((f) => f());
+  } catch (e) {}
+}
 const WIFI_ICON = P('<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>');
 const CELL_ICON = P('<path d="M4 20v-3M9 20v-7M14 20V9M19 20V4"/>');
 function fmtB(b) { if (b == null || b < 0) return "–"; if (b < 1e6) return `${Math.round(b / 1e3)} KB`; if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`; return `${(b / 1e9).toFixed(2)} GB`; }
@@ -1418,7 +1443,7 @@ function networkView() {
     wifiCard.replaceChildren(...kids);
   };
   netListeners.add(render); render();
-  const loop = async () => { if (!v.isConnected) { netListeners.delete(render); return; } if (!document.hidden) await refreshNet(); setTimeout(loop, 3000); };
+  const loop = async () => { if (!v.isConnected) { netListeners.delete(render); return; } if (!document.hidden) await refreshNet(true); setTimeout(loop, 3000); };
   if (pushView(v, fns, "#/n/net")) loop(); else netListeners.delete(render);
 }
 
@@ -1444,11 +1469,11 @@ function devicePill() {
   const t = h("span", {}), vv = h("span", {});
   const el = h("button", { class: "dpill", "aria-label": "Device status" }, t, vv);
   el.addEventListener("click", () => showTab("c4"));
-  const upd = () => {
+  const upd = tick(() => {
     const d = state.device;
     t.replaceChildren(h("span", { html: DI.temp, style: `color:${lvl(d && d.temp, 70, 85)};display:flex` }), d ? `${d.temp}°` : "–");
     vv.replaceChildren(h("span", { html: DI.volt, style: `color:${voltColor(d && d.voltage)};display:flex` }), d && d.voltage != null ? `${d.voltage.toFixed(1)} V` : "–");
-  };
+  });
   return { el, upd };
 }
 
@@ -1486,9 +1511,9 @@ function logsView() {
 // ---------- Jetlink: the Jetson's own page, served by the C4 under /jetlink/ ----------
 const JET_ICON = P('<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>');
 let jet = null; const jetListeners = new Set(); let jetBusy = false, jetT = 0;
-async function loadJet(force) {
+async function loadJet(force, page) {
   if (jetBusy || (!force && Date.now() - jetT < 12000)) return; jetBusy = true;
-  try { jet = await api("/api/jetlink"); } catch (e) { jet = { error: netErr(e) ? "Couldn't reach your C4" : e.message }; }
+  try { jet = await api(page ? "/api/jetlink?page=1" : "/api/jetlink"); } catch (e) { jet = { error: netErr(e) ? "Couldn't reach your C4" : e.message }; }
   jetBusy = false; jetT = Date.now(); jetListeners.forEach((f) => f());
 }
 setInterval(() => { if (!document.hidden && curTab === "c4") loadJet(); }, 15000);
@@ -1544,8 +1569,8 @@ function jetlinkView() {
       h("div", { class: "group-desc" }, x.auth === "required" && !x.signed_in ? "Open Jetlink and sign in with its password once. The C4 keeps it, so you won't be asked again (signing out there makes the C4 forget it)."
         : "Models, speed test, settings, updates and logs. Settings, updates and model changes need the car parked."), ...holdPart(x));
   };
-  jetListeners.add(render); render(); loadJet(true);
-  const loop = () => { if (!v.isConnected) return jetListeners.delete(render); if (!document.hidden && stack[stack.length - 1].el === v) loadJet(true); setTimeout(loop, 5000); };
+  jetListeners.add(render); render(); loadJet(true, true);
+  const loop = () => { if (!v.isConnected) return jetListeners.delete(render); if (!document.hidden && stack[stack.length - 1].el === v) loadJet(true, true); setTimeout(loop, 5000); };
   if (pushView(v, [], "#/d/jetlink")) setTimeout(loop, 5000); else jetListeners.delete(render);
 }
 function jetlinkPage() {
@@ -1878,6 +1903,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
 
   let vsegs = [], curSeg = -1, filesSeg = -1, lastDraw = 0, stop = () => {};
   const data = new Map(), loading = new Set();
+  const vidTotal = () => (Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : vsegs.length * 60); // the playlist's real length (a short last minute)
   const segAt = (T) => { const i = Math.min(vsegs.length - 1, Math.max(0, Math.floor(T / 60))); return [vsegs[i], T - i * 60]; };
   const startOf = (seg) => Math.max(0, vsegs.indexOf(seg)) * 60;
   const load = async (seg) => {
@@ -2150,7 +2176,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     if (!vsegs.length) return;
     const [s0, t0] = segAt(vid.currentTime || 0); try { drawOverlay(s0, t0); } catch (e) {}
     const now = performance.now(); if (now - lastDraw < 100) return; lastDraw = now;
-    const T = vid.currentTime || 0, [seg, t] = segAt(T), total = vsegs.length * 60;
+    const T = vid.currentTime || 0, [seg, t] = segAt(T), total = vidTotal();
     if (seg !== curSeg) { curSeg = seg; segSel.value = String(seg); }
     load(seg); if (t > 45) load(vsegs[vsegs.indexOf(seg) + 1]); if (t < 10) load(vsegs[vsegs.indexOf(seg) - 1]);
     tLbl.textContent = `${mmss(T)} / ${mmss(total)} · segment ${seg}`; mapMark(T);
@@ -2158,7 +2184,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     playB.textContent = vid.paused ? "Play" : "Pause";
     render(seg, t);
   };
-  const seek = (T) => { vid.currentTime = Math.max(0, Math.min(vsegs.length * 60 - 0.5, T)); lastDraw = 0; };
+  const seek = (T) => { vid.currentTime = Math.max(0, Math.min(vidTotal() - 0.5, T)); lastDraw = 0; };
   scrub.addEventListener("input", () => seek(Number(scrub.value)));
   segSel.addEventListener("change", () => seek(startOf(Number(segSel.value))));
   prevB.addEventListener("click", () => { const i = vsegs.indexOf(curSeg); if (i > 0) seek(startOf(vsegs[i - 1])); });
@@ -2289,7 +2315,7 @@ async function offerLastPush() {
 let fromCache = false, cacheT = 0;
 function saveCache() {
   if (Date.now() - cacheT < 30000 || !schema) return; cacheT = Date.now();
-  try { localStorage.setItem("c4data", JSON.stringify({ schema, state, t: lastOk })); } catch (e) {}
+  try { localStorage.setItem("c4data", JSON.stringify({ schema, state: { ...state, live: null }, t: lastOk })); } catch (e) {}
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && online) { cacheT = 0; saveCache(); } if (document.hidden) saveSnap(); });
 // the Drive screen as it looks now: index.html draws it at the next cold open before this code has loaded
@@ -2297,6 +2323,10 @@ function saveSnap() {
   if (!tabs.drive || !schema) return;
   try {
     const v = tabs.drive.el.cloneNode(true); v.classList.remove("tabhide", "below", "anim"); v.removeAttribute("style"); // as a cold open shows it, not pushed aside by an open page
+    // what a cold open shows before the C4 answers (statusCard with fromCache): no old engaged state, speed or alert
+    const st = v.querySelector(".status");
+    if (st) { const r = st.querySelector(".ring"); r.style.background = "#8e8e93"; r.innerHTML = ICONS.vehicle; st.querySelector(".st-main").textContent = "Connecting…"; st.querySelector(".st-sub").textContent = CACHE_SUB; }
+    v.querySelectorAll(".lv").forEach((x) => { x.hidden = true; });
     const bar = $("#tabbar").cloneNode(true), tb = bar.querySelectorAll(".tab"); // Drive selected, as a cold open shows it
     tb.forEach((x, i) => x.classList.toggle("on", i === 0));
     localStorage.setItem("c4snap", JSON.stringify({ html: v.outerHTML, bar: bar.innerHTML, t: Date.now() }));

@@ -87,7 +87,7 @@ PHONE_CONFIRM = {
 }
 ENGAGED_STALE_S = 1.5
 IGNITION_STALE_S = 5.0
-CONTROLS_PERIOD_S = 0.1  # watch_controls wakes at most ~10x/s; carState/selfdriveState arrive at 100 Hz
+CONTROLS_PERIOD_S = 0.25  # watch_controls wakes at most ~4x/s (the phone polls at 1 Hz; engaged stays well inside ENGAGED_STALE_S)
 # cellular interfaces: never serve them (a carrier 10.x address is "private" too)
 CELLULAR_IFACE_PREFIXES = ("rmnet", "wwan", "ccmni", "rev_rmnet", "qmapmux")
 
@@ -500,7 +500,7 @@ def parked() -> bool:
 # ---------- cloud: Konik and comma connect ----------
 
 ONLINE_PING_S = 80.0  # athena pings about every minute
-DRIVES_TTL_S = 8.0
+DRIVES_TTL_S = 30.0  # parked: stat + xattr on every file of every drive (~0.1-0.2 s); upload progress every 30 s is enough
 DRIVES_TTL_ONROAD_S = 60.0  # stat + xattr on every file: rarer while driving
 _drives_cache: tuple[float, list] = (-1e9, [])
 
@@ -824,12 +824,67 @@ def local_playlist(route: str) -> str | None:
   if not segs:
     return None
   lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:61", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"]
-  for i, n in enumerate(sorted(segs)):
-    if i and n != sorted(segs)[i - 1] + 1:
+  segs.sort()
+  for i, n in enumerate(segs):
+    if i and n != segs[i - 1] + 1:
       lines.append("#EXT-X-DISCONTINUITY")  # a missing minute: the next file's timestamps jump
-    lines += ["#EXTINF:60.0,", f"/api/local/{route}--{n}/qcamera.ts"]
+    secs = _last_seg_seconds(os.path.join(root, f"{route}--{n}", "qcamera.ts")) if i == len(segs) - 1 else 60.0
+    lines += [f"#EXTINF:{'60.0' if secs == 60.0 else f'{secs:.3f}'},", f"/api/local/{route}--{n}/qcamera.ts"]
   lines.append("#EXT-X-ENDLIST")
   return "\n".join(lines) + "\n"
+
+
+def ts_duration(fp: str, chunk: int = 188 * 4096) -> float | None:
+  """Seconds of video in an MPEG-TS file, from the first and last video PES timestamps (90 kHz)."""
+  def pts_list(data: bytes) -> list[int]:
+    out, i = [], data.find(b"\x47")
+    while 0 <= i and i + 188 <= len(data):
+      if data[i] != 0x47:
+        i = data.find(b"\x47", i + 1)
+        continue
+      p = data[i:i + 188]
+      if p[1] & 0x40:  # payload unit start
+        afc, off = (p[3] >> 4) & 3, 4
+        if afc & 2:
+          off += 1 + p[4]
+        if afc & 1 and off + 14 <= 188 and p[off:off + 3] == b"\x00\x00\x01" and 0xE0 <= p[off + 3] <= 0xEF and p[off + 7] & 0x80:
+          b = p[off + 9:off + 14]
+          out.append(((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1)
+      i += 188
+    return out
+  try:
+    size = os.path.getsize(fp)
+    with open(fp, "rb") as f:
+      first = pts_list(f.read(chunk))
+      f.seek(max(0, size - chunk))
+      last = pts_list(f.read(chunk))
+  except OSError:
+    return None
+  if not first or not last:
+    return None
+  d = (max(last) - min(first)) % (1 << 33) / 90000
+  return d + 0.05 if 0 < d < 600 else None  # + one frame (20 fps)
+
+
+_ts_dur_cache: dict = {}  # path -> ((size, mtime_ns), seconds)
+
+
+def _last_seg_seconds(fp: str) -> float:
+  """A drive's last minute is cut short when the car turns off: its real length (other segments are 60 s)."""
+  try:
+    st = os.stat(fp)
+  except OSError:
+    return 60.0
+  key = (st.st_size, st.st_mtime_ns)
+  hit = _ts_dur_cache.get(fp)
+  if hit and hit[0] == key:
+    return hit[1]
+  d = ts_duration(fp)
+  secs = min(60.0, d) if d else 60.0
+  if len(_ts_dur_cache) > 200:
+    _ts_dur_cache.clear()
+  _ts_dur_cache[fp] = (key, secs)
+  return secs
 
 
 def local_segment_path(folder: str, name: str = "qcamera.ts") -> str | None:
@@ -1034,6 +1089,14 @@ USAGE: UsageMeter | None = None
 WIFI_USAGE: UsageMeter | None = None
 
 
+def _usage_days(meter: UsageMeter | None, today_only: bool) -> dict:
+  days = meter.days() if meter else {}
+  if today_only:
+    today = local_day()
+    return {today: days[today]} if today in days else {}
+  return days
+
+
 TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
 
 
@@ -1070,9 +1133,8 @@ def usage_loop(stop: threading.Event):
       USAGE.sample(tx, rx, driving, day, boot)
       USAGE.save()
       # Wi-Fi: wlan0 joined to a network; as the hotspot its bytes are phones' traffic, already in the SIM count
-      wl_state, wl_conn = _nm_devices().get("wlan0", ("", ""))
       wtx, wrx = _iface_bytes("wlan0")
-      WIFI_USAGE.sample(wtx, wrx, driving, day, boot, count=wl_state.startswith("connected") and wl_conn != "Hotspot")
+      WIFI_USAGE.sample(wtx, wrx, driving, day, boot, count=_wlan_is_station())
       WIFI_USAGE.save()
     except Exception:
       cloudlog.exception("settings_web.usage")
@@ -1081,6 +1143,16 @@ def usage_loop(stop: threading.Event):
 
 
 _nm_cache: tuple[float, dict] = (-1e9, {})
+
+
+def _wlan_is_station() -> bool:
+  """wlan0 joined to a network (not the hotspot), from what the C4 UI publishes (phone_bridge) instead of running nmcli every
+  10 s; nmcli only when the UI hasn't published it."""
+  st = params.get("SettingsWebNetStatus")
+  if isinstance(st, dict) and "active" in st:
+    return not (st.get("active") and st.get("on_station"))  # on_station: the hotspot runs on wlan0, its bytes are phones' traffic
+  wl_state, wl_conn = _nm_devices().get("wlan0", ("", ""))
+  return wl_state.startswith("connected") and wl_conn != "Hotspot"
 
 
 def _nm_devices() -> dict:
@@ -1110,7 +1182,8 @@ def _hotspot_clients(ifaces: tuple[str, ...]) -> int:
     return 0
 
 
-def network_state() -> dict:
+def network_state(today_only: bool = False) -> dict:
+  """today_only: just today's usage (the tabs' rows, every 15 s), not the 400-day history only the Network page charts."""
   ms = _modem_state()
   nm = _nm_devices()
   wl_state, wl_conn = nm.get("wlan0", ("", ""))
@@ -1127,8 +1200,8 @@ def network_state() -> dict:
     "wifi": {"connected": bool(ssid), "ssid": ssid, "tx": wtx, "rx": wrx},
     "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0,
                 "auto": params.get_bool("SettingsWebHotspotAuto")},
-    "usage": USAGE.days() if USAGE else {},
-    "wifi_usage": WIFI_USAGE.days() if WIFI_USAGE else {},
+    "usage": _usage_days(USAGE, today_only),
+    "wifi_usage": _usage_days(WIFI_USAGE, today_only),
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
     "today": local_day(),
     "offroad": params.get_bool("IsOffroad"),
@@ -1383,6 +1456,9 @@ def software_action(body: dict) -> tuple[bool, str]:
 
 
 _allowed_nets: list = []  # subnets of the C4's Wi-Fi / hotspot interfaces, kept by address_publisher
+_nets_t = -1e9  # monotonic time of the last refresh_networks()
+NETS_EVERY_S = 30.0  # address_publisher period; a phone on a network not seen yet triggers a refresh at once (client_allowed)
+NETS_RECHECK_S = 3.0
 
 
 def client_allowed(addr: str) -> bool:
@@ -1394,7 +1470,16 @@ def client_allowed(addr: str) -> bool:
     ip = ip.ipv4_mapped
   if ip.is_loopback:
     return True
-  return ip.is_private and any(ip in net for net in _allowed_nets)
+  if not ip.is_private:
+    return False
+  if any(ip in net for net in _allowed_nets):
+    return True
+  if time.monotonic() - _nets_t > NETS_RECHECK_S:  # the C4 may have joined a network since the last check
+    cur = refresh_networks()
+    if cur != params.get("SettingsWebAddress"):
+      params.put("SettingsWebAddress", cur)  # the address on the C4 screen, without waiting for address_publisher
+    return any(ip in net for net in _allowed_nets)
+  return False
 
 
 def host_allowed(host: str) -> bool:
@@ -2039,8 +2124,9 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/cloud":
         return self._json(HTTPStatus.OK, cloud_state())
       if path == "/api/network":
-        set_time_zone(parse_qs(urlsplit(self.path).query).get("tz", [""])[0])
-        return self._json(HTTPStatus.OK, network_state())
+        q = parse_qs(urlsplit(self.path).query)
+        set_time_zone(q.get("tz", [""])[0])
+        return self._json(HTTPStatus.OK, network_state(today_only=q.get("usage", [""])[0] == "today"))
       if path == "/api/vehicle":
         return self._json(HTTPStatus.OK, vehicle_state())
       if path == "/api/models":
@@ -2048,7 +2134,9 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/jetlink":
-        return self._json(HTTPStatus.OK, {**jetlink_web.JETLINK.status(), "hold": jetlink_web.HOLD.state(), "parked": parked()})
+        # the 254-host sweep only parked or from the Jetlink page, not every 15 s from the C4 tab while driving
+        pk, page = parked(), "page" in parse_qs(urlsplit(self.path).query)
+        return self._json(HTTPStatus.OK, {**jetlink_web.JETLINK.status(pk or page), "hold": jetlink_web.HOLD.state(), "parked": pk})
       if path == "/api/backup":
         if parse_qs(urlsplit(self.path).query).get("status"):
           return self._json(HTTPStatus.OK, backup_status())
@@ -2241,7 +2329,7 @@ def local_networks() -> list:
   """IPv4 interfaces of the C4 a phone can be on (Wi-Fi, hotspot, USB), never cellular."""
   nets = []
   try:
-    out = os.popen("ip -4 -o addr show 2>/dev/null").read()
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=3).stdout  # one process, no shell
     for line in out.splitlines():
       parts = line.split()
       if "inet" not in parts or len(parts) < 2:
@@ -2268,7 +2356,8 @@ def tailscale_ip() -> str:
 
 
 def refresh_networks() -> str:
-  global _allowed_nets
+  global _allowed_nets, _nets_t
+  _nets_t = time.monotonic()
   nets = local_networks()
   _allowed_nets = [n.network for n in nets]
   addrs = sorted(f"{n.ip}:{PORT}" for n in nets)
@@ -2283,7 +2372,7 @@ def address_publisher(stop: threading.Event):
     if cur != last:
       params.put("SettingsWebAddress", cur)
       last = cur
-    if stop.wait(5.0):
+    if stop.wait(NETS_EVERY_S):
       return
 
 
