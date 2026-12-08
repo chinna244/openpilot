@@ -281,7 +281,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 #ptr { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 6px); width: 30px; height: 30px; margin-left: -15px; border-radius: 50%;
   border: 3px solid var(--track); border-top-color: var(--accent); opacity: 0; z-index: 50; pointer-events: none; }
 #ptr.go { opacity: 1; animation: spin .7s linear infinite; }
-/* floating tab bar (iOS 26+ style): 3 tabs + search, shrinks while scrolling down */
+/* floating tab bar (iOS 26+ style): 4 tabs + search, shrinks while scrolling down */
 #tabbar { position: fixed; z-index: 30; left: calc(16px + env(safe-area-inset-left)); right: calc(16px + env(safe-area-inset-right));
   bottom: max(12px, calc(env(safe-area-inset-bottom) - 8px)); display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none;
   transition: transform .35s cubic-bezier(.32,.72,0,1), opacity .25s; }

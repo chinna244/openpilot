@@ -405,8 +405,9 @@ function showTab(id) {
 let tabUI = () => {};
 function buildTabBar() {
   const GEAR = P('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>');
+  const PULSE = P('<path d="M3 12h4l3-8 4 16 3-8h4"/>');
   const bar = $("#tabbar"), wrap = h("div", { class: "tabs glass" }), btn = {};
-  for (const [id, label, icon] of [["drive", "Drive", h("span", { class: "ti", html: ICONS.steering })], ["settings", "Settings", h("span", { class: "ti", html: GEAR })], ["c4", "C4", h("span", { class: "ti c4m" })]]) {
+  for (const [id, label, icon] of [["drive", "Drive", h("span", { class: "ti", html: ICONS.steering })], ["settings", "Settings", h("span", { class: "ti", html: GEAR })], ["c4", "C4", h("span", { class: "ti c4m" })], ["health", "Health", h("span", { class: "ti", html: PULSE })]]) {
     const dot = h("i", { class: "tdot" });
     btn[id] = h("button", { class: "tab", "aria-label": label }, icon, h("span", { class: "tl" }, label), dot); btn[id]._dot = dot;
     btn[id].addEventListener("click", () => { if (bar.classList.contains("mini")) { bar.classList.remove("mini"); if (id === curTab) return; } showTab(id); });
@@ -417,9 +418,9 @@ function buildTabBar() {
   bar.replaceChildren(wrap, srch);
   tabUI = () => { for (const [id, b] of Object.entries(btn)) b.classList.toggle("on", id === curTab); };
   tabUI();
-  // badges: Settings = software update waiting, C4 = a health value in the red
+  // badges: Settings = software update waiting, Health = a health value in the red
   swListeners.add(() => { const ph = swPhase(sw); btn.settings._dot.classList.toggle("show", ph === "ready" || ph === "available" || ph === "failed"); });
-  updaters.add(tick(() => { const d = state.device; btn.c4._dot.classList.toggle("show", !!d && [lvl(d.temp, 70, 85), lvl(d.cpu, 75, 90), lvl(d.mem, 80, 92), lvl(100 - d.storage_free, 80, 92), voltColor(d.voltage)].includes("var(--red)")); }));
+  updaters.add(tick(() => { const d = state.device; btn.health._dot.classList.toggle("show", !!d && [lvl(d.temp, 70, 85), lvl(d.cpu, 75, 90), lvl(d.mem, 80, 92), lvl(100 - d.storage_free, 80, 92), voltColor(d.voltage)].includes("var(--red)")); }));
   // shrink while scrolling down, grow back when scrolling up or near the top
   const last = new WeakMap();
   document.addEventListener("scroll", (e) => {
@@ -684,7 +685,7 @@ function driveTab() {
   cloudListeners.add(drawDrives); drawDrives();
   refreshCloud(); refreshNet();
   // drives + cloud status: shown on the Drive and C4 tabs only (the C4 scans every drive folder for it)
-  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1 && curTab !== "settings") refreshCloud(); }, 15000);
+  if (!window.__cloudTimer) window.__cloudTimer = setInterval(() => { if (!document.hidden && stack.length === 1 && (curTab === "drive" || curTab === "c4")) refreshCloud(); }, 15000);
   if (!window.__netTimer) window.__netTimer = setInterval(() => { if (!document.hidden && stack.length === 1) refreshNet(); }, 15000);
   const foot = h("div", { class: "foot" }); v.append(foot);
   fns.push(() => { foot.textContent = state.values.ParamsVersion != null ? "Updates live from your C4" : ""; });
@@ -725,8 +726,8 @@ function settingsTab() {
   return { v, fns };
 }
 
-function deviceTab() {
-  const v = rootView("C4", h("h1", {}, h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo" })));
+function healthTab() { // the C4's live health: tiles (Car battery opens its 48 h chart) and where it is
+  const v = rootView("Health");
   const fns = [];
   const grid = h("div", { class: "tiles" });
   const note = h("div", { class: "sdesc", style: "margin-top:10px;text-align:center;color:var(--sub);font-size:13px" });
@@ -759,6 +760,12 @@ function deviceTab() {
     note.textContent = `Thermal: ${thermal || "–"} · Ignition ${d.ignition ? "on" : "off"} · live`;
   }));
   v.append(grid, note);
+  return { v, fns };
+}
+
+function deviceTab() {
+  const v = rootView("C4", h("h1", {}, h("img", { src: "/c4.png", alt: "comma 4", class: "c4logo" })));
+  const fns = [];
   // connections
   const ccard = h("div", { class: "card" });
   { const n = navRowEl(WIFI_ICON, "#0a84ff", "Network", networkView); ccard.append(n.r);
@@ -826,8 +833,8 @@ function searchView() {
     ["Offroad mode", "C4", "off road parked stop openpilot", onC4("Offroad mode")],
     ["Restart C4", "C4", "reboot restart", onC4()],
     ["Power off", "C4", "shutdown turn off shut down", onC4()],
-    ["Device health", "C4", "temperature cpu gpu memory storage fan voltage supply power", onC4()],
-    ["Location", "C4", "location gps where map maps position place", onC4()],
+    ["Device health", "Health", "temperature cpu gpu memory storage fan voltage supply power battery", () => showTab("health")],
+    ["Location", "Health", "location gps where map maps position place", () => showTab("health")],
     ["Recent drives", "Drive", "drives recordings video play recent", () => showTab("drive")],
     ["Backup & Restore", "C4", "backup restore save settings export import reflash file", backupView],
     ["Settings History", "C4", "history changes undo log changed recent settings", historyView],
@@ -1469,7 +1476,7 @@ const voltColor = (v) => (v == null || v < 7 ? "var(--sub)" : v < 11.8 ? "var(--
 function devicePill() {
   const t = h("span", {}), vv = h("span", {});
   const el = h("button", { class: "dpill", "aria-label": "Device status" }, t, vv);
-  el.addEventListener("click", () => showTab("c4"));
+  el.addEventListener("click", () => showTab("health"));
   const upd = tick(() => {
     const d = state.device;
     t.replaceChildren(h("span", { html: DI.temp, style: `color:${lvl(d && d.temp, 70, 85)};display:flex` }), d ? `${d.temp}°` : "–");
@@ -2414,12 +2421,12 @@ async function boot() {
   const deep = location.hash || "";
   if (deep) lastLink = { hash: deep, at: Date.now() }; // opened by a tap with the app closed: not opened again below
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
-  for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab]]) {
+  for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab], ["health", healthTab]]) {
     const t = make(); tabs[id] = { el: t.v }; st.append(t.v); t.fns.forEach((f) => { updaters.add(f); f(null); });
   }
   const m = deep.match(/^#\/(p|v|c|n|x|d)\/(\w+)/);
   let first = null; try { first = sessionStorage.getItem("tab"); } catch (e) {}
-  if (!first) first = !m ? "drive" : "cnd".includes(m[1]) ? "c4" : "settings";
+  if (!first) first = !m ? "drive" : m[1] === "d" && m[2] === "battery" ? "health" : "cnd".includes(m[1]) ? "c4" : "settings";
   curTab = tabs[first] ? first : "drive"; tabs[curTab].el.classList.remove("tabhide"); stack.push({ el: tabs[curTab].el, fns: [] });
   buildTabBar();
   if (fromCache && !quick) setOnline(false);
