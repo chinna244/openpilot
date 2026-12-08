@@ -1,5 +1,6 @@
 // Shows the notifications the C4 sends (settings_web/push.py), and keeps the last page that loaded so the app
-// still opens (with its last data, see index.html) when the C4 can't be reached. The page always loads live when it can.
+// opens at once (with its last data, see index.html): the kept page is shown right away and replaced in the background;
+// the page reloads itself with ?fresh (network first) when the C4 has a newer version of it.
 const CACHE = "c4-shell-v1", KEEP = ["/", "/c4.png", "/icon.png", "/manifest.json"];
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
@@ -7,7 +8,7 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin) return;
-  const nav = req.mode === "navigate", path = url.pathname === "/index.html" ? "/" : url.pathname;
+  const nav = req.mode === "navigate", path = url.pathname === "/index.html" ? "/" : url.pathname, fresh = url.searchParams.has("fresh");
   if (!KEEP.includes(path)) return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
@@ -16,12 +17,16 @@ self.addEventListener("fetch", (e) => {
       if (r.ok && !r.redirected && (path !== "/" || (await r.clone().text()).includes("<title>C4 Settings</title>"))) { try { await cache.put(path, r.clone()); } catch (err) {} }
       return r;
     });
+    try { e.waitUntil(net.catch(() => {})); } catch (err) {} // the kept copy is refreshed even when the page was answered without it
     const kept = async () => {
       const c = await cache.match(path); if (!c) return null;
       if (path !== "/") return c;
-      const html = (await c.text()).replace("<html lang=\"en\">", "<html lang=\"en\" data-kept=\"1\">"); // tells the page it may be old
+      const ver = (c.headers.get("X-C4-UI") || "1").replace(/[^\w.-]/g, ""); // the page's version, "1" if kept before it was sent
+      const html = (await c.text()).replace("<html lang=\"en\">", `<html lang="en" data-kept="${ver}">`); // tells the page it may be old
       return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     };
+    // the app opens at once from the kept page; the C4's copy replaces it in the background (was up to 5 s of black screen)
+    if (nav && path === "/" && !fresh) { const k = await kept(); if (k) return k; }
     try {
       const r = await Promise.race([net, new Promise((_, no) => setTimeout(() => no(new Error("slow")), nav ? 5000 : 8000))]);
       if (r.status >= 502 && r.status <= 504) return (await kept()) || r; // proxy says the C4 is offline

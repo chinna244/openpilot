@@ -441,6 +441,8 @@ function titleOf(item) {
 async function api(path, body) {
   const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) } : { headers: { "X-C4": "1" } };
   const r = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout((path.startsWith("/api/drives") || path.startsWith("/api/timeline") || path.startsWith("/api/segdata")) ? 25000 : path.startsWith("/api/jetlink") ? 15000 : path.startsWith("/api/logs") ? 10000 : body ? 6000 : 4000) : undefined, ...opt });
+  // signed out at the proxy: its login page answers instead of the C4 (the kept page would otherwise just say offline)
+  if (r.redirected && !(r.headers.get("Content-Type") || "").includes("json")) { location.replace("/?fresh=1"); throw new Error("Sign in again"); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error || `Error ${r.status}`); e.data = j; throw e; }
   return j;
@@ -451,7 +453,8 @@ function setOnline(v) {
   if (v) {
     if (fromCache) { // back from the last data: get the C4's settings list before saving it again
       fromCache = false; cacheT = Date.now(); $("#banner").textContent = "Reconnecting to your C4…";
-      api("/api/schema").then((sc) => { if (JSON.stringify(sc) !== JSON.stringify(schema)) { schema = sc; cacheT = 0; saveCache(); location.reload(); } }, () => { cacheT = 0; });
+      const same = (a, b) => JSON.stringify({ ...a, generated_at: 0 }) === JSON.stringify({ ...b, generated_at: 0 }); // generated_at changes on every call
+      api("/api/schema").then((sc) => { if (!same(sc, schema)) { schema = sc; cacheT = 0; saveCache(); location.reload(); } }, () => { cacheT = 0; });
     }
     saveCache();
   }
@@ -464,16 +467,17 @@ const busyUI = () => $("#sheet").classList.contains("show") || ["INPUT", "TEXTAR
 function checkVersion(v) {
   if (!v) return;
   if (uiVersion === null) {
-    // a page the app kept on the phone (sw.js) is the last one that loaded live: reload if the C4 has a newer one
-    let kept = null;
+    // a page the app kept on the phone (sw.js) says its version (or "1": kept before it did, then the last live one): reload if the C4 has a newer one
+    const k = document.documentElement.dataset.kept; let mine = v;
     try {
-      kept = document.documentElement.dataset.kept ? localStorage.getItem("c4ui") : null;
-      if (!kept) localStorage.setItem("c4ui", v);
-      else if (kept !== v) { if (sessionStorage.getItem("c4kr") === v) kept = null; else sessionStorage.setItem("c4kr", v); } // one reload per version: no loop on a slow link
+      if (k) mine = k !== "1" ? k : localStorage.getItem("c4ui") || v;
+      else localStorage.setItem("c4ui", v);
+      if (mine !== v) { if (sessionStorage.getItem("c4kr") === v) mine = v; else sessionStorage.setItem("c4kr", v); } // one reload per version: no loop on a slow link
     } catch (e) {}
-    uiVersion = kept || v;
+    uiVersion = mine;
   }
-  if (v !== uiVersion && !busyUI()) location.reload();
+  // fresh: sw.js loads the C4's page, not the kept one; a link opened in the last minute (a tap, #/drive/...) opens again
+  if (v !== uiVersion && !busyUI()) location.replace("/?fresh=1" + (lastLink.hash && Date.now() - lastLink.at < 60000 ? lastLink.hash : ""));
 }
 (() => {
   const PULL = 80; let y0 = null, dy = 0;
@@ -488,7 +492,7 @@ function checkVersion(v) {
   document.addEventListener("touchend", () => {
     if (y0 === null) return; y0 = null;
     const ptr = $("#ptr");
-    if (dy >= PULL) { ptr.style.transform = "translateY(30px)"; ptr.classList.add("go"); setTimeout(() => location.reload(), 250); }
+    if (dy >= PULL) { ptr.style.transform = "translateY(30px)"; ptr.classList.add("go"); setTimeout(() => location.replace("/?fresh=1"), 250); }
     else { ptr.style.opacity = 0; ptr.style.transform = ""; }
   }, { passive: true });
 })();
@@ -2616,9 +2620,16 @@ document.addEventListener("visibilitychange", () => { if (document.hidden && onl
 function loadCache() { try { const c = JSON.parse(localStorage.getItem("c4data")); return c && c.schema && c.state ? c : null; } catch (e) { return null; } }
 
 async function boot() {
-  const st = $("#stack"); st.replaceChildren(h("div", { class: "view", style: "padding-top:calc(env(safe-area-inset-top) + 60px)" },
+  const st = $("#stack");
+  // opens at once with the last data; the first poll brings the live state (setOnline reloads if the settings list changed)
+  const quick = loadCache();
+  if (quick) { schema = quick.schema; state = quick.state; fromCache = true; online = false; }
+  else st.replaceChildren(h("div", { class: "view", style: "padding-top:calc(env(safe-area-inset-top) + 60px)" },
     h("h1", {}, "C4"), ...Array.from({ length: 7 }, () => h("div", { class: "skeleton" }))));
-  try {
+  if (quick) {
+    const c = quick, shown = () => { if (fromCache) { $("#banner").textContent = c.t ? `Your C4 is offline · last update ${ageText((Date.now() - c.t) / 1000)}` : "Your C4 is offline · showing its last data"; setTimeout(shown, 30000); } };
+    shown(); // the banner itself shows only once a poll fails
+  } else try {
     const [sc, s] = await Promise.all([api("/api/schema"), api("/api/state")]);
     schema = sc; state = s; setOnline(true); cacheT = 0; saveCache();
   } catch (e) {
@@ -2643,7 +2654,7 @@ async function boot() {
   if (!first) first = !m ? "drive" : "cnd".includes(m[1]) ? "c4" : "settings";
   curTab = tabs[first] ? first : "drive"; tabs[curTab].el.classList.remove("tabhide"); stack.push({ el: tabs[curTab].el, fns: [] });
   buildTabBar();
-  if (fromCache) setOnline(false);
+  if (fromCache && !quick) setOnline(false);
   history.replaceState({ depth: 1 }, "", location.pathname);
   // restore deep link
   if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }

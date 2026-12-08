@@ -2012,7 +2012,9 @@ class Handler(BaseHTTPRequestHandler):
       body = static_file(name, gz)
       if body is None:
         return self._send(HTTPStatus.NOT_FOUND, b"missing", "text/plain")
-      return self._send(HTTPStatus.OK, body, ctype, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"} if gz else {"Vary": "Accept-Encoding"})
+      extra = {"X-C4-UI": ui_version()} if name == "index.html" else {}  # the phone keeps the page (sw.js) and checks it against state "ui"
+      return self._send(HTTPStatus.OK, body, ctype, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding", **extra} if gz else
+                        {"Vary": "Accept-Encoding", **extra})
     if path == jetlink_web.PREFIX:
       return self._send(HTTPStatus.FOUND, b"", "text/plain", {"Location": jetlink_web.PREFIX + "/"})
     if path.startswith(jetlink_web.PREFIX + "/"):

@@ -262,8 +262,9 @@ class TestSettingsWeb(OpenpilotTestCase):
           raw = resp.read()
           assert resp.headers.get("Content-Encoding") == enc and (gzip.decompress(raw) if enc else raw) == plain
           assert enc is None or len(raw) < len(plain) / 2
+          assert resp.headers.get("X-C4-UI") == sw.ui_version() == st["ui"]  # the kept copy on the phone knows its version (sw.js)
       with urllib.request.urlopen(urllib.request.Request(base + "/icon.png", headers={"Accept-Encoding": "gzip"})) as resp:
-        assert resp.headers.get("Content-Encoding") is None and resp.read()[:4] == b"\x89PNG"
+        assert resp.headers.get("Content-Encoding") is None and resp.read()[:4] == b"\x89PNG" and resp.headers.get("X-C4-UI") is None
       # drive page data: checked names, parked only
       assert req("/api/segdata?route=../x&seg=1")[0] == 400 and req("/api/segdata?route=0000000b--1234567890&seg=-1")[0] == 400
       assert req("/api/segdata?route=0000000b--1234567890&seg=1")[0] == 404 and req("/api/segdata?route=0000000b--1234567890")[0] == 404
