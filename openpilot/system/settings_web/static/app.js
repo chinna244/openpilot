@@ -131,7 +131,7 @@ function setOnline(v) {
       fromCache = false; cacheT = Date.now(); $("#banner").textContent = "Reconnecting to your C4…";
       // only a changed settings list needs a reload; these fields change while the C4 runs (model switch, every call)
       const shape = (x) => JSON.stringify({ ...x, generated_at: 0, capabilities: 0, default_big_model: 0, chestnut_active: 0 });
-      api("/api/schema").then((sc) => { const re = shape(sc) !== shape(schema); schema = sc; cacheT = 0; saveCache(); if (re) location.reload(); }, () => { cacheT = 0; });
+      api("/api/schema").then((sc) => { const re = shape(sc) !== shape(schema); schema = sc; cacheT = 0; saveCache(); if (re) location.replace(freshHere(false)); }, () => { cacheT = 0; });
     }
     saveCache();
   }
@@ -456,6 +456,10 @@ function buildTabBar() {
   document.addEventListener("focusout", () => setTimeout(() => { if (!["INPUT", "TEXTAREA"].includes((document.activeElement || {}).tagName)) bar.classList.remove("kb"); }, 50));
 }
 let lastPush = -1e9;
+// iPhone Home Screen app: iOS's own edge swipe goes back through history (any entry before this one, even an older load's:
+// a full reload, black screen). With one entry per load it has nowhere to go, so pages never get one; Back and our swipe close them.
+const IOS_APP = navigator.standalone === true;
+let lastPop = -1e9, lastBack = -1e9, swiping = false, ignorePopUntil = 0, baseLen = 1;
 function pushView(v, fns, route) {
   if (performance.now() - lastPush < 450) return false; // double tap
   lastPush = performance.now();
@@ -467,7 +471,7 @@ function pushView(v, fns, route) {
     v.classList.add("anim"); v.classList.remove("off");
     if (prev) { prev.el.classList.add("anim", "below"); }
   }));
-  if (route) {
+  if (route && !IOS_APP) {
     if (!history.state) history.replaceState({ depth: stack.length - 1 }, ""); // a link entry the phone left without a state is never mistaken for a new one on Back
     history.pushState({ depth: stack.length }, "", route);
   }
@@ -475,7 +479,7 @@ function pushView(v, fns, route) {
 }
 function popView(animated = true) {
   if (stack.length <= 1) return;
-  const top = stack.pop(), prev = stack[stack.length - 1];
+  const top = stack.pop(), prev = stack[stack.length - 1]; lastPop = performance.now();
   if (top.el.contains(document.activeElement)) document.activeElement.blur(); // iPhone sends no focusout for a removed field: the tab bar would stay hidden
   top.fns.forEach((f) => updaters.delete(f));
   const done = () => top.el.remove();
@@ -488,23 +492,40 @@ function popView(animated = true) {
 // itself (a reload's or a notification's page) was skipped (Back from a page over it landed two pages down) and the entry a
 // reload left was too (Back left this load: a full reload). The entries the app pushes are only for a browser's own Back.
 function syncEntry() { // the current entry becomes the page now on top (a reload opens it again)
+  if (IOS_APP) return; // its one entry stays "/" (a link to any page is then always a change)
   let route = "";
   for (let i = stack.length - 1; i > 0 && !route; i--) route = stack[i].route || "";
   history.replaceState({ depth: stack.length }, "", route || location.pathname);
 }
-function goBack() { if (stack.length > 1) { popView(); syncEntry(); } }
+function goBack() {
+  if (stack.length <= 1 || performance.now() - Math.max(lastPop, lastBack) < 350) return; // double tap: one page
+  lastBack = performance.now();
+  popView(); syncEntry();
+}
 // Every entry the app makes has a state (boot's replaceState marks the first one), so an entry without one is the phone opening a
 // notification's link in the running app (push.py declarative navigate): open its page on top, don't treat it as Back.
 function linkNavigated() {
   if (history.state || !location.hash || !schema) return false;
-  history.replaceState({ depth: stack.length }, "");
-  pageTrace("navigate", location.hash);
-  if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (notificationclick)
+  const hash = location.hash;
+  if (IOS_APP) { // step back off the entry the link added (to this load's own one), so iOS's swipe still has nowhere to go
+    const added = history.length > baseLen;
+    history.replaceState(added ? { fwd: 1 } : { depth: 1 }, "", location.pathname);
+    if (added) { ignorePopUntil = Date.now() + 1500; history.back(); try { sessionStorage.setItem("c4fwd", "1"); } catch (e) {} } // a replace reload keeps the forward entry: boot counts it out
+  } else history.replaceState({ depth: stack.length }, "", location.pathname); // the page it opens pushes its own
+  pageTrace("navigate", hash);
+  if (!(lastLink.hash === hash && Date.now() - lastLink.at < 60000)) openLink(hash); // not twice (notificationclick)
   return true;
 }
 // a browser's own Back or Forward (not the app's: goBack): close the pages above the entry it landed on
 window.addEventListener("popstate", (e) => {
   if (linkNavigated()) return;
+  if (IOS_APP) {
+    if (Date.now() < ignorePopUntil) { ignorePopUntil = 0; return; } // our own step off a link's entry
+    if (history.state && history.state.fwd) { ignorePopUntil = Date.now() + 1500; history.back(); return; } // Forward onto it
+    // iOS's swipe to an entry left from before (an older build's, a Jetlink frame's): one page, never two with our own swipe
+    if (!swiping && performance.now() - lastPop > 800) { closeSheet(); goBack(); }
+    return;
+  }
   const st = e.state || history.state; // a link to the URL already shown: no state on the event, the entry keeps its own
   const d = (st && st.depth) || 1;
   closeSheet(); while (stack.length > d) popView();
@@ -513,6 +534,9 @@ window.addEventListener("hashchange", linkNavigated); // in case the phone sends
 
 (() => { // iOS-style edge swipe back
   let x0 = null, y0 = 0, dx = 0, top = null, prev = null, decided = false;
+  if (!IOS_APP) return; // a browser's own swipe steps the entries pages push
+  const reset = () => { if (top) { top.classList.add("anim"); prev.classList.add("anim"); top.style.transform = ""; prev.style.transform = ""; prev.style.filter = ""; } };
+  document.addEventListener("touchcancel", () => { if (x0 !== null && decided) reset(); x0 = null; swiping = false; }); // iOS took the touch
   document.addEventListener("touchstart", (e) => {
     if (stack.length < 2 || $("#sheet").classList.contains("show")) return;
     const t = e.touches[0]; if (t.clientX > 28) return;
@@ -520,16 +544,16 @@ window.addEventListener("hashchange", linkNavigated); // in case the phone sends
   }, { passive: true });
   document.addEventListener("touchmove", (e) => {
     if (x0 === null) return; const t = e.touches[0]; dx = Math.max(0, t.clientX - x0);
-    if (!decided) { if (Math.abs(t.clientY - y0) > 12 && Math.abs(t.clientY - y0) > dx) { x0 = null; return; } if (dx > 8) decided = true; else return; }
+    if (!decided) { if (Math.abs(t.clientY - y0) > 12 && Math.abs(t.clientY - y0) > dx) { x0 = null; return; } if (dx > 8) decided = swiping = true; else return; }
     const w = innerWidth, p = Math.min(1, dx / w);
     top.classList.remove("anim"); prev.classList.remove("anim");
     top.style.transform = `translateX(${dx}px)`; prev.style.transform = `translateX(${-28 * (1 - p)}%)`; prev.style.filter = `brightness(${0.92 + 0.08 * p})`;
   }, { passive: true });
   document.addEventListener("touchend", () => {
-    if (x0 === null) return; x0 = null; if (!decided) return;
-    top.classList.add("anim"); prev.classList.add("anim");
-    top.style.transform = ""; prev.style.transform = ""; prev.style.filter = "";
-    if (dx > innerWidth * 0.33) { top.classList.add("off"); prev.classList.remove("below"); popView(false); syncEntry(); }
+    if (x0 === null) return; x0 = null; swiping = false; if (!decided) return;
+    reset();
+    if (stack[stack.length - 1].el !== top || stack.length < 2) return; // already closed (a Back during the swipe)
+    if (dx > innerWidth * 0.33) { top.classList.add("off"); prev.classList.remove("below"); popView(false); }
   });
 })();
 
@@ -581,7 +605,7 @@ function openSubPanel(sp, gates, enable, backText, readonly) {
   v.append(h("h1", {}, sp.label));
   const b = sectionBlock({ items: sp.items || [], enablement: enable }, [...gates, sp.trigger_condition ? [sp.trigger_condition] : []], sp.label, readonly);
   v.append(b.el);
-  if (pushView(v, b.fns, null)) history.pushState({ depth: stack.length }, "", location.hash);
+  if (pushView(v, b.fns, null) && !IOS_APP) history.pushState({ depth: stack.length }, "", location.hash);
 }
 
 const CACHE_SUB = "settings from the last update";
@@ -1873,7 +1897,7 @@ function batteryView() { // car battery over the last 48 h, with the voltage the
     const items = ["CustomShutdownVoltage", "MaxTimeOffroad"].map(findItem).filter(Boolean);
     const rv = makeView("Turns Itself Off", "Car Battery"); rv.append(h("h1", {}, "Turns Itself Off"));
     const b = sectionBlock({ items, description: "While parked, the C4 turns itself off at whichever comes first. Also in Settings › Device." }, [], "Car Battery", false); rv.append(b.el);
-    if (pushView(rv, b.fns, null)) history.pushState({ depth: stack.length }, "", location.hash);
+    if (pushView(rv, b.fns, null) && !IOS_APP) history.pushState({ depth: stack.length }, "", location.hash);
   });
   const rulesUpd = () => {
     const volts = parseFloat(val("CustomShutdownVoltage") ?? 11.8), mins = parseInt(val("MaxTimeOffroad") ?? 1800, 10), parts = [];
@@ -2521,6 +2545,11 @@ async function boot() {
   buildTabBar();
   if (fromCache && !quick) setOnline(false);
   history.replaceState({ depth: 1 }, "", location.pathname);
+  let fwd = false; try { fwd = !!sessionStorage.getItem("c4fwd"); } catch (e) {}
+  // that forward entry is the older load's (a Forward swipe onto it would load it): replaced by one of this load, which popstate steps off
+  if (IOS_APP && fwd) { history.pushState({ fwd: 1 }, "", location.pathname); ignorePopUntil = Date.now() + 1500; history.back(); }
+  baseLen = Math.max(1, history.length - (IOS_APP && fwd ? 1 : 0)); // a link's forward entry left (linkNavigated): the next link replaces it, not adds
+  if (IOS_APP && baseLen > 1) pageTrace("histlen", String(baseLen)); // > 1: entries from before (force-close once)
   // restore deep link
   if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
