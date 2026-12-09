@@ -44,6 +44,7 @@ STATIC_FILES = {
   "/app.js": ("app.js", "text/javascript"),  # the app's code; index.html loads it as /app.js?v=<ui_version>
   "/manifest.json": ("manifest.json", "application/manifest+json"),
   "/icon.png": ("icon.png", "image/png"),
+  "/icon-maskable.png": ("icon-maskable.png", "image/png"),  # black full-bleed icon for Android (Chrome shapes it, no white plate)
   "/launch.png": ("launch.png", "image/png"),  # iPhone 16 Pro Max launch screen (dark, tab bar only), shown by iOS while the app starts
   "/c4.png": ("c4.png", "image/png"),  # comma 4 device icon (selfdrive/assets/icons_mici/settings/device_icon.png)
   "/hls.min.js": ("hls.min.js", "text/javascript"),  # hls.js 1.5.13 (Apache-2.0), for browsers without native HLS
