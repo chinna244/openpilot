@@ -552,7 +552,7 @@ class TestExtras(OpenpilotTestCase):
 
   def test_shutdown_notice_pushed_once_then_acked(self, monkeypatch):
     calls = []
-    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body)) or 1)
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body, kw.get("urgent"))) or 1)
 
     class Stop:  # runs the loop `n` times
       def __init__(self, n): self.n = n
@@ -569,7 +569,7 @@ class TestExtras(OpenpilotTestCase):
     monkeypatch.setattr(sw.PUSH, "has_subs", lambda: True)
     self.params.put("ShutdownNotice", {"id": "b", "reason": "car battery 11.9 V (limit 12.0 V)"}, block=True)
     sw.shutdown_notice_loop(Stop(3))  # the same notice is pushed once
-    assert calls == [("problem", "C4 shutting down", "Shutting down now: car battery 11.9 V (limit 12.0 V).")]
+    assert calls == [("problem", "C4 shutting down", "Shutting down now: car battery 11.9 V (limit 12.0 V).", True)]  # urgent: even in backoff
     assert self.params.get("ShutdownNoticeSent") == "b" and self.params.get("ShutdownNotice") is None
 
     monkeypatch.setattr(sw.PUSH, "send", lambda *a, **kw: 0)  # a push that fails still lets the power-off go
@@ -729,6 +729,11 @@ class TestExtras(OpenpilotTestCase):
     assert not sw.push_action({"action": "test", "endpoint": sub["endpoint"]}, "")[0] and len(posts) == 2  # a Test always tries
     n, nxt = sw.PUSH._backoff[sub["endpoint"]]
     assert n == 2 and nxt - sw.time.monotonic() > 50
+    assert sw.PUSH.send("problem", "x", "y", urgent=True) == 0 and len(posts) == 3  # the shutdown notice: tried even while waiting
+    ok = {**self._phone(), "endpoint": "https://web.push.apple.com/OK"}  # a working phone subscribed after the failing one
+    assert sw.push_action({"action": "subscribe", "sub": ok}, "https://comma4.duckdns.org")[0]
+    sw.PUSH.send("problem", "x", "y", urgent=True)
+    assert posts[-2:] == [ok["endpoint"], sub["endpoint"]]  # it goes first: a slow failing phone can't use up hardwared's wait
 
   def test_notifier_retries_failed_sends(self, monkeypatch):
     ok = [0]

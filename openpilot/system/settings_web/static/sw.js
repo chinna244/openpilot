@@ -73,8 +73,8 @@ const trace = (ev, url) => fetch("/api/push", { method: "POST", credentials: "sa
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }
-  // navigate: the phone opens the link itself on a tap (no notificationclick then): iOS never sends notificationclick to an
-  // app that is open in the background (WebKit bug 282935). Phones that don't know it ignore it and use notificationclick.
+  // pushes this worker shows (browsers without declarative push; iOS 18.4+ shows them itself): navigate is passed for browsers
+  // that follow it (iOS ignores it here), the others send notificationclick below.
   const url = new URL(d.url || "/", self.location.origin).href, tag = d.tag || "c4";
   // a declarative push (push.py push_payload) iOS 18.4+ shows itself without this worker and opens on a tap. If a browser
   // does hand one here with its own notification (e.notification), it is left as is: our copy's tap iOS can drop
@@ -134,7 +134,7 @@ self.addEventListener("notificationclick", (e) => {
   e.waitUntil((async () => {
     trace("click", url);
     const hash = new URL(url).hash, t = Date.now();
-    // also left where the page looks when it comes back (index.html takeOpen): iOS can drop the message to a
+    // also left where the page looks when it comes back (app.js takeOpen): iOS can drop the message to a
     // suspended app, or list one it already closed, which then reopens at / without the link
     try { await (await caches.open("c4-open")).put("/__open", new Response(JSON.stringify({ hash, t }))); } catch (err) {}
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

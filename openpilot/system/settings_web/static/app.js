@@ -154,8 +154,20 @@ function checkVersion(v) {
     } catch (e) {}
     uiVersion = mine;
   }
-  // fresh: sw.js loads the C4's page, not the kept one; a link opened in the last minute (a tap, #/drive/...) opens again
-  if (v !== uiVersion && !busyUI()) location.replace("/?fresh=1" + (lastLink.hash && Date.now() - lastLink.at < 60000 ? lastLink.hash : ""));
+  // fresh: sw.js loads the C4's page, not the kept one
+  if (v !== uiVersion && !busyUI()) location.replace(freshHere(true));
+}
+// a reload that opens the page on screen again (/?fresh=1 alone landed on the tab's first page: Install on Software ->
+// Settings); with no page open, a new version's reload opens a link tapped in the last minute (it may not have opened yet).
+// here=1: boot doesn't take the page's link for a tapped one (that would ignore a real tap on it for a minute).
+function freshHere(withLink) {
+  // the page on screen, by its own link (a sub-panel has none: the page it was opened from), not the address: a link the
+  // phone opened can leave its own there. Pages boot can't build again are skipped for the one under them: a drive
+  // (it needs the drive list or its report, which a recording drive doesn't have yet), Jetlink (a proxied page), search
+  let here = "";
+  for (let i = stack.length - 1; i > 0 && !here; i--) { const r = stack[i].route || ""; here = /^#\/(drive|d\/jetlink|s\/)/.test(r) ? "" : r; }
+  if (here) return "/?fresh=1&here=1" + here;
+  return "/?fresh=1" + (withLink && lastLink.hash && Date.now() - lastLink.at < 60000 ? lastLink.hash : "");
 }
 (() => {
   const PULL = 80; let y0 = null, dy = 0;
@@ -170,7 +182,7 @@ function checkVersion(v) {
   document.addEventListener("touchend", () => {
     if (y0 === null) return; y0 = null;
     const ptr = $("#ptr");
-    if (dy >= PULL) { ptr.style.transform = "translateY(30px)"; ptr.classList.add("go"); setTimeout(() => location.replace("/?fresh=1"), 250); }
+    if (dy >= PULL) { ptr.style.transform = "translateY(30px)"; ptr.classList.add("go"); setTimeout(() => location.replace(freshHere(false)), 250); }
     else { ptr.style.opacity = 0; ptr.style.transform = ""; }
   }, { passive: true });
 })();
@@ -449,7 +461,7 @@ function pushView(v, fns, route) {
   lastPush = performance.now();
   const prev = stack[stack.length - 1];
   v.classList.add("off", "shadowed"); $("#stack").append(v);
-  stack.push({ el: v, fns });
+  stack.push({ el: v, fns, route }); // route: what a reload opens again (freshHere)
   fns.forEach((f) => { updaters.add(f); f(null); });
   requestAnimationFrame(() => requestAnimationFrame(() => {
     v.classList.add("anim"); v.classList.remove("off");
@@ -472,7 +484,7 @@ function popView(animated = true) {
   closeSheet();
 }
 // Every entry the app makes has a state (boot's replaceState marks the first one), so an entry without one is the phone opening a
-// notification's link in the running app (sw.js navigate): open its page on top, don't treat it as Back.
+// notification's link in the running app (push.py declarative navigate): open its page on top, don't treat it as Back.
 function linkNavigated() {
   if (history.state || !location.hash || !schema) return false;
   history.replaceState({ depth: stack.length }, "");
@@ -480,7 +492,16 @@ function linkNavigated() {
   if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (notificationclick)
   return true;
 }
-window.addEventListener("popstate", (e) => { if (linkNavigated()) return; const d = (e.state && e.state.depth) || 1; while (stack.length > d) popView(!swiping); swiping = false; });
+// A Back that lands on the depth already shown (nothing to pop, no sheet to close) goes one step further: entries that share a depth (the phone's
+// link entry, which linkNavigated gives the depth of the page it was opened on, or toRoot rewinding pages, not entries)
+// would otherwise need a second Back.
+window.addEventListener("popstate", (e) => {
+  if (linkNavigated()) return;
+  const st = e.state || history.state; // a link to the URL already shown: no state on the event, the entry keeps its own
+  const d = (st && st.depth) || 1, sheet = $("#sheet").classList.contains("show"), n = stack.length;
+  closeSheet(); while (stack.length > d) popView(!swiping); swiping = false;
+  if (!sheet && stack.length === n && d === n && n > 1 && e.state) history.back(); // d > n: a Forward (desktop); no e.state: a link to this page, not a Back
+});
 window.addEventListener("hashchange", linkNavigated); // in case the phone sends only this one
 
 let swiping = false;
@@ -2398,7 +2419,13 @@ function notifyView() {
     const test = h("button", { class: "btn secondary" }, "Send Test Notification");
     test.addEventListener("click", async () => { try { toast(ICONS.check, (await api("/api/push", { action: "test", endpoint: sub.endpoint })).message); } catch (e) { toast(ICONS.warn, errText(e), true); } });
     const off = h("button", { class: "btn secondary", style: "margin-top:10px;color:var(--red)" }, "Turn Off on This Phone");
-    off.addEventListener("click", async () => { try { await api("/api/push", { action: "unsubscribe", endpoint: sub.endpoint }); } catch (e) {} try { await sub.unsubscribe(); } catch (e) {} render(); });
+    off.addEventListener("click", async () => {
+      // the worker's saved address goes too: else its resync (sw.js) turned them back on when the C4 missed this unsubscribe
+      try { await (await caches.open("c4-open")).delete("/__endpoint"); } catch (e) {}
+      try { await api("/api/push", { action: "unsubscribe", endpoint: sub.endpoint }); } catch (e) {} try { await sub.unsubscribe(); } catch (e) {}
+      try { await (await caches.open("c4-open")).delete("/__endpoint"); } catch (e) {} // again: a push during the wait saved it back (sw.js keepEndpoint)
+      render();
+    });
     body.replaceChildren(h("div", { class: "group-title" }, "Tell me when"), card, test, off, h("div", { class: "group-desc", style: "text-align:center" }, "Sent by your C4 while it's online (Wi-Fi or SIM)."));
   }
   if (pushView(v, [], "#/d/notify")) render();
@@ -2476,7 +2503,7 @@ async function boot() {
   }
   (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
   const deep = location.hash || "";
-  if (deep) lastLink = { hash: deep, at: Date.now() }; // opened by a tap with the app closed: not opened again below
+  if (deep && !/[?&]here=1/.test(location.search)) lastLink = { hash: deep, at: Date.now() }; // opened by a tap with the app closed: not opened again below (a reload's own page: freshHere)
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
   for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab], ["health", healthTab]]) {
     const t = make(); tabs[id] = { el: t.v }; st.append(t.v); t.fns.forEach((f) => { updaters.add(f); f(null); });

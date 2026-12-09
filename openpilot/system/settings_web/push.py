@@ -159,14 +159,17 @@ class Push:
       self._data["subs"] = [s for s in self._subs() if s["endpoint"] != endpoint]
       self._save()
 
-  def send(self, event: str | None, title: str, body: str, url: str = "/", tag: str = "", endpoint: str | None = None) -> int:
-    """Encrypt + POST to every subscribed phone (or just one endpoint). Returns how many accepted it."""
+  def send(self, event: str | None, title: str, body: str, url: str = "/", tag: str = "", endpoint: str | None = None, urgent: bool = False) -> int:
+    """Encrypt + POST to every subscribed phone (or just one endpoint). Returns how many accepted it.
+    urgent: also to phones in backoff (the last chance before a power-off)."""
     import requests
     with self._lock:
       priv = self._key()
       now = time.monotonic()
       subs = [dict(s) for s in self._subs() if (endpoint is None or s["endpoint"] == endpoint) and (event is None or event in s["events"])
-              and (endpoint is not None or self._backoff.get(s["endpoint"], (0, 0.0))[1] <= now)]  # a Test always tries
+              and (endpoint is not None or urgent or self._backoff.get(s["endpoint"], (0, 0.0))[1] <= now)]  # a Test always tries
+      if urgent:  # working phones first (hardwared waits at most 10 s)
+        subs.sort(key=lambda s: self._backoff.get(s["endpoint"], (0, 0.0))[1] > now)
     ok, gone = 0, []
     for s in subs:
       try:

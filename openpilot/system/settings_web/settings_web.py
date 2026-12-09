@@ -2050,7 +2050,7 @@ def shutdown_notice_loop(stop: threading.Event):
       done = notice["id"]
       if PUSH.has_subs():
         reason = notice.get("reason") or "power off"
-        PUSH.send("problem", "C4 shutting down", f"Shutting down now: {reason}.", url="/", tag="shutdown")
+        PUSH.send("problem", "C4 shutting down", f"Shutting down now: {reason}.", url="/", tag="shutdown", urgent=True)  # even after a failed push
       params.put("ShutdownNoticeSent", done, block=True)
       params.remove("ShutdownNotice")  # a restarted settings_web does not push it again
     except Exception:
@@ -2493,6 +2493,7 @@ def main():
     stop.set()
     USAGE.save(force=True)
     WIFI_USAGE.save(force=True)
+    BATTERY.save(0, force=True)  # the last minutes before a power-off (battery_loop's own save may not run before exit)
     srv.server_close()
 
 

@@ -325,7 +325,7 @@ body.fullframe #tabbar { display: none; }
 // draws the last Drive screen at once (saved by app.js when the app was left), then loads the app's code after that frame
 // is on screen; app.js replaces it. __C4V__ is the page version, filled in by the C4 (settings_web.py static_file).
 (() => {
-  window.__open = { snap: -1, link: location.hash }; // open timing, sent to the C4 by app.js (push trace "open"): snap = saved Drive screen's age in min, -1 none
+  window.__open = { snap: -1, link: /[?&]here=1/.test(location.search) ? "" : location.hash }; // here=1: a reload of the page shown, not a link // open timing, sent to the C4 by app.js (push trace "open"): snap = saved Drive screen's age in min, -1 none
   try {
     const s = JSON.parse(localStorage.getItem("c4snap") || "null");
     if (s && s.html && !location.hash && !sessionStorage.getItem("tab")) { document.getElementById("stack").innerHTML = s.html; document.getElementById("tabbar").innerHTML = s.bar || ""; window.__open.snap = Math.round((Date.now() - (s.t || 0)) / 60000); }
