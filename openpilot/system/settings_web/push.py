@@ -63,6 +63,17 @@ def encrypt(payload: bytes, ua_public: bytes, auth_secret: bytes, as_private=Non
   return salt + (4096).to_bytes(4, "big") + bytes([len(as_public)]) + as_public + ct
 
 
+def push_payload(title: str, body: str, url: str, tag: str, origin: str) -> bytes:
+  """title/body/url/tag for sw.js, plus a declarative push (WebKit, iOS 18.4+): the phone shows it itself and opens
+  `navigate` when it's tapped, with no service worker in between (iOS drops taps on an app in the background,
+  WebKit bug 282935, and ignores showNotification's navigate). Not mutable: the worker isn't asked to change it.
+  Other browsers ignore web_push and sw.js shows title/body/url as before. navigate must be absolute (the app's https origin)."""
+  d = {"title": title, "body": body, "url": url, "tag": tag}
+  if origin.startswith("https://") and url.startswith("/"):
+    d.update(web_push=8030, notification={"title": title, "body": body, "navigate": origin.rstrip("/") + url, "tag": tag})
+  return json.dumps(d).encode()
+
+
 def vapid_header(priv, endpoint: str, sub: str, now: float | None = None) -> str:
   from cryptography.hazmat.primitives import hashes
   from cryptography.hazmat.primitives.asymmetric import ec
@@ -156,11 +167,11 @@ class Push:
       now = time.monotonic()
       subs = [dict(s) for s in self._subs() if (endpoint is None or s["endpoint"] == endpoint) and (event is None or event in s["events"])
               and (endpoint is not None or self._backoff.get(s["endpoint"], (0, 0.0))[1] <= now)]  # a Test always tries
-    payload = json.dumps({"title": title, "body": body, "url": url, "tag": tag or event or "c4"}).encode()
     ok, gone = 0, []
     for s in subs:
       try:
         sub_claim = s.get("origin") if (s.get("origin") or "").startswith("https://") else "mailto:c4@localhost"
+        payload = push_payload(title, body, url, tag or event or "c4", s.get("origin") or "")
         r = requests.post(s["endpoint"], data=encrypt(payload, unb64u(s["p256dh"]), unb64u(s["auth"])), timeout=(3, SEND_TIMEOUT_S - 3),
                           headers={"TTL": "86400", "Urgency": "normal", "Content-Encoding": "aes128gcm",
                                    "Content-Type": "application/octet-stream", "Authorization": vapid_header(priv, s["endpoint"], sub_claim)})

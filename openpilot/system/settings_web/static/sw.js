@@ -76,6 +76,9 @@ self.addEventListener("push", (e) => {
   // navigate: the phone opens the link itself on a tap (no notificationclick then): iOS never sends notificationclick to an
   // app that is open in the background (WebKit bug 282935). Phones that don't know it ignore it and use notificationclick.
   const url = new URL(d.url || "/", self.location.origin).href, tag = d.tag || "c4";
+  // a declarative push (push.py push_payload) iOS 18.4+ shows itself without this worker and opens on a tap. If a browser
+  // does hand one here with its own notification (e.notification), it is left as is: our copy's tap iOS can drop
+  if (e.notification) { e.waitUntil(Promise.all([trace("push-decl", d.url), keepEndpoint()])); return; }
   e.waitUntil(Promise.all([(async () => {
     // one per kind: iOS keeps every notification despite the same tag, so the last one is closed first
     try { for (const n of await self.registration.getNotifications({ tag })) n.close(); } catch (err) {}

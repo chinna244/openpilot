@@ -195,7 +195,7 @@ function openTrace(ok) {
   const o = window.__open; if (!o || o.sent) return; o.sent = 1;
   const n = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
   const line = `snap=${o.snap} kept=${document.documentElement.dataset.kept ? 1 : 0} resp=${Math.round(n.responseStart || 0)} paint=${o.paint} js=${o.js} ui=${o.ui} data=${ok ? Math.round(performance.now()) : "fail"}`;
-  api("/api/push", { action: "trace", ev: "open", hash: line }).catch(() => {});
+  api("/api/push", { action: "trace", ev: o.link ? "open-link" : "open", hash: o.link ? `${o.link.slice(0, 24)} ${line}` : line }).catch(() => {});
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && window.__open && window.__open.sent) api("/api/push", { action: "trace", ev: "show", hash: "" }).catch(() => {}); });
 async function poll() {

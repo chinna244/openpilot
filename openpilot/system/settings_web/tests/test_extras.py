@@ -524,6 +524,21 @@ class TestExtras(OpenpilotTestCase):
     codes[0] = 410  # phone gone
     assert sw.PUSH.send("update", "x", "y") == 0 and not sw.PUSH.has_subs()
 
+  def test_push_is_declarative(self, monkeypatch):
+    # iOS shows it and opens navigate on a tap itself (no worker, no dropped taps); sw.js still gets title/body/url
+    d = json.loads(push.push_payload("Update ready", "b", "/#/p/software", "update", "https://comma4.duckdns.org/"))
+    assert d["web_push"] == 8030 and d["notification"] == {"title": "Update ready", "body": "b", "navigate": "https://comma4.duckdns.org/#/p/software", "tag": "update"}
+    assert "mutable" not in d["notification"] and d["url"] == "/#/p/software" and d["tag"] == "update"
+    assert "web_push" not in json.loads(push.push_payload("t", "b", "/", "c4", ""))  # no https origin: no absolute link to give
+    assert "web_push" not in json.loads(push.push_payload("t", "b", "https://evil.example.com/", "c4", "https://comma4.duckdns.org"))
+    seen = []
+    import requests
+    monkeypatch.setattr(push, "encrypt", lambda payload, *a, **k: seen.append(json.loads(payload)) or b"x")
+    monkeypatch.setattr(requests, "post", lambda url, data, timeout, headers: type("R", (), {"status_code": 201, "ok": True, "text": ""})())
+    assert sw.push_action({"action": "subscribe", "sub": self._phone(), "events": ["update"]}, "https://comma4.duckdns.org")[0]
+    assert sw.PUSH.send("update", "Update ready", "y", url="/#/p/software") == 1
+    assert seen[-1]["notification"]["navigate"] == "https://comma4.duckdns.org/#/p/software"
+
   def test_notifier_once(self, monkeypatch):
     calls = []
     monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title)) or 1)
