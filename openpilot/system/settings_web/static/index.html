@@ -328,12 +328,13 @@ body.fullframe #tabbar { display: none; }
 // draws the last Drive screen at once (saved by app.js when the app was left), then loads the app's code after that frame
 // is on screen; app.js replaces it. __C4V__ is the page version, filled in by the C4 (settings_web.py static_file).
 (() => {
+  window.__open = { snap: -1 }; // open timing, sent to the C4 by app.js (push trace "open"): snap = saved Drive screen's age in min, -1 none
   try {
     const s = JSON.parse(localStorage.getItem("c4snap") || "null");
-    if (s && s.html && !location.hash && !sessionStorage.getItem("tab")) { document.getElementById("stack").innerHTML = s.html; document.getElementById("tabbar").innerHTML = s.bar || ""; }
+    if (s && s.html && !location.hash && !sessionStorage.getItem("tab")) { document.getElementById("stack").innerHTML = s.html; document.getElementById("tabbar").innerHTML = s.bar || ""; window.__open.snap = Math.round((Date.now() - (s.t || 0)) / 60000); }
   } catch (e) {}
   const load = () => { const sc = document.createElement("script"); sc.src = "/app.js?v=__C4V__"; sc.onerror = () => { sc.remove(); setTimeout(load, 2000); }; document.body.append(sc); };
-  requestAnimationFrame(() => setTimeout(load, 0));
+  requestAnimationFrame(() => { window.__open.paint = Math.round(performance.now()); setTimeout(load, 0); });
 })();
 </script>
 </body>

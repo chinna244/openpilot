@@ -188,14 +188,25 @@ function applyState(s, changedByDevice) {
   updaters.forEach((fn) => fn(changedByDevice ? prev : null));
 }
 let pollTimer = null, polling = false, setGen = 0;
+// open timing (ms from the tap's page start): page from the worker, first frame, app.js running, app drawn, first C4 answer.
+// One line per page load in the C4's push trace (GET /api/push?trace=1); "show" = back from the background (no load).
+if (window.__open) window.__open.js = Math.round(performance.now());
+function openTrace(ok) {
+  const o = window.__open; if (!o || o.sent) return; o.sent = 1;
+  const n = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+  const line = `snap=${o.snap} kept=${document.documentElement.dataset.kept ? 1 : 0} resp=${Math.round(n.responseStart || 0)} paint=${o.paint} js=${o.js} ui=${o.ui} data=${ok ? Math.round(performance.now()) : "fail"}`;
+  api("/api/push", { action: "trace", ev: "open", hash: line }).catch(() => {});
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && window.__open && window.__open.sent) api("/api/push", { action: "trace", ev: "show", hash: "" }).catch(() => {}); });
 async function poll() {
+  if (window.__open && window.__open.ui == null) window.__open.ui = Math.round(performance.now());
   clearTimeout(pollTimer);
   if (document.hidden || !schema) return;
   if (!polling) {
     polling = true;
     const gen = setGen;
-    try { const s = await api("/api/state"); if (gen === setGen) applyState(s, true); setOnline(true); }
-    catch (e) { setOnline(false); }
+    try { const s = await api("/api/state"); if (gen === setGen) applyState(s, true); setOnline(true); openTrace(true); }
+    catch (e) { setOnline(false); openTrace(false); }
     polling = false;
   }
   pollTimer = setTimeout(poll, online ? 1000 : 2500);
