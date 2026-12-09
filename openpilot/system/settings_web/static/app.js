@@ -477,7 +477,7 @@ function linkNavigated() {
   if (history.state || !location.hash || !schema) return false;
   history.replaceState({ depth: stack.length }, "");
   pageTrace("navigate", location.hash);
-  if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (auto-open, notificationclick)
+  if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (notificationclick)
   return true;
 }
 window.addEventListener("popstate", (e) => { if (linkNavigated()) return; const d = (e.state && e.state.depth) || 1; while (stack.length > d) popView(!swiping); swiping = false; });
@@ -2425,30 +2425,8 @@ async function takeOpen(deep) {
   if (!schema || !window.caches) return; // caches: https only
   try { const c = await caches.open("c4-open"), r = await c.match("/__open"); if (!r) return; const j = await r.json(); await c.delete("/__open"); openOnce(j.hash, j.t, deep); } catch (e) {}
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); setTimeout(offerLastPush, 1500); } });
-// iOS never tells an app that was open in the background which notification was tapped (WebKit bug 282935): it only
-// brings the app back, and its notification list is always empty (WebKit bug 258922). So when the app comes back, it
-// asks the C4 for its newest notification: if it went out while the app was in the background (in the last 5 min) its
-// page opens, like any app's. Otherwise (it came while the app was open, or the app was closed) it is offered in a bar.
-const PUSH_OPEN_S = 300;
-let pushBar = null, hiddenAt = 0;
-document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = Date.now(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); } });
 const pageTrace = (ev, hash) => fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify({ action: "trace", ev, hash }) }).catch(() => {});
-async function offerLastPush() {
-  if (!schema || document.hidden) return;
-  let last = null; try { last = (await api("/api/push")).last; } catch (e) { return; }
-  const hash = last && new URL(last.url, location.origin).hash;
-  if (!hash || last.age > PUSH_OPEN_S) return;
-  let seen = ""; try { seen = localStorage.getItem("c4-push-seen") || ""; } catch (e) {}
-  if (seen === String(last.id) || (lastLink.hash === hash && Date.now() - lastLink.at < PUSH_OPEN_S * 1000)) return; // already shown or opened
-  try { localStorage.setItem("c4-push-seen", String(last.id)); } catch (e) {}
-  if (hiddenAt && Date.now() - last.age * 1000 >= hiddenAt - 2000) { pageTrace("auto-open", hash); if (pushBar) pushBar.remove(); return openLink(hash); } // sent while away
-  pageTrace("bar", hash);
-  if (pushBar) pushBar.remove();
-  const bar = h("button", { class: "pushbar" }, h("span", { class: "pbt" }, last.title), h("span", { class: "pbo" }, "Open"));
-  bar.addEventListener("click", () => { bar.remove(); openLink(hash); });
-  document.body.append(bar); pushBar = bar; setTimeout(() => bar.remove(), 20000);
-}
 
 // last schema + state, so the app opens with them when the C4 can't be reached
 let fromCache = false, cacheT = 0;
@@ -2520,7 +2498,6 @@ async function boot() {
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
   takeOpen(deep);
-  setTimeout(offerLastPush, 1500);
   poll();
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {

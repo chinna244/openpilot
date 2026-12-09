@@ -2284,7 +2284,7 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/push":
         if parse_qs(urlsplit(self.path).query).get("trace"):
           return self._json(HTTPStatus.OK, list(PUSH_TRACE))
-        return self._json(HTTPStatus.OK, {"key": PUSH.public_key(), "last": PUSH.last_sent()})
+        return self._json(HTTPStatus.OK, {"key": PUSH.public_key()})
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
         info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0], timeline=q.get("only", [""])[0] != "places")

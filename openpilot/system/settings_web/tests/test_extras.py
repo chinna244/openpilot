@@ -511,12 +511,7 @@ class TestExtras(OpenpilotTestCase):
     assert sw.push_action({"action": "test", "endpoint": sub["endpoint"]}, "")[0]
     assert sent[-1][1]["Content-Encoding"] == "aes128gcm" and sent[-1][1]["Authorization"].startswith("vapid t=")
     assert sw.PUSH.send("report", "x", "y") == 0  # not subscribed to reports
-    # the newest accepted notification is offered when the app comes back (iOS doesn't say which one was tapped)
-    last = sw.PUSH.last_sent()
-    assert last["title"] == "C4 notifications work" and last["url"] == "/#/d/notify" and last["age"] == 0 and last["tag"] == "test"
-    assert sw.PUSH.send("update", "Update ready", "y", url="/#/p/software") == 1 and sw.PUSH.last_sent()["url"] == "/#/p/software"
-    monkeypatch.setattr(sw.PUSH, "last", {**sw.PUSH.last, "t": sw.time.monotonic() - 601})
-    assert sw.PUSH.last_sent() is None  # old news
+    assert sw.PUSH.send("update", "Update ready", "y", url="/#/p/software") == 1
     # the phone's worker reports what it saw; kept short
     for i in range(35):
       assert sw.push_action({"action": "trace", "ev": "click", "hash": f"#/r/{i}" + "x" * 200}, "")[0]
@@ -527,7 +522,8 @@ class TestExtras(OpenpilotTestCase):
   def test_push_is_declarative(self, monkeypatch):
     # iOS shows it and opens navigate on a tap itself (no worker, no dropped taps); sw.js still gets title/body/url
     d = json.loads(push.push_payload("Update ready", "b", "/#/p/software", "update", "https://comma4.duckdns.org/"))
-    assert d["web_push"] == 8030 and d["notification"] == {"title": "Update ready", "body": "b", "navigate": "https://comma4.duckdns.org/#/p/software", "tag": "update"}
+    assert d["web_push"] == 8030
+    assert d["notification"] == {"title": "Update ready", "body": "b", "navigate": "https://comma4.duckdns.org/#/p/software", "tag": "update"}
     assert "mutable" not in d["notification"] and d["url"] == "/#/p/software" and d["tag"] == "update"
     assert "web_push" not in json.loads(push.push_payload("t", "b", "/", "c4", ""))  # no https origin: no absolute link to give
     assert "web_push" not in json.loads(push.push_payload("t", "b", "https://evil.example.com/", "c4", "https://comma4.duckdns.org"))
