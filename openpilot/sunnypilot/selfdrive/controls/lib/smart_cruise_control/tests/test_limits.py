@@ -16,6 +16,7 @@ import pathlib
 import pytest
 
 
+from opendbc.car import structs
 from opendbc.sunnypilot.car.icbm_actuation_profile import ICBM_ACTUATION_PROFILES
 from openpilot.common.basedir import BASEDIR
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import limits
@@ -59,6 +60,21 @@ class TestOpLongMirror:
     assert limits.OP_LONG_A_BUDGET == 1.2 > -up["A_CRUISE_MIN"]
     assert limits.OP_LONG_COAST_A == -up["A_CRUISE_MIN"]
     assert "LongitudinalPlannerSP.update_cruise_accel(self, self.a_cruise)" in UPSTREAM_PLANNER.read_text()
+
+
+class TestVisionBudget:
+  """SCC vision brakes to its own gentler cap on openpilot long; it plans and commits on the shared budget."""
+
+  def test_vision_cap_is_gentler_than_the_shared_budget_and_past_the_coast(self):
+    assert limits.OP_LONG_COAST_A < limits.SCC_V_OP_LONG_A_BUDGET < limits.OP_LONG_A_BUDGET
+    assert limits.op_long_a_budget(True) == limits.SCC_V_OP_LONG_A_BUDGET
+    assert limits.op_long_a_budget(False) == limits.OP_LONG_A_BUDGET
+
+  def test_the_vision_controller_plans_on_the_shared_budget(self):
+    # a smaller planning budget lowers its commit threshold and adds slowdowns for milder curves
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.zoompilot.vision_controller import SmartCruiseControlVision
+    op = structs.CarParams(brand="mazda", openpilotLongitudinalControl=True)
+    assert SmartCruiseControlVision(op).limits.a_budget == limits.OP_LONG_A_BUDGET
 
 
 class TestStockTrackingGap:

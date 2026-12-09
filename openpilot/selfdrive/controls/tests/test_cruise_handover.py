@@ -10,7 +10,7 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, A_CRUISE_MIN, GAS_COAST_ACCEL, \
   HILL_COAST_BAND, HILL_COAST_DRIFT, HILL_COAST_EXIT_JERK, HILL_COAST_SLA_MATCH, SLA_SOURCE
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import SCC_SOURCES, LongitudinalPlannerSP
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import op_long_a_budget
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
 
 V_EGO = 6.0  # m/s
@@ -272,10 +272,12 @@ def test_outside_the_correction_both_plans_match_the_internal_one():
 
 def test_the_ask_takes_scc_budget_without_its_jerk_limit():
   # SCC brakes through the cruise candidate on its own budget: the handover's ask is that budget, not a jerk step
-  p = planner()
-  p.source, p.output_v_target, p.v_ego, p.a_cruise_prev = SCC_SOURCES[0], V_EGO - 3., V_EGO, 0.
-  assert p.update_cruise_accel(0., unlimited=True) == pytest.approx(-OP_LONG_A_BUDGET)
-  assert p.update_cruise_accel(0.) > -0.1
+  for source in SCC_SOURCES:
+    p = planner()
+    p.source, p.output_v_target, p.v_ego, p.a_cruise_prev = source, V_EGO - 3., V_EGO, 0.
+    budget = op_long_a_budget(source == custom.LongitudinalPlanSP.LongitudinalPlanSource.sccVision)
+    assert p.update_cruise_accel(0., unlimited=True) == pytest.approx(-budget)
+    assert p.update_cruise_accel(0.) > -0.1
 
 
 def engage(p, **kwargs):

@@ -20,7 +20,8 @@ from opendbc.car import structs
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import SCC_SOURCES, LongitudinalPlannerSP
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET, OP_LONG_RELEASE_JERK_X, op_long_cruise_jerk
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET, OP_LONG_RELEASE_JERK_X, \
+  SCC_V_OP_LONG_A_BUDGET, op_long_cruise_jerk
 
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
@@ -143,8 +144,24 @@ class TestLimiterDecel(OpenpilotTestCase):
     return planner
 
   def test_scc_brakes_past_the_cruise_floor_to_its_budget(self):
-    for source in SCC_SOURCES:
-      assert self.make(source, 10.).update_cruise_accel(-0.5) == -OP_LONG_A_BUDGET
+    # vision curves to their own budget, map curves to the shared one
+    budgets = {LongitudinalPlanSource.sccVision: SCC_V_OP_LONG_A_BUDGET, LongitudinalPlanSource.sccMap: OP_LONG_A_BUDGET}
+    assert set(budgets) == set(SCC_SOURCES)
+    for source, budget in budgets.items():
+      assert budget > 0.5
+      assert self.make(source, 10., a_prev=-budget).update_cruise_accel(-0.5) == pytest.approx(-budget)
+
+  def test_scc_vision_never_brakes_past_its_budget(self):
+    # from the shared budget it eases back to its own at the cruise jerk, never deeper
+    step = op_long_cruise_jerk(20.) * DT_MDL
+    assert SCC_V_OP_LONG_A_BUDGET < OP_LONG_A_BUDGET
+    planner = self.make(LongitudinalPlanSource.sccVision, 5., a_prev=-OP_LONG_A_BUDGET)
+    a = planner.update_cruise_accel(-0.5)
+    assert a == pytest.approx(-OP_LONG_A_BUDGET + step)
+    for _ in range(200):
+      planner.a_cruise_prev = a
+      a = planner.update_cruise_accel(-0.5)
+    assert a == pytest.approx(-SCC_V_OP_LONG_A_BUDGET)
 
   def test_jerk_limited_from_last_frame(self):
     # a limiter appearing at full budget eases in from last frame's candidate
