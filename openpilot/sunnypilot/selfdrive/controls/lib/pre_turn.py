@@ -131,6 +131,7 @@ class PreTurn:
     self.out = None
     self.fixes = deque()
     self.last_fix_t = None
+    self.good_fix_t = None  # t_fix of the last fix that passed the checks (and was matched)
     self.road = None
     self.amb = False
     self.js = []
@@ -262,10 +263,14 @@ class PreTurn:
       self.road, self.amb = self.map.match(g['lat'], g['lon'], b)
       self.js = self.map.ahead() if self.road is not None else []
       self.trav = v * max(t - g['t_fix'], 0.0)
+      self.good_fix_t = g['t_fix']
     else:
       self.trav += v * dt
-    self.map_ok = ok and self.road is not None and not self.amb
-    if not ok:
+    # a fix that fails the checks is no news about the road: keep the last match, advanced by wheel speed, for as long as a
+    # fix itself may be used (GPS_MAX_AGE), as between fixes
+    held = not ok and self.good_fix_t is not None and t - self.good_fix_t <= GPS_MAX_AGE
+    self.map_ok = (ok or held) and self.road is not None and not self.amb
+    if not ok and not held:
       map_why = why
     elif self.road is None:
       map_why = 'nomatch'

@@ -316,6 +316,25 @@ def test_r10_gps_validity():
   assert not binds(amb)
 
 
+def test_r10_rejected_fix_keeps_last_match():
+  # route 00000014 t=222: the Jetson's 1 Hz fix, projected and published at 10 Hz by the GPS arbiter, read 10-18 m each second; fixes over GPS_MAX_HACC dropped the
+  # target's stability each second and nothing was braked. A rejected fix is no news about the road: same as between fixes.
+  rd = multi_lane([(120, [br(90)])])
+  mp = SynthMap([rd])
+  base = drive(mp, rd, 0, 30 * MPH, 12, blink=[('R', 0, 12)])
+  flap = drive(mp, rd, 0, 30 * MPH, 12, blink=[('R', 0, 12)], gps=lambda t, x, y: {'hacc': 20.0} if int(t * 2) % 2 else {})
+  assert binds(flap)
+  assert binds(flap)[0]['t'] == binds(base)[0]['t']
+  assert max(abs((a['cap'] or 0.0) - (b['cap'] or 0.0)) for a, b in zip(base, flap)) < 1e-6
+  # rejected for longer than a fix may be used: released as before
+  gap = drive(mp, rd, 0, 30 * MPH, 12, blink=[('R', 0, 12)], gps=lambda t, x, y: {'hacc': 20.0} if 4.0 <= t < 7.0 else {})
+  assert any(f['cap'] is not None for f in gap if 3.5 <= f['t'] < 4.0)
+  late = [f for f in gap if 4.0 + P.GPS_MAX_AGE + 0.05 < f['t'] < 7.0]
+  assert late and all(f['dbg']['reason'] == 'gps_hacc' for f in late)
+  assert all(f['cap'] is None or f['cap'] >= f['plan'] for f in late if f['t'] > 4.0 + P.GPS_MAX_AGE + 1.5)
+  assert any(f['cap'] is not None and f['final'] < f['plan'] for f in gap if 7.0 + P.STABLE_S < f['t'])  # back after good fixes
+
+
 def test_r11_target_stable_half_second():
   rd = single_lane([(40, [br(90)])])
   mp = SynthMap([rd])
