@@ -401,7 +401,7 @@ function jumpTo(title) { // after opening a page: scroll to the row with this ti
 function makeView(titleText, backText) {
   if (backText === "Settings") { const t = stack.length && stack[stack.length - 1].el._title; backText = t && t.length < 14 ? t : "Back"; } // back names the page it returns to
   const ntitle = h("div", { class: "ntitle" }, titleText);
-  const nav = h("div", { class: "nav" }, backText ? h("button", { class: "back", onclick: () => history.back() }, h("span", { html: BACK, style: "display:flex" }), backText) : h("div", { class: "spacer" }), ntitle, h("div", { class: "spacer" }));
+  const nav = h("div", { class: "nav" }, backText ? h("button", { class: "back", onclick: () => goBack() }, h("span", { html: BACK, style: "display:flex" }), backText) : h("div", { class: "spacer" }), ntitle, h("div", { class: "spacer" }));
   const v = h("div", { class: "view" }, nav);
   v._title = typeof titleText === "string" ? titleText : "";
   v.addEventListener("scroll", () => nav.classList.toggle("solid", v.scrollTop > 30), { passive: true });
@@ -410,11 +410,11 @@ function makeView(titleText, backText) {
 
 // ---------- tabs: Drive / Settings / C4 roots + search, one shared page stack ----------
 const tabs = {}; let curTab = "drive";
-function toRoot() { // drop every pushed page at once (no slide), then rewind the history entries they added
+function toRoot() { // drop every pushed page at once (no slide)
   const n = stack.length - 1; if (n <= 0) return;
   while (stack.length > 1) { const top = stack.pop(); if (top.el.contains(document.activeElement)) document.activeElement.blur(); top.fns.forEach((f) => updaters.delete(f)); top.el.remove(); }
   stack[0].el.classList.remove("below", "anim"); stack[0].el.style.transform = ""; stack[0].el.style.filter = "";
-  closeSheet(); history.go(-n);
+  closeSheet(); syncEntry();
 }
 function showTab(id) {
   const t = tabs[id]; if (!t) return;
@@ -483,6 +483,16 @@ function popView(animated = true) {
   else { prev.el.classList.remove("below"); setTimeout(done, 400); } // swipe already slid it out: let it finish
   closeSheet();
 }
+// The app's own Back (button, edge swipe, tab tap) closes the page itself and never steps through history: iOS skips, on a
+// history.back(), every entry a page added without a tap (WebKit's Back-button-abuse intervention), so a page the app opened by
+// itself (a reload's or a notification's page) was skipped (Back from a page over it landed two pages down) and the entry a
+// reload left was too (Back left this load: a full reload). The entries the app pushes are only for a browser's own Back.
+function syncEntry() { // the current entry becomes the page now on top (a reload opens it again)
+  let route = "";
+  for (let i = stack.length - 1; i > 0 && !route; i--) route = stack[i].route || "";
+  history.replaceState({ depth: stack.length }, "", route || location.pathname);
+}
+function goBack() { if (stack.length > 1) { popView(); syncEntry(); } }
 // Every entry the app makes has a state (boot's replaceState marks the first one), so an entry without one is the phone opening a
 // notification's link in the running app (push.py declarative navigate): open its page on top, don't treat it as Back.
 function linkNavigated() {
@@ -492,19 +502,15 @@ function linkNavigated() {
   if (!(lastLink.hash === location.hash && Date.now() - lastLink.at < 60000)) openLink(location.hash); // not twice (notificationclick)
   return true;
 }
-// A Back that lands on the depth already shown (nothing to pop, no sheet to close) goes one step further: entries that share a depth (the phone's
-// link entry, which linkNavigated gives the depth of the page it was opened on, or toRoot rewinding pages, not entries)
-// would otherwise need a second Back.
+// a browser's own Back or Forward (not the app's: goBack): close the pages above the entry it landed on
 window.addEventListener("popstate", (e) => {
   if (linkNavigated()) return;
   const st = e.state || history.state; // a link to the URL already shown: no state on the event, the entry keeps its own
-  const d = (st && st.depth) || 1, sheet = $("#sheet").classList.contains("show"), n = stack.length;
-  closeSheet(); while (stack.length > d) popView(!swiping); swiping = false;
-  if (!sheet && stack.length === n && d === n && n > 1 && e.state) history.back(); // d > n: a Forward (desktop); no e.state: a link to this page, not a Back
+  const d = (st && st.depth) || 1;
+  closeSheet(); while (stack.length > d) popView();
 });
 window.addEventListener("hashchange", linkNavigated); // in case the phone sends only this one
 
-let swiping = false;
 (() => { // iOS-style edge swipe back
   let x0 = null, y0 = 0, dx = 0, top = null, prev = null, decided = false;
   document.addEventListener("touchstart", (e) => {
@@ -523,7 +529,7 @@ let swiping = false;
     if (x0 === null) return; x0 = null; if (!decided) return;
     top.classList.add("anim"); prev.classList.add("anim");
     top.style.transform = ""; prev.style.transform = ""; prev.style.filter = "";
-    if (dx > innerWidth * 0.33) { swiping = true; top.classList.add("off"); prev.classList.remove("below"); history.back(); }
+    if (dx > innerWidth * 0.33) { top.classList.add("off"); prev.classList.remove("below"); popView(false); syncEntry(); }
   });
 })();
 
