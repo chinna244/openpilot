@@ -9,7 +9,7 @@ const keepCode = async (cache, key, r) => {
   for (const k of await cache.keys()) { const u = new URL(k.url); if (u.pathname === "/app.js" && u.pathname + u.search !== key) await cache.delete(k); }
 };
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (e) => e.waitUntil(Promise.all([self.clients.claim(), keepEndpoint()])));
 
 self.addEventListener("fetch", (e) => {
   const req = e.request, url = new URL(req.url);
@@ -75,9 +75,55 @@ self.addEventListener("push", (e) => {
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }
   // navigate: the phone opens the link itself on a tap (no notificationclick then): iOS never sends notificationclick to an
   // app that is open in the background (WebKit bug 282935). Phones that don't know it ignore it and use notificationclick.
-  const url = new URL(d.url || "/", self.location.origin).href;
-  e.waitUntil(Promise.all([self.registration.showNotification(d.title || "C4", { body: d.body || "", tag: d.tag || "c4", icon: "/icon.png", badge: "/icon.png", data: { url }, navigate: url }), trace("push", d.url)]));
+  const url = new URL(d.url || "/", self.location.origin).href, tag = d.tag || "c4";
+  e.waitUntil(Promise.all([(async () => {
+    // one per kind: iOS keeps every notification despite the same tag, so the last one is closed first
+    try { for (const n of await self.registration.getNotifications({ tag })) n.close(); } catch (err) {}
+    await self.registration.showNotification(d.title || "C4", { body: d.body || "", tag, icon: "/icon.png", badge: "/icon.png", data: { url }, navigate: url });
+  })(), trace("push", d.url), keepEndpoint()]));
 });
+
+// iOS can replace the phone's push address (pushsubscriptionchange, which iOS may never send): resync() moves the
+// C4's record to the new address with the same notification choices, so the C4 doesn't go on sending to a dead one.
+// Runs on that event and on every app open (the page posts {resync}). The last address the C4 knew is kept here
+// (iOS often gives no oldSubscription); it only changes once the C4 answered, so a failed try is retried next open.
+const ENDPOINT = "/__endpoint";
+const saved = async () => { try { const r = await (await caches.open("c4-open")).match(ENDPOINT); return r ? await r.text() : null; } catch (err) { return null; } };
+const save = async (ep) => { try { const c = await caches.open("c4-open"); ep ? await c.put(ENDPOINT, new Response(ep)) : await c.delete(ENDPOINT); } catch (err) {} };
+const keepEndpoint = async () => { // only fills in a missing address (a phone subscribed before this worker); resync moves it
+  try { const s = await self.registration.pushManager.getSubscription(); if (s && !(await saved())) await save(s.endpoint); } catch (err) {}
+};
+// the C4's answer, or null when it didn't answer (offline, login page, error): never taken as "notifications off"
+const pushApi = async (body) => {
+  try {
+    const r = await fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) });
+    const j = await r.json(); return r.ok && j && j.ok === true ? j : null;
+  } catch (err) { return null; }
+};
+async function resync(old, cur) {
+  old = old || (await saved());
+  if (cur === undefined) { try { cur = await self.registration.pushManager.getSubscription(); } catch (err) { return; } }
+  if (!old) { if (cur) await save(cur.endpoint); return; }
+  if (cur && cur.endpoint === old) return; // nothing changed
+  const was = await pushApi({ action: "get", endpoint: old }); if (!was) return;
+  if (!was.sub) { // the C4 doesn't know the old address: turned off, or turned on again under the new one
+    const now = cur ? await pushApi({ action: "get", endpoint: cur.endpoint }) : { sub: null }; if (!now) return;
+    await save(now.sub ? cur.endpoint : null); return;
+  }
+  if (!cur) {
+    try {
+      const key = (await (await fetch("/api/push", { credentials: "same-origin" })).json()).key;
+      const raw = atob((key + "===".slice((key.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+      cur = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) });
+    } catch (err) { return; }
+  }
+  if (!(await pushApi({ action: "subscribe", sub: cur.toJSON(), events: was.sub.events }))) return;
+  await pushApi({ action: "unsubscribe", endpoint: old });
+  await save(cur.endpoint);
+  trace("resub", "/");
+}
+self.addEventListener("pushsubscriptionchange", (e) => e.waitUntil(resync(e.oldSubscription && e.oldSubscription.endpoint, e.newSubscription || undefined)));
+self.addEventListener("message", (e) => { if (e.data && e.data.resync) e.waitUntil(resync()); });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();

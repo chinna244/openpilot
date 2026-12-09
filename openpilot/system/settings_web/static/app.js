@@ -2506,7 +2506,7 @@ async function boot() {
   if (m && m[1] === "x") vehicleView();
   if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
-  swReg();
+  swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
   takeOpen(deep);
   setTimeout(offerLastPush, 1500);
