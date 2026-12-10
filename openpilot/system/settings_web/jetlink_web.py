@@ -25,6 +25,7 @@ from openpilot.common.swaglog import cloudlog
 
 PAGE_PORT = int(os.getenv("JETLINK_PAGE_PORT", "5600"))
 PASSWORD_KEY = "JetlinkWebPassword"
+MAC_KEY = "JetlinkWifiMac"  # the Jetson's Wi-Fi address, learned on the C4's own hotspot
 PREFIX = "/jetlink"
 GET_PATHS = ("/", "/api/session", "/events", "/logs", "/api/system", "/api/task")
 POST_PATHS = ("/api/login", "/api/logout", "/api/logout-all", "/api/password", "/api/command", "/api/settings", "/api/action")
@@ -32,7 +33,7 @@ LEASE_GLOBS = ("/var/lib/NetworkManager/dnsmasq-*.leases", "/var/lib/misc/dnsmas
 CELLULAR_PREFIXES = ("rmnet", "wwan", "ppp", "ccmni")
 MAX_STREAMS = 4
 SEEN_FRESH = 20.0  # s a found Jetson is trusted without a new probe
-SWEEP_EVERY = 60.0  # s between hotspot sweeps while nothing is found
+SWEEP_EVERY = 60.0  # s between network sweeps while nothing is found
 STATUS_FRESH = 4.0
 
 params = Params()
@@ -59,6 +60,8 @@ class Jetlink:
     self.lock = threading.Lock()
     self.find_lock = threading.Lock()
     self.host: str | None = None
+    self.host_check = None  # checked at each reuse: still on the hotspot, or (shared Wi-Fi) still the Jetson's address
+    self.host_shared = False  # found on the Wi-Fi the C4 joined, not on its own hotspot
     self.seen = 0.0
     self.swept = -1e9
     self._status_swept = False  # the kept status was made with the sweep allowed
@@ -164,11 +167,45 @@ class Jetlink:
           pass
     return ips
 
-  def candidates(self) -> tuple[list[str], list[str]]:
-    """(likely hosts, hosts to sweep), on the C4's own hotspot only: the C4 serves the found page on the app's origin and
-    sends it the Jetlink password, so a device on a shared Wi-Fi must not be able to pose as the Jetson."""
+  @staticmethod
+  def _mac(iface: str, ip: str) -> str:
+    try:
+      parts = subprocess.run(["ip", "-4", "neigh", "show", ip, "dev", iface], capture_output=True, text=True, timeout=2).stdout.split()
+    except Exception:
+      return ""
+    return parts[parts.index("lladdr") + 1].lower() if "lladdr" in parts and "FAILED" not in parts else ""
+
+  @staticmethod
+  def pinned_mac() -> str:
+    try:
+      v = params.get(MAC_KEY)
+    except Exception:
+      return ""
+    v = v.decode() if isinstance(v, bytes) else v
+    return v.strip().lower() if isinstance(v, str) else ""
+
+  def _nets(self) -> tuple[list[tuple[str, ipaddress.IPv4Interface]], list[tuple[str, ipaddress.IPv4Interface]]]:
+    """(the C4's own hotspot, the Wi-Fi the C4 joined)."""
     wlan_hotspot = self._wlan_hotspot()  # the hotspot falls back onto wlan0 when it can't run next to a Wi-Fi client
-    local = [(iface, ifc) for iface, ifc in self._local() if iface.startswith("ap") or (iface == "wlan0" and wlan_hotspot)]
+    own, shared = [], []
+    for iface, ifc in self._local():
+      if iface.startswith("ap") or (iface == "wlan0" and wlan_hotspot):
+        own.append((iface, ifc))
+      elif iface == "wlan0":
+        shared.append((iface, ifc))
+    return own, shared
+
+  def _on_hotspot_check(self, nets):
+    """For a host found on the hotspot: is it still on one of the hotspot's networks (read fresh at the check)?"""
+    def check(host: str) -> bool:
+      a = ipaddress.ip_address(host)
+      return any(a in ifc.network for _, ifc in self._nets()[0])
+    return check
+
+  def candidates(self, nets=None) -> tuple[list[str], list[str]]:
+    """(likely hosts, hosts to sweep), on the C4's own hotspot: the C4 serves the found page on the app's origin and
+    sends it the Jetlink password, so a device on a shared Wi-Fi must not be able to pose as the Jetson."""
+    local = (nets or self._nets())[0]
     own = {str(ifc.ip) for _, ifc in local}
     nets = [ifc.network for _, ifc in local]
     seen, likely = set(), []
@@ -186,37 +223,89 @@ class Jetlink:
         sweep += [str(h) for h in ifc.network.hosts() if str(h) not in own and str(h) not in seen]
     return likely, sweep
 
-  def _first(self, hosts: list[str], timeout: float) -> str | None:
+  def wifi_candidates(self, nets=None) -> tuple[list[str], list[str], object]:
+    """(likely hosts, hosts to sweep, check) on the Wi-Fi the C4 joined (home): only the Jetson's own Wi-Fi address,
+    learned on the hotspot, is taken there (check). Nothing is searched before that address is known."""
+    mac = self.pinned_mac()
+    shared = (nets or self._nets())[1] if mac else []
+    if not shared:
+      return [], [], None
+    likely, sweep = [], []
+    for iface, ifc in shared:
+      near = [ip for ip in self._neighbors(iface) if ip != str(ifc.ip) and ipaddress.ip_address(ip) in ifc.network]
+      likely += near
+      if ifc.network.prefixlen >= 24:
+        sweep += [str(h) for h in ifc.network.hosts() if h != ifc.ip and str(h) not in near]
+
+    def check(host: str) -> bool:
+      a = ipaddress.ip_address(host)
+      return any(a in ifc.network and self._mac(iface, host) == mac for iface, ifc in shared)
+    return likely, sweep, check
+
+  def _learn_mac(self, host: str, nets=None):
+    """Found on the C4's own hotspot: keep its Wi-Fi address, so it is also found on the home Wi-Fi."""
+    a = ipaddress.ip_address(host)
+    for iface, ifc in (nets or self._nets())[0]:
+      if a in ifc.network:
+        mac = self._mac(iface, host)
+        if mac and mac != self.pinned_mac():
+          params.put(MAC_KEY, mac, block=True)
+          cloudlog.info(f"settings_web.jetlink learned the Jetson's Wi-Fi address {mac}")
+        return
+
+  def _first(self, hosts: list[str], timeout: float, check=None) -> str | None:
     if not hosts:
       return None
     with ThreadPoolExecutor(max_workers=min(32, len(hosts))) as ex:
-      for host, ok in zip(hosts, ex.map(lambda x: self.probe(x, timeout), hosts), strict=True):
+      def ok_of(x: str) -> bool:
+        return self.probe(x, timeout) and (check is None or check(x))  # probe first: it puts the host in the neighbor table
+      for host, ok in zip(hosts, ex.map(ok_of, hosts), strict=True):
         if ok:
           return host
     return None
 
+  def _fresh(self) -> str | None:
+    """The found host while it is still fresh. One found on a shared Wi-Fi has its address checked at every reuse:
+    another device may take its IP the moment it leaves."""
+    with self.lock:
+      host, check, shared, seen = self.host, self.host_check, self.host_shared, self.seen
+    if not host or time.monotonic() - seen >= SEEN_FRESH:
+      return None
+    return host if not shared or check is None or check(host) else None
+
   def find(self, sweep_ok: bool = True) -> str | None:
     """sweep_ok False: no 254-host sweep (the app's C4 tab while driving); the Jetlink page and parked checks still sweep."""
-    now = time.monotonic()
-    if self.host and now - self.seen < SEEN_FRESH:
-      return self.host
+    if host := self._fresh():
+      return host
     with self.find_lock:  # one search at a time; others wait for its answer
+      if host := self._fresh():
+        return host
       now = time.monotonic()
-      if self.host and now - self.seen < SEEN_FRESH:
-        return self.host
-      host = self.host if self.host and self.probe(self.host, 2.0) else None
+      check, shared = self.host_check, self.host_shared
+      host = self.host if self.host and self.probe(self.host, 2.0) and (check is None or check(self.host)) else None
       if not host:
-        likely, sweep = self.candidates()  # fresh each time: a shared Wi-Fi must never inherit the hotspot's list
-        host = self._first(likely, 0.8)
-        if not host and sweep and sweep_ok and now - self.swept > SWEEP_EVERY:
+        nets = self._nets()  # read once: a wlan0 that turns from hotspot into client mid-search must not mix both
+        likely, sweep = self.candidates(nets)  # fresh each time: a shared Wi-Fi must never inherit the hotspot's list
+        h_check = self._on_hotspot_check(nets)
+        host, check, shared = self._first(likely, 0.8), h_check, False
+        w_likely, w_sweep, w_check = self.wifi_candidates(nets)
+        if not host and w_likely:
+          host, check, shared = self._first(w_likely, 0.8, w_check), w_check, True
+        if not host and (sweep or w_sweep) and sweep_ok and now - self.swept > SWEEP_EVERY:
           self.swept = now
-          host = self._first(sweep, 0.5)
+          host, check, shared = self._first(sweep, 0.5), h_check, False
+          if not host and w_sweep:
+            host, check, shared = self._first(w_sweep, 0.5, w_check), w_check, True
+        if host and not shared:
+          self._learn_mac(host, nets)
       with self.lock:
         if host != self.host:
           self.cookie = ""  # a cookie is the old Jetson's
           if host:
             cloudlog.info(f"settings_web.jetlink found the page at {host}:{self.port}")
         self.host = host
+        self.host_check = check if host else None
+        self.host_shared = shared if host else False
         self.seen = time.monotonic() if host else 0.0
       return host
 

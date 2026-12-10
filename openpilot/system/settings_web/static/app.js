@@ -1642,11 +1642,14 @@ function jetlinkView() {
     const open = h("button", { class: "btn", style: "margin-top:22px" }, "Open Jetlink");
     open.disabled = !x.found; open.addEventListener("click", jetlinkPage);
     if (!x.found) {
-      return body.replaceChildren(h("div", { class: "card" }, line("Jetson", x.error || "Not found", "var(--red)")), open,
-        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot. Turn the hotspot on and wake the Jetson below; it joins the C4's hotspot in about a minute."), ...holdPart(x));
+      const js0 = jetsonState(x.progress);
+      return body.replaceChildren(h("div", { class: "card" }, line("Jetson", x.error || "Not found", "var(--red)"), js0 ? line("Big model", js0.text, js0.color) : null), open,
+        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot, and on the C4's Wi-Fi once the Jetson has joined the hotspot one time. Wake the Jetson below; it shows up in about a minute."), ...holdPart(x));
     }
     const l = x.link || {}, e = x.engine || {}, s = x.stats, sy = x.system || {};
     const rows = [line("Jetson", x.error || `Found · ${x.host}`, x.error ? "var(--red)" : "var(--green)")];
+    const js = jetsonState(x.progress);
+    if (js) rows.push(line("Big model", js.text, js.color));
     if (x.error) { /* stopped answering: nothing more to show */ } else if (x.auth === "required" && !x.signed_in) rows.push(line("Sign-in", "Needed once", "var(--orange, #ff9f0a)"));
     else {
       rows.push(line("comma link", l.state === "connected" ? `${JET_LINK[l.medium] || l.medium}${l.client ? ` · ${l.client}` : ""}` : (l.state || "–"), l.state === "connected" ? "var(--green)" : null));
@@ -1675,6 +1678,20 @@ function jetlinkPage() {
 
 // ---------- driving models ----------
 const STAR = (on) => `<svg viewBox="0 0 24 24" fill="${on ? "#ffd60a" : "none"}" stroke="${on ? "#ffd60a" : "currentColor"}" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>`;
+// the Jetson's own big-model work (download, build, load), from Jetlink's report to the C4
+const JET_STAGE = { download: "Downloading", downloading: "Downloading", upload: "Sending to the Jetson", patch: "Building", parse: "Building", convert: "Building",
+  compile: "Building", build: "Building", load: "Loading", warm: "Warming up", connect: "Connecting", connecting: "Connecting", waiting: "Waiting", ready: "Ready", failed: "Failed" };
+function jetsonState(p) {
+  if (!p) return null;
+  const done = p.stage === "ready", failed = p.stage === "failed" || /failed/.test(p.code || "");
+  const stale = !done && !failed && p.age > 90;
+  const busy = !done && !failed && !stale;
+  const pct = busy && p.frac > 0 && p.frac < 1 ? Math.round(p.frac * 100) : null;
+  const parts = [JET_STAGE[p.stage] || p.stage, pct != null ? `${pct}%` : ""].filter(Boolean).join(" ");
+  const msg = done ? "" : (p.msg || "").replace(/^jetson downloading /i, "");
+  const text = [parts, msg, stale ? `no news for ${Math.round(p.age / 60)} min` : ""].filter(Boolean).join(" · ");
+  return { text, busy, pct, color: done ? "var(--green)" : failed ? "var(--red)" : stale ? "var(--sub)" : "var(--accent)" };
+}
 function modelsView(panel) {
   const v = makeView("Models", "Settings"); v.append(h("h1", {}, "Models"));
   const hero = h("div", { class: "hero" }); const srcWrap = h("div", {}); const tools = h("div", { class: "card" });
@@ -1725,6 +1742,11 @@ function modelsView(panel) {
       kids.push(h("div", { class: "hmeta" }, paused ? `${name} · paused at ${Math.round(frac * 100)}% · resumes when the car is off` : `Downloading ${name} · ${Math.round(frac * 100)}%`),
         h("div", { class: "progress" }, h("i", { style: frac > 0 || paused ? `width:${Math.round(frac * 100)}%;animation:none;transform:none${paused ? ";background:var(--sub)" : ""}` : "" })), cancel);
     }
+    const js = jetsonState(ms.jetson);
+    if (js) {
+      kids.push(h("div", { class: "hmeta", style: `color:${js.color}` }, `Big model on the Jetson: ${js.text}`));
+      if (js.busy) kids.push(h("div", { class: "progress" }, h("i", { style: js.pct != null ? `width:${js.pct}%;animation:none;transform:none` : "" })));
+    }
     if (!ms.offroad) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "Park and turn the car off to change models."));
     hero.replaceChildren(...kids);
     srcWrap.replaceChildren(...ms.sources.map((src) => {
@@ -1739,7 +1761,7 @@ function modelsView(panel) {
     clear.addEventListener("click", () => confirmSheet("Clear downloaded models?", "Deletes downloaded models from the C4. The selected model downloads again when needed.", "Clear", () => act({ action: "clear_cache" })));
     tools.replaceChildren(refresh, clear);
   }
-  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, ms && ms.downloading ? 1500 : 4000); };
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, ms && (ms.downloading || (jetsonState(ms.jetson) || {}).busy) ? 1500 : 4000); };
   if (pushView(v, fns, "#/p/models")) loop();
 }
 

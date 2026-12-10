@@ -1294,6 +1294,27 @@ def _folder(bundle) -> str:
   return next((o.value for o in bundle.overrides if o.key == "folder"), "")
 
 
+JETSON_PROGRESS_KEY = "AcceleratorProgress"
+
+
+def jetson_progress() -> dict | None:
+  """The Jetson's own work on the big model (download, build, load), as Jetlink reports it to the C4: the C4 never
+  downloads a big model itself, so its model manager has nothing to show for one. age: seconds since the last report."""
+  try:
+    from openpilot.sunnypilot.jetlink_adapter import link_on
+    if not link_on():
+      return None
+    p = params.get(JETSON_PROGRESS_KEY)
+    if not isinstance(p, dict) or not p.get("stage"):
+      return None
+    age = max(0.0, datetime.now().timestamp() - os.path.getmtime(params.get_param_path(JETSON_PROGRESS_KEY)))
+  except Exception:
+    return None
+  frac = p.get("frac")
+  return {"stage": str(p["stage"]), "frac": float(frac) if isinstance(frac, (int, float)) and not isinstance(frac, bool) else None,
+          "msg": str(p.get("msg") or ""), "code": str(p.get("code") or ""), "age": round(age)}
+
+
 def models_state() -> dict:
   from openpilot.sunnypilot.models.fetcher import get_cached_bundles
   from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle
@@ -1321,7 +1342,7 @@ def models_state() -> dict:
                     "selected": {"ref": sel.ref, "name": sel.displayName} if sel else None,
                     "bundles": [{"ref": b.ref, "name": b.displayName, "folder": _folder(b), "index": b.index} for b in bundles]})
   return {"sources": sources, "favorites": favs, "downloading": params.get("ModelManager_DownloadRef"),
-          "progress": _model_progress_now(), "offroad": params.get_bool("IsOffroad")}
+          "progress": _model_progress_now(), "offroad": params.get_bool("IsOffroad"), "jetson": jetson_progress()}
 
 
 def _model_progress_now() -> dict | None:
@@ -2214,7 +2235,8 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/jetlink":
         # the 254-host sweep only parked or from the Jetlink page, not every 15 s from the C4 tab while driving
         pk, page = parked(), "page" in parse_qs(urlsplit(self.path).query)
-        return self._json(HTTPStatus.OK, {**jetlink_web.JETLINK.status(pk or page), "hold": jetlink_web.HOLD.state(), "parked": pk})
+        return self._json(HTTPStatus.OK, {**jetlink_web.JETLINK.status(pk or page), "hold": jetlink_web.HOLD.state(), "parked": pk,
+                                               "progress": jetson_progress()})
       if path == "/api/backup":
         if parse_qs(urlsplit(self.path).query).get("status"):
           return self._json(HTTPStatus.OK, backup_status())

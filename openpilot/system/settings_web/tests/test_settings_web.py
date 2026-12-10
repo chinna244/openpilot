@@ -834,8 +834,9 @@ def test_network_today_only_and_wlan_station(monkeypatch):
 def test_jetlink_sweep_only_when_allowed(monkeypatch):
   from openpilot.system.settings_web import jetlink_web
   jl = jetlink_web.Jetlink()
-  monkeypatch.setattr(jl, "candidates", lambda: ([], [f"192.168.43.{i}" for i in range(2, 10)]))
+  monkeypatch.setattr(jl, "_nets", lambda: ([], []))
+  monkeypatch.setattr(jl, "candidates", lambda nets=None: ([], [f"192.168.43.{i}" for i in range(2, 10)]))
   swept = []
-  monkeypatch.setattr(jl, "_first", lambda hosts, timeout: swept.append(len(hosts)) and None)
+  monkeypatch.setattr(jl, "_first", lambda hosts, timeout, check=None: swept.append(len(hosts)) and None)
   assert jl.find(sweep_ok=False) is None and swept == [0]  # likely list only (empty), no sweep
   assert jl.find(sweep_ok=True) is None and swept == [0, 0, 8]  # parked / the Jetlink page: the sweep runs

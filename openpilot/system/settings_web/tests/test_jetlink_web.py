@@ -182,7 +182,7 @@ class TestJetlinkWeb(JetlinkCase):
   def test_not_found(self):
     jl = jetlink_web.JETLINK
     jl.host, jl.seen, jl.swept = None, 0.0, time.monotonic()
-    jl.candidates = lambda: ([], [])
+    jl.candidates = lambda nets=None: ([], [])
     assert json.loads(self.req("/api/jetlink")[2])["found"] is False
     code, _, body = self.req("/jetlink/")
     assert code == 502 and b"Jetson not found" in body
@@ -235,9 +235,69 @@ class TestJetlinkWeb(JetlinkCase):
     jl._wlan_hotspot = lambda: True  # hotspot fell back onto wlan0: that is the C4's own network now
     jl._local = lambda: [("wlan0", ipaddress.ip_interface("192.168.43.1/24"))]
     jl._neighbors = lambda iface: ["192.168.43.87"]
-    jl._leases = lambda: []
+    jl._leases = list
     likely, sweep = jl.candidates()
     assert likely == ["192.168.43.87"] and sweep and "192.168.43.1" not in sweep
+
+  def _home(self, mac_of, up=("192.168.1.73", "192.168.1.80")):
+    import ipaddress
+    jl = jetlink_web.Jetlink(port=self.fake.server_address[1])
+    jl._wlan_hotspot = lambda: False
+    jl._local = lambda: [("ap0", ipaddress.ip_interface("192.168.43.1/24")), ("wlan0", ipaddress.ip_interface("192.168.1.254/24"))]
+    jl._neighbors = lambda iface: {"ap0": [], "wlan0": ["192.168.1.73", "192.168.1.80"]}[iface]
+    jl._leases = list
+    jl._mac = lambda iface, ip: mac_of.get(ip, "")
+    jl.probe = lambda host, timeout=0.8: host in up  # each answers like Jetlink
+    return jl
+
+  def test_wifi_search_needs_learned_address(self):
+    self.params.remove(jetlink_web.MAC_KEY)
+    jl = self._home({"192.168.1.73": "f0:68:e3:10:b9:7f"})
+    assert jl.wifi_candidates() == ([], [], None)
+    assert jl.find() is None
+
+  def test_wifi_only_the_jetsons_address(self):
+    self.params.put(jetlink_web.MAC_KEY, "F0:68:E3:10:B9:7F", block=True)
+    jl = self._home({"192.168.1.73": "aa:bb:cc:dd:ee:ff", "192.168.1.80": "f0:68:e3:10:b9:7f"})  # .73 poses as Jetlink
+    assert jl.find() == "192.168.1.80" and jl.host_shared
+    jl._mac = lambda iface, ip: "aa:bb:cc:dd:ee:ff"  # the address now belongs to another device, seconds later
+    assert jl.find(sweep_ok=False) is None and jl.host is None and jl.host_check is None
+    self.params.remove(jetlink_web.MAC_KEY)
+
+  def test_wifi_sweep_checks_address(self):
+    self.params.put(jetlink_web.MAC_KEY, "f0:68:e3:10:b9:7f", block=True)
+    jl = self._home({"192.168.1.90": "f0:68:e3:10:b9:7f", "192.168.1.73": "aa:bb:cc:dd:ee:ff", "192.168.1.80": "aa:bb:cc:dd:ee:fe"})
+    jl.probe = lambda host, timeout=0.8: host in ("192.168.1.73", "192.168.1.80", "192.168.1.90")
+    assert jl.find(sweep_ok=False) is None  # no sweep while driving
+    jl.swept = -1e9
+    assert jl.find() == "192.168.1.90"
+    self.params.remove(jetlink_web.MAC_KEY)
+
+  def test_hotspot_find_learns_address(self):
+    self.params.remove(jetlink_web.MAC_KEY)
+    jl = self._home({"192.168.43.87": "f0:68:e3:10:b9:7f"}, up=("192.168.43.87", "192.168.1.73"))
+    jl._neighbors = lambda iface: {"ap0": ["192.168.43.87"], "wlan0": []}[iface]
+    assert jl.find() == "192.168.43.87" and not jl.host_shared
+    assert jl.pinned_mac() == "f0:68:e3:10:b9:7f"
+    self.params.remove(jetlink_web.MAC_KEY)
+
+  def test_hotspot_wins_over_wifi(self):
+    self.params.put(jetlink_web.MAC_KEY, "f0:68:e3:10:b9:7f", block=True)
+    jl = self._home({"192.168.43.87": "f0:68:e3:10:b9:7f", "192.168.1.73": "f0:68:e3:10:b9:7f"}, up=("192.168.43.87", "192.168.1.73"))
+    jl._neighbors = lambda iface: {"ap0": ["192.168.43.87"], "wlan0": ["192.168.1.73"]}[iface]
+    assert jl.find() == "192.168.43.87" and not jl.host_shared
+    self.params.remove(jetlink_web.MAC_KEY)
+
+  def test_mac_parse(self):
+    import subprocess as sp
+    real = sp.run
+    try:
+      sp.run = lambda *a, **k: sp.CompletedProcess(a, 0, "192.168.1.73 lladdr F0:68:E3:10:B9:7F STALE\n", "")
+      assert jetlink_web.Jetlink._mac("wlan0", "192.168.1.73") == "f0:68:e3:10:b9:7f"
+      sp.run = lambda *a, **k: sp.CompletedProcess(a, 0, "192.168.1.73 FAILED\n", "")
+      assert jetlink_web.Jetlink._mac("wlan0", "192.168.1.73") == ""
+    finally:
+      sp.run = real
 
 
 FAKE_HOLD = """import json, signal, subprocess, sys
@@ -316,3 +376,55 @@ class TestJetlinkHold(JetlinkCase):
     jetlink_web.HOLD_SCRIPT.write_text("import sys\nsys.exit(1)\n")  # like no jetlinkd to borrow from
     code, r = self.act("wake")
     assert code == 409 and "Couldn't wake" in r["error"] and self.hold()["running"] is False
+
+
+class TestJetsonProgress(JetlinkCase):
+  """The Jetson's big-model work reaches the app's Models and Jetlink pages."""
+  def setup_method(self):
+    JetlinkCase.openpilot_setup_method(self)
+    self.params.remove("AcceleratorProgress")
+    self.params.remove("JetlinkLink")
+
+  def test_reported(self):
+    self.params.put("JetlinkLink", 1, block=True)
+    self.params.put("AcceleratorProgress", {"stage": "download", "frac": 0.4, "msg": "jetson downloading 300 of 766 MB", "code": "download"}, block=True)
+    p = sw.jetson_progress()
+    assert p["stage"] == "download" and p["frac"] == 0.4 and p["msg"].startswith("jetson downloading") and p["code"] == "download" and p["age"] <= 5
+    assert json.loads(self.req("/api/jetlink")[2])["progress"]["stage"] == "download"
+
+  def test_link_off_or_nothing(self):
+    self.params.put("AcceleratorProgress", {"stage": "build", "frac": 0.5, "msg": ""}, block=True)
+    self.params.put("JetlinkLink", 0, block=True)
+    assert sw.jetson_progress() is None
+    self.params.put("JetlinkLink", 1, block=True)
+    self.params.remove("AcceleratorProgress")
+    assert sw.jetson_progress() is None
+
+  def test_odd_record(self):
+    self.params.put("JetlinkLink", 1, block=True)
+    self.params.put("AcceleratorProgress", {"stage": "load", "frac": True}, block=True)
+    p = sw.jetson_progress()
+    assert p["frac"] is None and p["msg"] == "" and p["code"] == ""
+    self.params.put("AcceleratorProgress", {"frac": 0.5}, block=True)
+    assert sw.jetson_progress() is None
+
+
+class TestJetlinkReuse(JetlinkCase):
+  def test_hotspot_host_rechecked_on_reuse(self):
+    import ipaddress
+    jl = jetlink_web.Jetlink(port=self.fake.server_address[1])
+    self.params.remove(jetlink_web.MAC_KEY)
+    nets = {"ap": True}
+    jl._wlan_hotspot = lambda: nets["ap"]
+    jl._local = lambda: [("wlan0", ipaddress.ip_interface("192.168.43.1/24"))]
+    jl._neighbors = lambda iface: ["192.168.43.87"]
+    jl._leases = list
+    jl._mac = lambda iface, ip: "f0:68:e3:10:b9:7f"
+    jl.probe = lambda host, timeout=0.8: True
+    assert jl.find() == "192.168.43.87" and not jl.host_shared
+    nets["ap"] = False  # wlan0 joined a Wi-Fi on the same subnet: no longer the C4's own network
+    jl._mac = lambda iface, ip: "aa:bb:cc:dd:ee:ff"  # another device holds the IP there
+    jl.seen = 0.0
+    assert jl.find(sweep_ok=False) is None
+    self.params.remove(jetlink_web.MAC_KEY)
+
