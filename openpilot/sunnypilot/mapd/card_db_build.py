@@ -2,7 +2,8 @@
 """Build the on-device card map database from the decoded Mazda nav SD card (PC tool; the card data is licensed for personal
 use: never commit or share the input or the output).
 
-  python card_db_build.py <us_roads.sqlite> <out.sqlite> <space> [<space> ...]   (Wisconsin 50, Illinois 14)
+  python card_db_build.py <us_roads.sqlite> <out.sqlite> <space> [<space> ...]   (one file; Wisconsin 50, Illinois 14)
+  python card_db_build.py --states <us_roads.sqlite> <out_dir> [WI IL ...]        (one file per state + manifest.json; all by default)
 
 Output schema (read by sunnypilot/mapd/live_map_data/card_map.py):
   meta(key, value)                      schema version, source, spaces
@@ -20,13 +21,19 @@ At build time:
     them, within SNAP_M, so the junction is connected
   - one-way links against their geometry are turned around, and their two speeds swapped with them
 """
+import hashlib
+import json
 import math
+import os
 import sqlite3
 import struct
 import sys
 
 SCHEMA_VERSION = 2
 SNAP_M = 45.
+MARGIN_DEG = .03  # ~3 km of each neighbouring state's roads in a state's file
+DATA_VERSION = 'HERE NA 26Q1'
+DATA_SOURCE = 'HERE NA 26Q1 (Mazda nav SD), personal use only'
 SERVICE_ROAD_TYPE = 3
 
 
@@ -56,12 +63,17 @@ def create(out: sqlite3.Connection) -> None:
   ''')
 
 
-def copy_space(src: sqlite3.Connection, out: sqlite3.Connection, space: int) -> int:
-  """links of one region, one-way-against turned around; returns the count"""
+def copy_space(src: sqlite3.Connection, out: sqlite3.Connection, space: int, bbox=None) -> int:
+  """links of one region (only those meeting bbox = (min_lat, max_lat, min_lon, max_lon) when given), one-way-against turned
+  around; returns the count"""
   n = 0
+  where, args = 'l.space = ?', [space]
+  if bbox is not None:
+    where += ' AND l.max_lat >= ? AND l.min_lat <= ? AND l.max_lon >= ? AND l.min_lon <= ?'
+    args += [bbox[0], bbox[1], bbox[2], bbox[3]]
   rows = src.execute('SELECT l.link_id, l.geom, l.tile, l.start_node, l.end_node, a.oneway, a.road_type, a.ramp, a.lanes, ' +
                      'a.lanes_fwd, a.lanes_bwd, a.speed_fwd, a.speed_bwd FROM links l JOIN attrs a ON a.space = l.space AND ' +
-                     'a.attr = l.attr WHERE l.space = ?', (space,))
+                     f'a.attr = l.attr WHERE {where}', args)
   batch = []
   for lid, g, tile, sn, en, ow, rt, rp, ln, lf, lb, vf, vb in rows:
     pts = _pts(g)
@@ -78,10 +90,12 @@ def copy_space(src: sqlite3.Connection, out: sqlite3.Connection, space: int) -> 
       n += _insert(out, batch)
       batch = []
   n += _insert(out, batch)
+  box = '' if bbox is None else ' AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?'
   for kind, table in (('stop', 'stop_signs'), ('signal', 'signals')):
     cond = 'is_stop_sign = 1' if kind == 'stop' else "kind = 'traffic_signals'"
     out.executemany(f'INSERT INTO {table} VALUES (?, ?, ?, ?)',
-                    src.execute(f'SELECT space, link_id, lat, lon FROM relations WHERE space = ? AND {cond}', (space,)))
+                    src.execute(f'SELECT space, link_id, lat, lon FROM relations WHERE space = ? AND {cond}{box}',
+                                (space,) if bbox is None else (space, *bbox)))
   return n
 
 
@@ -151,26 +165,94 @@ def update_boxes(out: sqlite3.Connection) -> None:
     out.execute('UPDATE links_rtree SET min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ? WHERE id = ?', (*_box(pts), rid))
 
 
-def main(argv: list[str]) -> None:
-  src_path, out_path, spaces = argv[0], argv[1], [int(s) for s in argv[2:]]
-  src = sqlite3.connect(f'file:{src_path}?mode=ro', uri=True)
+def build(src: sqlite3.Connection, out_path: str, parts, meta: dict) -> None:
+  """parts: [(space, bbox or None)] copied into one file; meta: extra meta keys"""
   out = sqlite3.connect(out_path)
   out.execute('PRAGMA journal_mode = OFF')
   out.execute('PRAGMA synchronous = OFF')
   create(out)
-  for sp in spaces:
-    print('space', sp, 'links', copy_space(src, out, sp), flush=True)
+  for sp, bbox in parts:
+    print('space', sp, 'links', copy_space(src, out, sp, bbox), flush=True)
   out.commit()
   print('snap main (groups snapped, left)', snap_cross_tile(out, True), flush=True)
   print('snap all (groups snapped, left)', snap_cross_tile(out, False), flush=True)
   update_boxes(out)
   out.execute('CREATE INDEX stop_signs_lat ON stop_signs(lat)')
   out.execute('CREATE INDEX signals_lat ON signals(lat)')
-  out.executemany('INSERT INTO meta VALUES (?, ?)', [('schema_version', str(SCHEMA_VERSION)), ('spaces', ','.join(map(str, spaces))),
-                                                      ('source', 'HERE NA 26Q1 (Mazda nav SD), personal use only')])
+  out.executemany('INSERT INTO meta VALUES (?, ?)', [('schema_version', str(SCHEMA_VERSION)), ('spaces', ','.join(str(p[0]) for p in parts)),
+                                                      ('source', DATA_SOURCE), ('data_version', DATA_VERSION), *meta.items()])
   out.commit()
   out.execute('VACUUM')
   out.close()
+
+
+def region_bboxes(src: sqlite3.Connection, cache: str) -> dict[str, tuple[int, list[float]]]:
+  """USA_<ST> -> (space, [min_lat, max_lat, min_lon, max_lon]) from the links (one full scan, cached as JSON)"""
+  if os.path.exists(cache):
+    return {k: (v[0], v[1]) for k, v in json.load(open(cache)).items()}
+  names = dict(src.execute("SELECT space, name FROM regions WHERE name LIKE 'USA_%'"))
+  out = {}
+  for sp, a, b, c, d in src.execute('SELECT space, MIN(min_lat), MAX(max_lat), MIN(min_lon), MAX(max_lon) FROM links GROUP BY space'):
+    if sp in names:
+      out[names[sp]] = (sp, [a, b, c, d])
+  with open(cache, 'w') as f:
+    json.dump(out, f)
+  return out
+
+
+def state_parts(boxes, name: str):
+  """the state's own space, and every other state's links within MARGIN_DEG of its box (so border roads join up)"""
+  sp, (a, b, c, d) = boxes[name]
+  mlo = MARGIN_DEG / max(math.cos(math.radians((a + b) / 2)), .1)
+  ext = (a - MARGIN_DEG, b + MARGIN_DEG, c - mlo, d + mlo)
+  parts = [(sp, None)]
+  for other, (sp2, (a2, b2, c2, d2)) in sorted(boxes.items()):
+    if other != name and b2 >= ext[0] and a2 <= ext[1] and d2 >= ext[2] and c2 <= ext[3]:
+      parts.append((sp2, ext))
+  return parts
+
+
+def sha256(path: str) -> str:
+  h = hashlib.sha256()
+  with open(path, 'rb') as f:
+    for chunk in iter(lambda: f.read(1 << 20), b''):
+      h.update(chunk)
+  return h.hexdigest()
+
+
+def build_states(src_path: str, out_dir: str, names: list[str]) -> None:
+  """one file per state (card_<ST>.sqlite) and manifest.json (read by sunnypilot/mapd/card_download.py)"""
+  src = sqlite3.connect(f'file:{src_path}?mode=ro', uri=True)
+  os.makedirs(out_dir, exist_ok=True)
+  boxes = region_bboxes(src, os.path.join(out_dir, 'bboxes.json'))
+  names = names or sorted(n[4:] for n in boxes)
+  man_path = os.path.join(out_dir, 'manifest.json')
+  man = json.load(open(man_path)) if os.path.exists(man_path) else {'schema_version': SCHEMA_VERSION, 'data_version': DATA_VERSION, 'states': {}}
+  for st in names:
+    name = f'USA_{st}'
+    path = os.path.join(out_dir, f'card_{st}.sqlite')
+    if os.path.exists(path) and st in man['states'] and man['states'][st]['size'] == os.path.getsize(path):
+      continue  # built already (resumable)
+    tmp = path + '.building'
+    if os.path.exists(tmp):
+      os.remove(tmp)
+    print('state', st, flush=True)
+    build(src, tmp, state_parts(boxes, name), {'state': st, 'bbox': json.dumps(boxes[name][1])})
+    os.replace(tmp, path)
+    man['states'][st] = {'file': os.path.basename(path), 'size': os.path.getsize(path), 'sha256': sha256(path), 'bbox': boxes[name][1]}
+    man['schema_version'], man['data_version'] = SCHEMA_VERSION, DATA_VERSION
+    with open(man_path + '.tmp', 'w') as f:
+      json.dump(man, f, indent=1, sort_keys=True)
+    os.replace(man_path + '.tmp', man_path)
+
+
+def main(argv: list[str]) -> None:
+  if argv and argv[0] == '--states':
+    build_states(argv[1], argv[2], argv[3:])
+    return
+  src_path, out_path, spaces = argv[0], argv[1], [int(s) for s in argv[2:]]
+  src = sqlite3.connect(f'file:{src_path}?mode=ro', uri=True)
+  build(src, out_path, [(sp, None) for sp in spaces], {})
 
 
 if __name__ == '__main__':

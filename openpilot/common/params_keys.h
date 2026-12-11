@@ -142,6 +142,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RouteCount", {PERSISTENT, INT, "0"}},
     {"JetlinkWebPassword", {PERSISTENT | DONT_LOG, STRING}},
     {"JetlinkWifiMac", {PERSISTENT, STRING}},
+    {"CardMapServer", {PERSISTENT | DONT_LOG, STRING}},  // card map downloads (sunnypilot/mapd/card_download.py): base URL
+    {"CardMapAuth", {PERSISTENT | DONT_LOG, STRING}},  // user:password for CardMapServer
+    {"CardMapStates", {PERSISTENT, STRING}},  // JSON list of state codes chosen in the app
+    {"CardMapAuto", {PERSISTENT, BOOL, "1"}},  // also download the state the C4 is in and its neighbours
+    {"CardMapCheckNow", {CLEAR_ON_MANAGER_START, BOOL}},  // the app asks for a check now
     {"SnoozeUpdate", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SshEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TermsVersion", {PERSISTENT, STRING}},

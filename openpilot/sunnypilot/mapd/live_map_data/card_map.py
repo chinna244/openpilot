@@ -13,6 +13,7 @@ CardMap keeps two graphs: with service roads (speed limits, a service road only 
 
 Phase 0 (BUILD-PLAN): nothing reads this yet.
 """
+import json
 import math
 import os
 import sqlite3
@@ -24,7 +25,8 @@ from types import SimpleNamespace
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.mapd.live_map_data import turn_map as tm
 
-DEFAULT_PATH = "/data/media/0/navsd/card_wi_il.sqlite"
+DEFAULT_DIR = "/data/media/0/navsd"
+FILE_MARGIN_DEG = .05  # a state file is read when the car is within this of its own box (it carries ~.03 deg of neighbours)
 SCHEMA_VERSION = 2
 # card road type -> OSM highway class; 5 routes, 1,368 fixes against the logged OSM class: 9 motorway 528/537, (10, ramp)
 # motorway 51/51, 2 motorway link 60/67, 14 motorway link 4/5, 1 secondary 394/555 (tertiary 118, primary 34), 15 residential
@@ -49,9 +51,9 @@ def card_hw(road_type: int, ramp: int) -> str:
 
 
 class CardGraph(tm.TurnMap):
-  def __init__(self, db: sqlite3.Connection, service: bool):
+  def __init__(self, dbs: list, service: bool):
     super().__init__('')
-    self.db = db
+    self.dbs = dbs  # [(connection, (min_lat, max_lat, min_lon, max_lon) or None, own spaces)]
     self.service = service
     self.col = 'geom' if service else 'geom_main'
     self.info: list[tuple[tuple[int, int], int, int, int]] = []  # per way: ((space, link_id), speed along, against, service)
@@ -64,14 +66,25 @@ class CardGraph(tm.TurnMap):
   def _rebuild(self, lat: float, lon: float, now: float) -> bool:
     dlat = tm.BOX_M / tm.EARTH_R * 180. / math.pi
     dlon = dlat / max(math.cos(math.radians(lat)), .1)
-    # each graph has its own tile-border snapping (card_db_build.py): geom with service roads, geom_main without
-    rows = self.db.execute(
-      f'SELECT l.space, l.link_id, l.road_type, l.ramp, l.oneway, l.lanes, l.speed_fwd, l.speed_bwd, l.service, l.{self.col} ' +
-      'FROM links_rtree r JOIN links l ON l.id = r.id WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?'
-      + ('' if self.service else ' AND l.service = 0'),
-      (lat - dlat, lat + dlat, lon - dlon, lon + dlon)).fetchall()
+    # each graph has its own tile-border snapping (card_db_build.py): geom with service roads, geom_main without.
+    # State files overlap at their borders: a link is added once, by (space, link_id)
+    box = (lat - dlat, lat + dlat, lon - dlon, lon + dlon)
+    rows = []
+    for db, fb, own in self.dbs:
+      if fb is not None and (fb[1] < box[0] or fb[0] > box[1] or fb[3] < box[2] or fb[2] > box[3]):
+        continue
+      rows += [(r[0] not in own, *r) for r in db.execute(
+        f'SELECT l.space, l.link_id, l.road_type, l.ramp, l.oneway, l.lanes, l.speed_fwd, l.speed_bwd, l.service, l.{self.col} ' +
+        'FROM links_rtree r JOIN links l ON l.id = r.id WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?'
+        + ('' if self.service else ' AND l.service = 0'), box)]
+    # a border link is in both states' files: its own state's copy first (snapped against its own neighbours there)
+    rows.sort(key=lambda r: r[0])
     self._clear()
-    for sp, lid, rt, rp, ow, ln, vf, vb, sv, g in rows:
+    seen = set()
+    for _, sp, lid, rt, rp, ow, ln, vf, vb, sv, g in rows:
+      if (sp, lid) in seen:
+        continue
+      seen.add((sp, lid))
       pts = list(struct.iter_unpack('<ii', g))
       w = SimpleNamespace(id=lid, oneWay=bool(ow), highwayClass=card_hw(rt, rp), lanes=int(ln),
                           nodes=[SimpleNamespace(latitude=a / 1e7, longitude=b / 1e7) for a, b in pts])
@@ -186,17 +199,34 @@ class CardGraph(tm.TurnMap):
 class CardMap:
   """the card's answers for one GPS fix: current speed limit (main road first) and the stop sign ahead"""
 
-  def __init__(self, path: str):
-    self.db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, check_same_thread=False)
-    try:
-      v = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-      if v is None or int(v[0]) != SCHEMA_VERSION:
-        raise ValueError(f'card map schema {v} != {SCHEMA_VERSION}')
-    except Exception:
-      self.db.close()
-      raise
-    self.main = CardGraph(self.db, service=False)
-    self.all = CardGraph(self.db, service=True)
+  def __init__(self, paths):
+    """paths: one card map file or a list (state files; those failing to open or of another schema are skipped, the first
+    error raised when none opens)"""
+    self.dbs = []
+    err = None
+    for path in [paths] if isinstance(paths, str) else paths:
+      db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, check_same_thread=False)
+      try:
+        v = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if v is None or int(v[0]) != SCHEMA_VERSION:
+          raise ValueError(f'card map schema {v} != {SCHEMA_VERSION}: {path}')
+        meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+        sps = [int(x) for x in str(meta.get('spaces', '')).split(',') if x]
+        own = set(sps[:1] if 'state' in meta else sps)  # a state file's own region (the rest is its border margin)
+        b = (meta['bbox'],) if 'bbox' in meta else None
+        # a state file carries ~3 km of its neighbours: its own box, widened, decides whether it is read
+        fb = None if b is None else [float(x) for x in json.loads(b[0])]
+        if fb is not None:
+          fb = (fb[0] - FILE_MARGIN_DEG, fb[1] + FILE_MARGIN_DEG, fb[2] - 2 * FILE_MARGIN_DEG, fb[3] + 2 * FILE_MARGIN_DEG)
+        self.dbs.append((db, fb, own))
+      except Exception as e:
+        db.close()
+        err = err or e
+    if not self.dbs:
+      raise err if err is not None else ValueError('no card map file')
+    self.db = self.dbs[0][0]
+    self.main = CardGraph(self.dbs, service=False)
+    self.all = CardGraph(self.dbs, service=True)
     self._stops: dict[tuple[int, int], list[tuple[float, float]]] = {}
     self._stops_center = None
     self.error_logged = False
@@ -208,9 +238,15 @@ class CardMap:
       d = tm.BOX_M / tm.EARTH_R * 180. / math.pi
       dl = d / max(math.cos(math.radians(lat)), .1)
       self._stops = {}
-      for sp, lid, la, lo in self.db.execute('SELECT space, link_id, lat, lon FROM stop_signs WHERE lat BETWEEN ? AND ? ' +
-                                             'AND lon BETWEEN ? AND ?', (lat - d, lat + d, lon - dl, lon + dl)):
-        self._stops.setdefault((sp, lid), []).append((la, lo))
+      seen = set()
+      for db, fb, _own in self.dbs:
+        if fb is not None and (fb[1] < lat - d or fb[0] > lat + d or fb[3] < lon - dl or fb[2] > lon + dl):
+          continue
+        for sp, lid, la, lo in db.execute('SELECT space, link_id, lat, lon FROM stop_signs WHERE lat BETWEEN ? AND ? ' +
+                                          'AND lon BETWEEN ? AND ?', (lat - d, lat + d, lon - dl, lon + dl)):
+          if (sp, lid, la, lo) not in seen:
+            seen.add((sp, lid, la, lo))
+            self._stops.setdefault((sp, lid), []).append((la, lo))
       self._stops_center = (lat, lon)
     return self._stops
 
@@ -278,12 +314,33 @@ class SharedLimit:
 SHARED_LIMIT = SharedLimit()
 
 
-def open_card_map(path: str = DEFAULT_PATH) -> CardMap | None:
-  """the card map, or None when the file is missing, unreadable or of another schema (features then run as without it)"""
-  if not os.path.exists(path):
+def card_files(folder: str = DEFAULT_DIR) -> list[str]:
+  """the card map files in the folder (state files card_<ST>.sqlite and the first WI+IL file), not downloads in progress"""
+  try:
+    return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.startswith('card_') and f.endswith('.sqlite'))
+  except OSError:
+    return []
+
+
+def folder_signature(folder: str = DEFAULT_DIR) -> tuple:
+  """changes when a file is added, replaced or removed (the turn map thread reopens the map then)"""
+  out = []
+  for p in card_files(folder):
+    try:
+      st = os.stat(p)
+      out.append((p, st.st_size, st.st_mtime_ns))
+    except OSError:
+      pass
+  return tuple(out)
+
+
+def open_card_map(folder: str = DEFAULT_DIR) -> CardMap | None:
+  """the card map over every file in the folder, or None when there is none that opens (features then run as without it)"""
+  files = card_files(folder)
+  if not files:
     return None
   try:
-    return CardMap(path)
+    return CardMap(files)
   except Exception:
-    cloudlog.exception("card_map: cannot open %s", path)
+    cloudlog.exception("card_map: cannot open %s", folder)
     return None

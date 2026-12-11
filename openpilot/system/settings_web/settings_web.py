@@ -1662,6 +1662,76 @@ def maps_action(body: dict) -> tuple[bool, str]:
   return True, msg
 
 
+CARD_STATE_RE = re.compile(r"^[A-Z]{2}$")
+
+
+def _card_json(name: str, default):
+  from openpilot.sunnypilot.mapd.live_map_data import card_map
+  try:
+    with open(os.path.join(card_map.DEFAULT_DIR, name)) as f:
+      return json.load(f)
+  except (OSError, ValueError):
+    return default
+
+
+def cardmaps_state() -> dict:
+  """the card map page: server set, auto, chosen states, the downloader's status (card_download.py), installed files"""
+  from openpilot.sunnypilot.mapd import card_download as CD
+  from openpilot.sunnypilot.mapd.live_map_data import card_map
+  server = params.get(CD.SERVER_KEY) or ""
+  legacy = os.path.join(card_map.DEFAULT_DIR, CD.LEGACY)
+  return {"server": urlsplit(server).hostname or "" if server else "", "auto": params.get_bool(CD.AUTO_KEY),
+          "chosen": [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str)], "status": _card_json(CD.STATUS_FILE, {}),
+          "installed": _card_json(CD.INSTALLED_FILE, {}), "legacy": os.path.getsize(legacy) if os.path.exists(legacy) else 0,
+          "offroad": parked(), "near_km": CD.NEAR_KM}
+
+
+def _card_json_param(key: str) -> list:
+  try:
+    v = json.loads(params.get(key) or "[]")
+    return v if isinstance(v, list) else []
+  except ValueError:
+    return []
+
+
+def cardmaps_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.mapd import card_download as CD
+  action = body.get("action")
+  if action == "server":
+    url, user, pw = (str(body.get(k) or "").strip() for k in ("url", "user", "password"))
+    if not url.startswith("https://") or not urlsplit(url).hostname or "@" in urlsplit(url).netloc:
+      return False, "The server address must start with https:// (the login goes in the fields below)"
+    if not user or not pw or ":" in user:
+      return False, "Enter the user name and password for the map files"
+    params.put(CD.SERVER_KEY, url.rstrip("/") + "/")
+    params.put(CD.AUTH_KEY, f"{user}:{pw}")
+    params.put_bool(CD.CHECK_NOW_KEY, True)
+    return True, "Saved. The C4 checks the server when parked on Wi-Fi"
+  if action == "auto":
+    params.put_bool(CD.AUTO_KEY, bool(body.get("on")))
+    params.put_bool(CD.CHECK_NOW_KEY, True)
+    return True, "Downloads where you drive " + ("on" if body.get("on") else "off")
+  if action == "check":
+    params.put_bool(CD.CHECK_NOW_KEY, True)
+    return True, "Checking when parked on Wi-Fi"
+  st = body.get("state")
+  if action in ("add", "remove") and isinstance(st, str) and CARD_STATE_RE.match(st):
+    chosen = [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str) and x != st]
+    if action == "add":
+      params.put(CD.STATES_KEY, json.dumps(sorted(chosen + [st])))
+      params.put_bool(CD.CHECK_NOW_KEY, True)
+      return True, f"{st} downloads when the C4 is parked on Wi-Fi"
+    if st in _card_json(CD.INSTALLED_FILE, {}) and not parked():
+      return False, "Park and turn the car off to remove a map"
+    params.put(CD.STATES_KEY, json.dumps(chosen))
+    import platform
+    mem = Params("/dev/shm/params") if platform.system() != "Darwin" else params
+    CD.Downloader(params, mem, http=object()).remove(st)
+    near = " (it comes back while downloads where you drive is on and you park near it)" if params.get_bool(CD.AUTO_KEY) else ""
+    return True, f"{st} map removed{near}"
+  return False, "bad request"
+
+
 def drive_info(svc: str, fullname: str, timeline: bool = True) -> dict | None:
   """Engaged bar + start/end place names for one cloud drive (coordinates only from the server's own list).
   timeline=False: place names only, without the per-segment events.json downloads."""
@@ -2230,6 +2300,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, vehicle_state())
       if path == "/api/models":
         return self._json(HTTPStatus.OK, models_state())
+      if path == "/api/cardmaps":
+        return self._json(HTTPStatus.OK, cardmaps_state())
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/jetlink":
@@ -2379,6 +2451,10 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/api/models":
       with _write_lock:
         ok, msg = models_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/cardmaps":
+      with _write_lock:
+        ok, msg = cardmaps_action(body)
       return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
     if path == "/api/maps":
       with _write_lock:

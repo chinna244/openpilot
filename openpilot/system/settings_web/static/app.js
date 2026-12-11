@@ -861,6 +861,9 @@ function deviceTab() {
   { const n = navRowEl(JET_ICON, "#76b900", "Jetlink", jetlinkView); ccard.append(n.r);
     const upd = () => { const sm = jetSummary(jet); n.dot.classList.toggle("on", sm.on); n.sub.textContent = sm.text; };
     jetListeners.add(upd); upd(); loadJet(); }
+  { const n = navRowEl(CARD_ICON, "#ff9500", "Card Maps", cardMapsView); ccard.append(n.r);
+    const upd = async () => { try { const c = await api("/api/cardmaps"); const st = cardSummary(c); n.dot.classList.toggle("on", st.on); n.sub.textContent = st.text; } catch (e) { /* offline: keep */ } };
+    upd(); }
   v.append(h("div", { class: "group-title" }, "Connections"), ccard);
   { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
     v.append(h("div", { class: "card", style: "margin-top:22px" }, n.r)); }
@@ -1618,6 +1621,68 @@ function jetSummary(x) {
   return { on: true, text: [l.state === "connected" ? `comma on ${JET_LINK[l.medium] || l.medium}` : "comma not linked",
     s && s.ms != null ? `${s.ms.toFixed(1)} ms` : (x.engine || {}).model || "", x.system && x.system.version ? `v${String(x.system.version).replace(/^v/, "")}` : ""].filter(Boolean).join(" · ") };
 }
+// ---------- card maps: the nav SD card's roads per US state, downloaded from the owner's server (card_download.py) ----------
+const CARD_ICON = P('<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/>');
+const US_STATES = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware", DC: "Washington DC", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming", PR: "Puerto Rico" };
+function cardSummary(c) {
+  const inst = Object.keys(c.installed || {}), dl = c.status && c.status.downloading;
+  if (dl) return { on: true, text: `Downloading ${dl.state} · ${Math.round(100 * dl.done / Math.max(1, dl.total))}%` };
+  if (inst.length) return { on: true, text: `${inst.sort().join(", ")} · ${fmtB(Object.values(c.installed).reduce((a, x) => a + x.size, 0))}` };
+  if (c.legacy) return { on: true, text: `WI + IL · ${fmtB(c.legacy)}` };
+  return { on: false, text: c.server ? "No states yet" : "Not set up" };
+}
+function cardMapsView() {
+  const v = makeView("Card Maps", "Settings"); v.append(h("h1", {}, "Card Maps"));
+  const hero = h("div", { class: "hero" }), body = h("div", {}); v.append(hero, body);
+  let c = null, sig = "";
+  const load = async () => { try { c = await api("/api/cardmaps"); render(); } catch (e) { if (!c) hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  const act = async (b) => { try { const r = await api("/api/cardmaps", b); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } sig = ""; load(); };
+  const BLOCK = { driving: "Downloads wait until the car is parked.", metered: "Downloads wait for Wi-Fi (the C4 is on cellular).", "no server": "Set the server below to start." };
+  function serverForm() {
+    const inp = (ph, type) => h("input", { placeholder: ph, type: type || "text", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      style: "width:100%;border:0;border-radius:10px;padding:10px;margin-top:8px;background:var(--card);color:var(--text);font-size:16px" });
+    const url = inp("https://…/cardmap/"), user = inp("User name"), pw = inp("Password", "password");
+    const save = h("button", { class: "btn", style: "margin-top:10px" }, "Save Server"); save.addEventListener("click", () => { act({ action: "server", url: url.value, user: user.value, password: pw.value }); closeSheet(); });
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Map Server"), h("div", { class: "sdesc", style: "text-align:left" },
+      "Where the C4 downloads the state maps from: your own server, signed in. The card data is for your car only, so keep this private."), url, user, pw, save));
+  }
+  function render() {
+    const s2 = JSON.stringify(c); if (s2 === sig) return; sig = s2;
+    const st = c.status || {}, inst = c.installed || {}, avail = st.available || {}, chosen = new Set(c.chosen || []), want = new Set(st.wanted || []);
+    const sm = cardSummary(c), dl = st.downloading;
+    const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff9500,#ff375f)", html: CARD_ICON }),
+      h("div", { class: "htitle" }, sm.text), h("div", { class: "hsub" }, st.data_version ? `Map data ${st.data_version}` : "Roads, speed limits and stop signs from the car's nav card")];
+    if (dl) kids.push(h("div", { class: "progress" }, h("i", { style: `width:${Math.round(100 * dl.done / Math.max(1, dl.total))}%;animation:none;transform:none` })));
+    if (st.blocked && BLOCK[st.blocked]) kids.push(h("div", { class: "hmeta" }, BLOCK[st.blocked]));
+    if (st.error) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, `Last check: ${st.error}`));
+    else if (st.checked) kids.push(h("div", { class: "hmeta" }, `Checked ${ageText(Date.now() / 1000 - st.checked)}`));
+    hero.replaceChildren(...kids);
+    const sw = h("button", { class: "sw ctrl" + (c.auto ? " on" : ""), role: "switch", "aria-label": "Download where I drive" });
+    sw.addEventListener("click", () => act({ action: "auto", on: !c.auto }));
+    const autoRow = h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Download where I drive"),
+      h("div", { class: "desc" }, `The state the C4 parks in and every state within ${c.near_km} km`)), sw);
+    const srv = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Map server"), h("div", { class: "desc" }, c.server || "Not set")), h("span", { class: "chev", html: CHEV }));
+    srv.addEventListener("click", serverForm);
+    const chk = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Check for maps now")));
+    chk.addEventListener("click", () => act({ action: "check" }));
+    const codes = [...new Set([...Object.keys(avail), ...Object.keys(inst)])].sort((a, b) => (US_STATES[a] || a).localeCompare(US_STATES[b] || b));
+    const rows = codes.map((cd) => {
+      const on = cd in inst, size = (inst[cd] || avail[cd] || {}).size;
+      const tag = on ? h("span", { class: "tag green" }, "on C4") : chosen.has(cd) || want.has(cd) ? h("span", { class: "tag" }, "queued") : null;
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, US_STATES[cd] || cd, tag)), h("div", { class: "val" }, size ? fmtB(size) : ""));
+      r.addEventListener("click", () => on || chosen.has(cd)
+        ? confirmSheet(`Remove ${US_STATES[cd] || cd}?`, "Its map file is deleted from the C4. Driving there uses OSM maps again.", "Remove", () => act({ action: "remove", state: cd }))
+        : confirmSheet(`Download ${US_STATES[cd] || cd}?`, `${size ? fmtB(size) + ", " : ""}downloaded the next time the C4 is parked on Wi-Fi.`, "Download", () => act({ action: "add", state: cd })));
+      return r;
+    });
+    body.replaceChildren(h("div", { class: "card" }, autoRow, srv, chk),
+      h("div", { class: "group-desc" }, "Used for speed limits, turn slowdowns and stop-sign help. Without a state's map the C4 uses OSM there, as before. Downloads only while parked on Wi-Fi."),
+      h("div", { class: "group-title" }, "States"), rows.length ? h("div", { class: "card" }, ...rows) : h("div", { class: "empty" }, c.server ? "Tap Check for maps now while parked on Wi-Fi." : "Set the map server first."));
+  }
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 5000); };
+  if (pushView(v, [], "#/d/cardmaps")) loop();
+}
+
 function jetlinkView() {
   const v = makeView("Jetlink", "Settings"); v.append(h("h1", {}, "Jetlink"));
   const body = h("div", {}); v.append(body);
@@ -2490,6 +2555,7 @@ function openLink(hash) {
   const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
   if (hash === "#/d/battery") return batteryView();
+  if (hash === "#/d/cardmaps") return cardMapsView();
   if (hash === "#/d/notify") return notifyView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }

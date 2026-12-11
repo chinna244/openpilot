@@ -39,6 +39,7 @@ TILE_SIZE = .25           # deg (mapd AREA_BOX_DEGREES)
 TILE_CACHE = 4            # parsed tiles kept
 TILE_RETRY_S = 30.        # a missing tile is looked for again after this long (mapd may download it)
 SLOW_BEARING_V = 2.5      # m/s: below this the fix bearing is noise; the last one from above is held
+CARD_CHECK_FRAMES = 600   # 30 s at 20 Hz: the card map folder is checked for new or removed state files
 
 capnp.remove_import_hook()
 _offline = capnp.load(os.path.join(os.path.dirname(__file__), "offline.capnp"))
@@ -386,13 +387,18 @@ def turn_map_thread(root: str) -> None:
   except (AttributeError, OSError):
     pass
   rk = Ratekeeper(20, print_delay_threshold=None)  # polls faster than the 10 Hz fixes so each is matched soon after it arrives
-  pub, logged = None, False
+  pub, logged, sig = None, False, None
   while True:
     # an error must not end the thread for the drive: log the first, keep going (the planner drops a stale map after 1.6 s)
     try:
-      if pub is None:
+      if pub is None or rk.frame % CARD_CHECK_FRAMES == 0:
         from openpilot.sunnypilot.mapd.live_map_data import card_map  # card_map builds on this module
-        pub = TurnMapPublisher(root, get_gps_location_service(Params()), card_map.open_card_map())
+        s = card_map.folder_signature()
+        if pub is None:
+          pub = TurnMapPublisher(root, get_gps_location_service(Params()), card_map.open_card_map())
+        elif s != sig:  # a state file downloaded (parked only) or removed: reopen the card map
+          pub.card = card_map.open_card_map()
+        sig = s
       pub.step(rk.frame / 20.)
     except Exception:
       if not logged:

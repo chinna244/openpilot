@@ -1,6 +1,7 @@
 """The card map: card_db_build.py on a synthetic source database (same tables and columns as the decoded card), read back by
 live_map_data/card_map.py."""
 import math
+import os
 import sqlite3
 import struct
 
@@ -27,7 +28,8 @@ def build(tmp_path, links, stops=(), spaces=(SP,)):
   stops: [(link_id, (x, y)[, space])]"""
   src = sqlite3.connect(str(tmp_path / 'src.sqlite'))
   src.executescript('''
-    CREATE TABLE links(space INT, tile INT, idx INT, link_id INT, attr INT, start_node INT, end_node INT, geom BLOB);
+    CREATE TABLE links(space INT, tile INT, idx INT, link_id INT, attr INT, start_node INT, end_node INT, geom BLOB,
+                       min_lat REAL, min_lon REAL, max_lat REAL, max_lon REAL);
     CREATE TABLE attrs(space INT, attr INT, oneway INT, road_type INT, ramp INT, lanes INT, lanes_fwd INT, lanes_bwd INT,
                        speed_fwd INT, speed_bwd INT);
     CREATE TABLE relations(space INT, link_id INT, lat REAL, lon REAL, is_stop_sign INT, kind TEXT);
@@ -35,7 +37,9 @@ def build(tmp_path, links, stops=(), spaces=(SP,)):
   for i, (lid, tile, pts, ow, rt, vf, vb, sn, en, *sp) in enumerate(links):
     s = sp[0] if sp else SP
     src.execute('INSERT INTO attrs VALUES (?, ?, ?, ?, 0, 2, 1, 1, ?, ?)', (s, i, ow, rt, vf, vb))
-    src.execute('INSERT INTO links VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (s, tile, i, lid, i, sn, en, geom(pts)))
+    la, lo = [ll(*p)[0] for p in pts], [ll(*p)[1] for p in pts]
+    src.execute('INSERT INTO links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (s, tile, i, lid, i, sn, en, geom(pts), min(la), min(lo), max(la), max(lo)))
   for lid, (x, y), *sp in stops:
     src.execute('INSERT INTO relations VALUES (?, ?, ?, ?, 1, ?)', (sp[0] if sp else SP, lid, *ll(x, y), 'traffic_sign'))
   src.commit()
@@ -141,7 +145,6 @@ def test_schema_and_missing_file(tmp_path):
   db.commit()
   with pytest.raises(ValueError):
     CM.CardMap(path)
-  assert CM.open_card_map(str(tmp_path / 'none.sqlite')) is None
 
 
 def test_stop_not_around_a_corner(tmp_path):
@@ -186,11 +189,17 @@ def test_main_road_without_a_limit_does_not_take_the_service_road(tmp_path):
 def test_unreadable_files_and_read_errors(tmp_path):
   bad = tmp_path / 'bad.sqlite'
   bad.write_bytes(b'not a database' * 100)
-  assert CM.open_card_map(str(bad)) is None
-  empty = tmp_path / 'empty.sqlite'
-  sqlite3.connect(str(empty)).execute('CREATE TABLE x(a)')
-  assert CM.open_card_map(str(empty)) is None
-  m = CM.open_card_map(build(tmp_path, MAIN))
+  bad_dir = tmp_path / 'bad'
+  bad_dir.mkdir()
+  os.replace(bad, bad_dir / 'card_XX.sqlite')
+  sqlite3.connect(str(bad_dir / 'card_YY.sqlite')).execute('CREATE TABLE x(a)')
+  (bad_dir / 'card_ZZ.sqlite.part').write_bytes(b'partial')
+  assert CM.open_card_map(str(bad_dir)) is None
+  assert CM.open_card_map(str(tmp_path / 'missing')) is None
+  folder = tmp_path / 'navsd'
+  folder.mkdir()
+  os.replace(build(tmp_path, MAIN), folder / 'card_WI.sqlite')
+  m = CM.open_card_map(str(folder))
   assert m is not None and m.update(*ll(0, -100), 0., 3.)['matched']
   m.db.close()
   m.main._center = None  # force a rebuild on the closed connection
@@ -342,3 +351,82 @@ def test_read_error_backs_off(tmp_path, mocker):
   assert not m.update(*ll(0, -100), 0., 3.)['matched']
   assert not m.update(*ll(0, -100), 0., 3.)['matched']
   assert calls.call_count == 1  # the second fix is not tried
+
+
+def test_per_state_files_overlap_at_the_border_and_list_in_the_manifest(tmp_path):
+  import json
+  # WI (space 50) north of y=0, IL (space 14) south; a road crosses the border at y=0, split into one link per state;
+  # a far IL road 20 km south is not WI's business
+  links = [(1, 1, [(0, 0), (0, 2000)], 0, 1, 45, 45, 10, 11, 50), (2, 7, [(0, -2000), (0, 0)], 0, 1, 55, 55, 12, 10, 14),
+           (3, 7, [(5000, -22000), (5000, -20000)], 0, 1, 30, 30, 20, 21, 14)]
+  build(tmp_path, links, spaces=(50, 14))
+  src = sqlite3.connect(str(tmp_path / 'src.sqlite'))
+  src.execute('CREATE TABLE regions(space INT, name TEXT)')
+  src.executemany('INSERT INTO regions VALUES (?, ?)', [(50, 'USA_WI'), (14, 'USA_IL'), (99, 'CAN_ON')])
+  src.commit()
+  out = tmp_path / 'states'
+  B.main(['--states', str(tmp_path / 'src.sqlite'), str(out)])
+  man = json.load(open(out / 'manifest.json'))
+  assert sorted(man['states']) == ['IL', 'WI'] and man['schema_version'] == CM.SCHEMA_VERSION
+  for st in ('WI', 'IL'):
+    e = man['states'][st]
+    assert os.path.getsize(out / e['file']) == e['size'] and B.sha256(str(out / e['file'])) == e['sha256']
+  wi = sqlite3.connect(str(out / 'card_WI.sqlite'))
+  assert sorted(r[0] for r in wi.execute('SELECT link_id FROM links')) == [1, 2]  # IL's border link is in WI's file, the far one not
+  assert wi.execute("SELECT value FROM meta WHERE key = 'state'").fetchone()[0] == 'WI'
+  # resumable: a second run builds nothing new
+  mtime = os.path.getmtime(out / 'card_WI.sqlite')
+  B.main(['--states', str(tmp_path / 'src.sqlite'), str(out)])
+  assert os.path.getmtime(out / 'card_WI.sqlite') == mtime
+
+
+def test_several_state_files_are_one_map_without_doubles(tmp_path):
+  # two state files sharing the border link 2 (WI's carries it as its neighbour margin) and its stop sign
+  links = [(1, 1, [(0, -400), (0, 0)], 0, 1, 30, 30, 10, 11), (2, 1, [(0, 0), (0, 400)], 0, 1, 40, 40, 11, 12)]
+  folder = tmp_path / 'navsd'
+  folder.mkdir()
+  a, b = tmp_path / 'a', tmp_path / 'b'
+  a.mkdir()
+  b.mkdir()
+  os.replace(build(a, links, stops=[(2, (0, 400))]), folder / 'card_WI.sqlite')
+  os.replace(build(b, links[1:], stops=[(2, (0, 400))]), folder / 'card_IL.sqlite')
+  m = CM.open_card_map(str(folder))
+  assert len(m.dbs) == 2
+  r = m.update(*ll(0, 300), 0., 3.)
+  assert r['speed_limit'] == 40. and r['matched'] and r['stop_m'] == pytest.approx(100., abs=1.)
+  assert len(m.main.ways) == 2  # link 2 once
+  assert len(m._stops_near(*ll(0, 300))[(SP, 2)]) == 1  # its stop sign once
+  sig = CM.folder_signature(str(folder))
+  os.remove(folder / 'card_IL.sqlite')
+  assert CM.folder_signature(str(folder)) != sig
+
+
+def test_a_state_file_far_away_is_not_read(tmp_path):
+  folder = tmp_path / 'navsd'
+  folder.mkdir()
+  os.replace(build(tmp_path, MAIN), folder / 'card_WI.sqlite')
+  db = sqlite3.connect(str(folder / 'card_WI.sqlite'))
+  db.execute("INSERT INTO meta VALUES ('bbox', '[30.0, 31.0, -100.0, -99.0]')")  # says it covers Texas
+  db.commit()
+  m = CM.open_card_map(str(folder))
+  assert not m.update(*ll(0, -100), 0., 3.)['matched']
+
+
+def test_a_border_link_comes_from_its_own_states_file(tmp_path):
+  # link 7 is Wisconsin's (space 50). IL's file carries a cut copy (border margin), WI's file the whole link.
+  folder = tmp_path / 'navsd'
+  folder.mkdir()
+  a, b = tmp_path / 'a', tmp_path / 'b'
+  a.mkdir()
+  b.mkdir()
+  os.replace(build(a, [(7, 1, [(0, -400), (0, 400)], 0, 1, 30, 30, 10, 11)]), folder / 'card_WI.sqlite')
+  os.replace(build(b, [(7, 1, [(0, -400), (0, 100)], 0, 1, 30, 30, 10, 11)]), folder / 'card_IL.sqlite')
+  for f, st, spaces in (('card_WI.sqlite', 'WI', '50,14'), ('card_IL.sqlite', 'IL', '14,50')):
+    db = sqlite3.connect(str(folder / f))
+    db.execute("UPDATE meta SET value = ? WHERE key = 'spaces'", (spaces,))
+    db.execute("INSERT INTO meta VALUES ('state', ?)", (st,))
+    db.commit()
+  m = CM.open_card_map(str(folder))
+  m.update(*ll(0, -100), 0., 3.)
+  far = max(m.main.ll[i][0] for i in m.main.ways[0]['ids'])
+  assert abs(far - ll(0, 400)[0]) < 1e-6  # WI's own whole copy, not IL's cut one (IL's file is read first)
