@@ -1732,6 +1732,7 @@ function cardMapsView() {
   if (pushView(v, [], "#/d/cardmaps")) loop();
 }
 
+const JET_WAKE_SECS = 90;  // a sleeping Jetson connects in about a minute; longer means it never answered
 function jetlinkView() {
   const v = makeView("Jetlink", "Settings"); v.append(h("h1", {}, "Jetlink"));
   const body = h("div", {}); v.append(body);
@@ -1741,14 +1742,15 @@ function jetlinkView() {
   const holdPart = (x) => {
     if (!("hold" in x)) return [];
     const hd = x.hold || {}, mins = hd.left != null ? ` · ${Math.ceil(hd.left / 60)} min left` : "";
-    const val = hd.running ? (hd.usb === "configured" ? `Awake${mins}` : `Waking…${mins}`) : "None (sleeps when parked)";
-    const wake = h("button", { class: "btn secondary", style: "margin-top:10px" }, hd.running ? "Wake for 10 More Minutes" : "Wake Jetson (10 min)");
+    const awake = hd.running && hd.usb === "configured", young = hd.running && !awake && hd.age != null && hd.age < JET_WAKE_SECS, silent = hd.running && !awake && hd.age != null && !young;
+    const val = !hd.running ? "None (sleeps when parked)" : awake ? `Awake${mins}` : silent ? `No answer${mins}` : `Waking…${mins}`;
+    const wake = h("button", { class: "btn secondary", style: "margin-top:10px" }, silent ? "Try Again" : young ? "Waking…" : hd.running ? "Wake for 10 More Minutes" : "Wake Jetson (10 min)");
     const rel = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Release Jetson");
-    wake.disabled = !x.parked; rel.disabled = !hd.running;
+    wake.disabled = !x.parked || young; rel.disabled = !hd.running;
     const go = (b, a) => async () => { b.disabled = true; await jetAct(a); };
     wake.addEventListener("click", go(wake, "wake")); rel.addEventListener("click", go(rel, "release"));
-    return [h("div", { class: "group-title" }, "Keep Awake"), h("div", { class: "card" }, line("Hold", val, hd.running ? "var(--green)" : null)), wake, rel,
-      h("div", { class: "group-desc" }, x.parked ? "Same as jetlink wake / release on the PC. The hold ends by itself after 10 min or when the car turns on." : "Turn the car off to wake the Jetson from here.")];
+    return [h("div", { class: "group-title" }, "Keep Awake"), h("div", { class: "card" }, line("Hold", val, awake ? "var(--green)" : silent ? "var(--red)" : hd.running ? "var(--sub)" : null)), wake, rel,
+      h("div", { class: "group-desc" }, silent ? "The Jetson didn't connect. A sleeping Jetson wakes by itself, but one that is powered off can't: check its power, then Try Again or Release." : x.parked ? "Same as jetlink wake / release on the PC. The hold ends by itself after 10 min or when the car turns on." : "Turn the car off to wake the Jetson from here.")];
   };
   const render = () => {
     const x = jet, s2 = JSON.stringify(x); if (s2 === sig) return; sig = s2;

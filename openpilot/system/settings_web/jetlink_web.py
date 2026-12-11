@@ -490,6 +490,7 @@ class Hold:
     self.lock = threading.Lock()
     self.proc: subprocess.Popen | None = None
     self.until = 0.0
+    self.started = 0.0
 
   def _ours(self) -> bool:
     return self.proc is not None and self.proc.poll() is None
@@ -504,7 +505,9 @@ class Hold:
         usb = open(f).read().strip()
       except OSError:
         pass
-    return {"running": running, "left": max(0, round(self.until - time.monotonic())) if ours else None, "usb": usb}
+    now = time.monotonic()
+    # age: how long our hold has run, so the app can say the Jetson never answered (powered off can't be woken)
+    return {"running": running, "left": max(0, round(self.until - now)) if ours else None, "age": round(now - self.started) if ours else None, "usb": usb}
 
   def wake(self, parked: bool, secs: int = HOLD_SECS) -> tuple[bool, str]:
     if not parked:
@@ -519,7 +522,8 @@ class Hold:
         self.proc, self.until = None, 0.0
         return False, "Couldn't wake the Jetson (is Jetlink running on the C4?)"
       except subprocess.TimeoutExpired:
-        self.until = time.monotonic() + secs
+        self.started = time.monotonic()
+        self.until = self.started + secs
     return True, f"Waking the Jetson; it stays up {secs // 60} min"
 
   def release(self) -> tuple[bool, str]:

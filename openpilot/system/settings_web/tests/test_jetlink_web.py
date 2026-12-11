@@ -346,10 +346,12 @@ class TestJetlinkHold(JetlinkCase):
     args = json.loads((self.tmp / "fake_hold_xq.py.args").read_text())
     assert args[0] == "--" and args[-1] == "600" and "IsOffroad" in args[-2]
     hd = self.hold()
-    assert hd["running"] and 590 <= hd["left"] <= 600
+    assert hd["running"] and 590 <= hd["left"] <= 600 and 0 <= hd["age"] <= 10
+    jetlink_web.HOLD.started -= 100  # the app shows "No answer" once a hold runs 90 s without the Jetson connecting
+    assert 100 <= self.hold()["age"] <= 110
     code, r = self.act("release")
     assert code == 200 and r["message"].startswith("Released")
-    assert self.hold()["running"] is False
+    assert self.hold()["running"] is False and self.hold()["age"] is None
     assert self.act("release")[1]["message"] == "No hold was running"
 
   def test_wake_refused_while_driving(self):
