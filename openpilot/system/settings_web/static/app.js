@@ -863,7 +863,7 @@ function deviceTab() {
     jetListeners.add(upd); upd(); loadJet(); }
   { const n = navRowEl(CARD_ICON, "#ff9500", "Card Maps", cardMapsView); ccard.append(n.r);
     const upd = async () => { try { const c = await api("/api/cardmaps"); const st = cardSummary(c); n.dot.classList.toggle("on", st.on); n.sub.textContent = st.size ? `${st.text} · ${st.size}` : st.text; } catch (e) { /* offline: keep */ } };
-    upd(); }
+    upd(); setInterval(() => { if (!document.hidden && curTab === "c4") upd(); }, 10000); } // the tab is built once: a download's % went stale
   v.append(h("div", { class: "group-title" }, "Connections"), ccard);
   { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
     v.append(h("div", { class: "card", style: "margin-top:22px" }, n.r)); }
