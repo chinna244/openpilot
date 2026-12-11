@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from collections import namedtuple
 
 import pytest
@@ -9,18 +10,32 @@ import pytest
 from openpilot.sunnypilot.mapd import card_download as D
 from openpilot.sunnypilot.mapd.live_map_data import card_map
 
+# the real param names: a fake that accepted any name hid a wrong one ("IsOnroad") that crashed on the C4
+KEYS = set(re.findall(r'\{"(\w+)",', open(os.path.join(os.path.dirname(__file__), "../../../common/params_keys.h")).read()))
+
 
 class FakeParams(dict):
+  def __init__(self, d=()):
+    super().__init__(d)
+    assert set(self) <= KEYS, set(self) - KEYS
+
+  def __setitem__(self, k, v):
+    assert k in KEYS, k
+    super().__setitem__(k, v)
+
   def get(self, k, default=None):
+    assert k in KEYS, k
     return super().get(k, default)
 
   def get_bool(self, k):
+    assert k in KEYS, k
     return bool(super().get(k, False))
 
   def put(self, k, v):
     self[k] = v
 
   def remove(self, k):
+    assert k in KEYS, k
     self.pop(k, None)
 
 
@@ -64,7 +79,7 @@ TX = [25.8, 36.5, -106.6, -93.5]
 
 
 def make(tmp_path, server, **params):
-  p = FakeParams({D.SERVER_KEY: "https://example.test/cardmap/", D.AUTH_KEY: "c4:secret", D.AUTO_KEY: True, **params})
+  p = FakeParams({D.SERVER_KEY: "https://example.test/cardmap/", D.AUTH_KEY: "c4:secret", D.AUTO_KEY: True, "IsOffroad": True, **params})
   mem = FakeParams({"LastGPSPosition": json.dumps({"latitude": 43.0, "longitude": -88.0})})  # Milwaukee
   return D.Downloader(p, mem, str(tmp_path), http=server), p
 
@@ -87,13 +102,41 @@ def test_chosen_states_and_auto_off(tmp_path):
   assert set(d.installed()) == {"TX"}
 
 
-def test_only_parked_and_unmetered(tmp_path):
-  srv = Server({"WI": (b"wi", WI)})
-  for flag in ("IsOnroad", "NetworkMetered"):
-    d, _p = make(tmp_path, srv, **{flag: True})
-    d.step(0.)
-    assert not d.installed() and srv.got == []
-    assert json.load(open(tmp_path / "status.json"))["blocked"] in ("driving", "metered")
+def test_downloads_while_driving_and_on_cellular(tmp_path):
+  d, _p = make(tmp_path, Server({"WI": (b"wi", WI)}), IsOffroad=False, NetworkMetered=True)
+  d.step(0.)
+  assert set(d.installed()) == {"WI"}
+
+
+def test_a_removed_state_stays_removed(tmp_path):
+  srv = Server({"WI": (b"wi", WI), "IL": (b"il", IL)})
+  d, p = make(tmp_path, srv)
+  d.step(0.)
+  assert set(d.installed()) == {"WI", "IL"}
+  p[D.SKIP_KEY] = json.dumps(["WI"])  # what the app writes on remove
+  d.remove("WI")
+  p[D.CHECK_NOW_KEY] = True
+  d.step(10.)  # parked in Milwaukee, auto on: WI is not fetched again
+  assert set(d.installed()) == {"IL"} and not os.path.exists(tmp_path / "card_WI.sqlite")
+  p[D.STATES_KEY] = json.dumps(["WI"])  # chosen again in the app (the app also clears the skip)
+  p[D.SKIP_KEY] = "[]"
+  p[D.CHECK_NOW_KEY] = True
+  d.step(20.)
+  assert set(d.installed()) == {"WI", "IL"}
+
+
+def test_space_kept_above_the_deleters_floor(tmp_path, monkeypatch):
+  import shutil
+  from openpilot.system.loggerd import deleter
+  total = 100 << 30
+  free = int(total * deleter.MIN_PERCENT / 100) + D.SPARE_BYTES  # just at the floor: the download would go below it
+  monkeypatch.setattr(shutil, "disk_usage", lambda _: namedtuple("du", "total used free")(total, total - free, free))
+  d, _p = make(tmp_path, Server({"WI": (b"wi", WI)}))
+  d.step(0.)
+  assert not d.installed() and "not enough free space" in d.status["error"]
+  monkeypatch.setattr(shutil, "disk_usage", lambda _: namedtuple("du", "total used free")(total, total - free - 2, free + 2))
+  d.step(1e6)
+  assert set(d.installed()) == {"WI"}
 
 
 def test_a_bad_download_is_never_installed(tmp_path):
@@ -128,17 +171,26 @@ def test_update_when_the_server_has_a_new_file_and_check_timing(tmp_path):
   assert len(srv2.got) == n + 1  # manifest only
 
 
-def test_stops_when_the_car_starts(tmp_path):
-  class Starting(Server):
+def test_stops_when_removed_mid_download(tmp_path):
+  class Removing(Server):
     def get(self, url, **kw):
       r = super().get(url, **kw)
       if not url.endswith("manifest.json"):
-        p["IsOnroad"] = True
+        p[D.SKIP_KEY] = json.dumps(["WI"])
+        body, r.read = r.body, 0
+        def chunks(n):
+          for i in range(0, len(body), n):
+            r.read += n
+            yield body[i:i + n]
+        r.iter_content = chunks
+        self.last = r
       return r
-  srv = Starting({"WI": (os.urandom(5 * D.CHUNK), WI)})
+  srv = Removing({"WI": (os.urandom(100 * D.CHUNK), WI)})
   d, p = make(tmp_path, srv)
   d.step(0.)
-  assert not d.installed() and not os.path.exists(tmp_path / "card_WI.sqlite")
+  r = srv.last
+  assert not d.installed() and not os.path.exists(tmp_path / "card_WI.sqlite") and not os.path.exists(tmp_path / "card_WI.sqlite.part")
+  assert r.read == 64 * D.CHUNK  # stopped at the first 64 MB check, not after the whole file
 
 
 def test_remove_and_legacy_file(tmp_path):
@@ -276,3 +328,38 @@ def test_a_network_error_is_retried_at_the_next_check(tmp_path):
   p[D.CHECK_NOW_KEY] = True
   d.step(60.)  # not held for 6 h: only a bad file is
   assert set(d.installed()) == {"WI"} and d.status["error"] == ""
+
+
+def test_an_old_copy_is_not_counted_as_free_space(tmp_path, monkeypatch):
+  import shutil
+  from openpilot.system.loggerd import deleter
+  (tmp_path / "card_WI.sqlite").write_bytes(b"old")
+  (tmp_path / D.INSTALLED_FILE).write_text(json.dumps({"WI": {"file": "card_WI.sqlite", "size": 3, "sha256": "0"}}))
+  total = 100 << 30
+  free = int(total * deleter.MIN_PERCENT / 100) + D.SPARE_BYTES + 1  # the new 2 bytes fit only if the old 3 were counted free
+  monkeypatch.setattr(shutil, "disk_usage", lambda _: namedtuple("du", "total used free")(total, total - free, free))
+  d, _p = make(tmp_path, Server({"WI": (b"nw", WI)}))
+  d.step(0.)
+  assert "not enough free space" in d.status["error"] and open(tmp_path / "card_WI.sqlite", "rb").read() == b"old"
+
+
+def test_progress_saved_every_10_s_on_a_slow_link(tmp_path, monkeypatch):
+  seen = []
+  class Slow(Server):
+    def get(self, url, **kw):
+      r = super().get(url, **kw)
+      if not url.endswith("manifest.json"):
+        body = r.body
+        def chunks(n):
+          for i in range(0, len(body), n):
+            clock[0] += 11.  # each 1 MB takes 11 s
+            yield body[i:i + n]
+            seen.append(json.load(open(tmp_path / "status.json"))["downloading"] if os.path.exists(tmp_path / "status.json") else None)
+        r.iter_content = chunks
+      return r
+  clock = [0.]
+  monkeypatch.setattr(D.time, "monotonic", lambda: clock[0])
+  d, _p = make(tmp_path, Slow({"WI": (os.urandom(3 * D.CHUNK), WI)}))
+  d.step(0.)
+  assert set(d.installed()) == {"WI"}
+  assert any(s and 0 < s["done"] < s["total"] for s in seen)  # the app saw progress mid-file, not only every 64 MB

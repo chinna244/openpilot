@@ -145,7 +145,7 @@ def main_thread():
 
   # the pre-turn map, per raw GPS fix (10 Hz; this loop is 1 Hz)
   turn_map.start(f"{Paths.mapd_root()}/offline")
-  # card map state files from the owner's server, parked and on Wi-Fi only (card_download.py)
+  # card map state files from the owner's server, any time, Wi-Fi or cellular (card_download.py)
   card_download.start()
 
   while True:

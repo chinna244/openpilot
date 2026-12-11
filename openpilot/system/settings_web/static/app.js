@@ -862,7 +862,7 @@ function deviceTab() {
     const upd = () => { const sm = jetSummary(jet); n.dot.classList.toggle("on", sm.on); n.sub.textContent = sm.text; };
     jetListeners.add(upd); upd(); loadJet(); }
   { const n = navRowEl(CARD_ICON, "#ff9500", "Card Maps", cardMapsView); ccard.append(n.r);
-    const upd = async () => { try { const c = await api("/api/cardmaps"); const st = cardSummary(c); n.dot.classList.toggle("on", st.on); n.sub.textContent = st.text; } catch (e) { /* offline: keep */ } };
+    const upd = async () => { try { const c = await api("/api/cardmaps"); const st = cardSummary(c); n.dot.classList.toggle("on", st.on); n.sub.textContent = st.size ? `${st.text} · ${st.size}` : st.text; } catch (e) { /* offline: keep */ } };
     upd(); }
   v.append(h("div", { class: "group-title" }, "Connections"), ccard);
   { const n = navRowEl(ICONS.warn, "#ff9f0a", "Diagnostics", logsView); n.dot.remove(); n.sub.textContent = "Processes and recent errors";
@@ -1624,12 +1624,19 @@ function jetSummary(x) {
 // ---------- card maps: the nav SD card's roads per US state, downloaded from the owner's server (card_download.py) ----------
 const CARD_ICON = P('<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/>');
 const US_STATES = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware", DC: "Washington DC", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming", PR: "Puerto Rico" };
+const TRASH_ICON = P('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
+const CARD_LEGACY_STATES = ["IL", "WI"]; // the hand-copied card_wi_il.sqlite covers these until their own files arrive
+function cardStates(c) { // what the C4 has: its own state files, plus the hand-copied WI + IL file while it is still there
+  const inst = Object.keys(c.installed || {});
+  return [...new Set([...inst, ...(c.legacy ? CARD_LEGACY_STATES : [])])];
+}
+function cardDown(c) { return !!c.server && (c.status_age == null || c.status_age > 120); } // it writes status.json every 30 s
 function cardSummary(c) {
-  const inst = Object.keys(c.installed || {}), dl = c.status && c.status.downloading;
-  if (dl) return { on: true, text: `Downloading ${dl.state} · ${Math.round(100 * dl.done / Math.max(1, dl.total))}%` };
-  if (inst.length) return { on: true, text: `${inst.sort().join(", ")} · ${fmtB(Object.values(c.installed).reduce((a, x) => a + x.size, 0))}` };
-  if (c.legacy) return { on: true, text: `WI + IL · ${fmtB(c.legacy)}` };
-  return { on: false, text: c.server ? "No states yet" : "Not set up" };
+  const dl = c.status && c.status.downloading, have = cardStates(c);
+  const bytes = Object.values(c.installed || {}).reduce((a, x) => a + x.size, 0) + (c.legacy || 0);
+  if (dl) return { on: true, text: `Downloading ${US_STATES[dl.state] || dl.state} · ${Math.round(100 * dl.done / Math.max(1, dl.total))}%` };
+  if (have.length) return { on: true, text: `${have.length} state${have.length === 1 ? "" : "s"} on your C4`, size: fmtB(bytes) };
+  return { on: false, text: c.server ? "No state maps yet" : "Not set up" };
 }
 function cardMapsView() {
   const v = makeView("Card Maps", "Settings"); v.append(h("h1", {}, "Card Maps"));
@@ -1637,7 +1644,7 @@ function cardMapsView() {
   let c = null, sig = "";
   const load = async () => { try { c = await api("/api/cardmaps"); render(); } catch (e) { if (!c) hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
   const act = async (b) => { try { const r = await api("/api/cardmaps", b); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } sig = ""; load(); };
-  const BLOCK = { driving: "Downloads wait until the car is parked.", metered: "Downloads wait for Wi-Fi (the C4 is on cellular).", "no server": "Set the server below to start." };
+  const name = (cd) => US_STATES[cd] || cd;
   function serverForm() {
     const inp = (ph, type) => h("input", { placeholder: ph, type: type || "text", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       style: "width:100%;border:0;border-radius:10px;padding:10px;margin-top:8px;background:var(--card);color:var(--text);font-size:16px" });
@@ -1646,17 +1653,68 @@ function cardMapsView() {
     openSheet(h("div", {}, h("div", { class: "stitle" }, "Map Server"), h("div", { class: "sdesc", style: "text-align:left" },
       "Where the C4 downloads the state maps from: your own server, signed in. The card data is for your car only, so keep this private."), url, user, pw, save));
   }
+  function addSheet() { // every state, always (the C4 need not have reached the server yet); several at once
+    const st = c.status || {}, avail = st.available || {}, have = new Set(cardStates(c)), coming = new Set([...(c.chosen || []), ...(st.wanted || [])]);
+    const pick = new Set();
+    const go = h("button", { class: "btn", style: "margin-top:12px;position:sticky;bottom:calc(12px + env(safe-area-inset-bottom));box-shadow:0 4px 18px rgba(0,0,0,.35)", disabled: true }, "Download");
+    const upd = () => {
+      const size = [...pick].reduce((a, cd) => a + ((avail[cd] || {}).size || 0), 0);
+      go.disabled = !pick.size;
+      go.textContent = pick.size ? `Download ${pick.size} state${pick.size === 1 ? "" : "s"}${size ? " · " + fmtB(size) : ""}` : "Download";
+    };
+    const rows = Object.keys(US_STATES).sort((a, b) => name(a).localeCompare(name(b))).map((cd) => {
+      const on = have.has(cd), q = !on && coming.has(cd), size = (avail[cd] || {}).size;
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, name(cd),
+        on ? h("span", { class: "tag green" }, "on C4") : q ? h("span", { class: "tag" }, "queued") : null)),
+        h("div", { class: "val" }, size ? fmtB(size) : ""), h("span", { class: "check", html: ICONS.check }));
+      r.disabled = on || q;
+      r.addEventListener("click", () => { pick.has(cd) ? pick.delete(cd) : pick.add(cd); r.classList.toggle("sel", pick.has(cd)); upd(); });
+      return { r, cd };
+    });
+    const find = h("input", { placeholder: "Search states", type: "search", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      style: "width:100%;border:0;border-radius:10px;padding:10px;margin:4px 0 10px;background:var(--card);color:var(--text);font-size:16px" });
+    find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); rows.forEach(({ r, cd }) => { r.style.display = !q || name(cd).toLowerCase().includes(q) || cd.toLowerCase() === q ? "" : "none"; }); });
+    go.addEventListener("click", () => { act({ action: "add", states: [...pick] }); closeSheet(); });
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Add States"), h("div", { class: "sdesc" }, "Downloads start right away, on Wi-Fi or cellular."),
+      find, h("div", { class: "card" }, rows.map((x) => x.r)), go)); // the button stays at the bottom of the sheet while the list scrolls
+  }
   function render() {
     const s2 = JSON.stringify(c); if (s2 === sig) return; sig = s2;
     const st = c.status || {}, inst = c.installed || {}, avail = st.available || {}, chosen = new Set(c.chosen || []), want = new Set(st.wanted || []);
-    const sm = cardSummary(c), dl = st.downloading;
+    const sm = cardSummary(c), dl = st.downloading, down = cardDown(c);
     const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff9500,#ff375f)", html: CARD_ICON }),
-      h("div", { class: "htitle" }, sm.text), h("div", { class: "hsub" }, st.data_version ? `Map data ${st.data_version}` : "Roads, speed limits and stop signs from the car's nav card")];
+      h("div", { class: "htitle" }, sm.text), h("div", { class: "hsub" }, [sm.size, st.data_version ? `Map data ${st.data_version}` : ""].filter(Boolean).join(" · ") || "Roads, speed limits and stop signs from the car's nav card")];
     if (dl) kids.push(h("div", { class: "progress" }, h("i", { style: `width:${Math.round(100 * dl.done / Math.max(1, dl.total))}%;animation:none;transform:none` })));
-    if (st.blocked && BLOCK[st.blocked]) kids.push(h("div", { class: "hmeta" }, BLOCK[st.blocked]));
-    if (st.error) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, `Last check: ${st.error}`));
+    if (!c.server) kids.push(h("div", { class: "hmeta" }, "Set the map server below to start."));
+    else if (down) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "The C4's map downloader isn't running. Restart the C4; if it stays, an update is needed."));
+    else if (st.error) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, `Last check: ${st.error}`));
+    else if (c.check_pending) kids.push(h("div", { class: "hmeta" }, "Checking the server…"));
     else if (st.checked) kids.push(h("div", { class: "hmeta" }, `Checked ${ageText(Date.now() / 1000 - st.checked)}`));
     hero.replaceChildren(...kids);
+    // on your C4: state files, the hand-copied WI + IL file, and what is downloading or queued
+    const rows = [];
+    const mine = Object.keys(inst), queued = [...new Set([...chosen, ...want])].filter((cd) => !(cd in inst) && !(dl && dl.state === cd));
+    const legacyLeft = c.legacy ? CARD_LEGACY_STATES.filter((cd) => !(cd in inst)) : [];
+    const legacyNote = c.legacy ? `Copied by hand (Wisconsin + Illinois file, ${fmtB(c.legacy)})` : "";
+    const row = (cd, tag, size, del, desc) => { // del: a red trash button (a removed state stays removed until added again)
+      const r = h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, name(cd), tag), desc ? h("div", { class: "desc" }, desc) : null),
+        h("div", { class: "val" }, size ? fmtB(size) : ""));
+      if (del) {
+        const b = h("button", { "aria-label": `Remove ${name(cd)}`, html: TRASH_ICON,
+          style: "border:0;background:none;color:var(--red);padding:6px;margin:-6px -6px -6px 6px;width:36px;height:36px;display:flex;align-items:center;justify-content:center" });
+        b.addEventListener("click", () => confirmSheet(`Remove ${name(cd)}?`, cd in inst ? "Its map file is deleted from the C4 and not downloaded again until you add it. Driving there uses OSM maps." : "It won't be downloaded until you add it again.", "Remove", () => act({ action: "remove", state: cd })));
+        r.append(b);
+      }
+      return { cd, r };
+    };
+    const until = (cd) => legacyLeft.includes(cd) ? "Hand-copied map in use until then" : "";
+    mine.forEach((cd) => rows.push(row(cd, null, inst[cd].size, true)));
+    if (dl) rows.push(row(dl.state, h("span", { class: "tag" }, `downloading ${Math.round(100 * dl.done / Math.max(1, dl.total))}%`), dl.total, true, until(dl.state)));
+    queued.forEach((cd) => rows.push(row(cd, h("span", { class: "tag" }, "queued"), (avail[cd] || {}).size, true, until(cd))));
+    legacyLeft.filter((cd) => !rows.some((x) => x.cd === cd)).forEach((cd) => rows.push(row(cd, null, 0, false, legacyNote)));
+    rows.sort((a, b) => name(a.cd).localeCompare(name(b.cd)));
+    const add = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Add States")), h("span", { class: "chev", html: CHEV }));
+    add.addEventListener("click", addSheet);
     const sw = h("button", { class: "sw ctrl" + (c.auto ? " on" : ""), role: "switch", "aria-label": "Download where I drive" });
     sw.addEventListener("click", () => act({ action: "auto", on: !c.auto }));
     const autoRow = h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Download where I drive"),
@@ -1665,19 +1723,10 @@ function cardMapsView() {
     srv.addEventListener("click", serverForm);
     const chk = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Check for maps now")));
     chk.addEventListener("click", () => act({ action: "check" }));
-    const codes = [...new Set([...Object.keys(avail), ...Object.keys(inst)])].sort((a, b) => (US_STATES[a] || a).localeCompare(US_STATES[b] || b));
-    const rows = codes.map((cd) => {
-      const on = cd in inst, size = (inst[cd] || avail[cd] || {}).size;
-      const tag = on ? h("span", { class: "tag green" }, "on C4") : chosen.has(cd) || want.has(cd) ? h("span", { class: "tag" }, "queued") : null;
-      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, US_STATES[cd] || cd, tag)), h("div", { class: "val" }, size ? fmtB(size) : ""));
-      r.addEventListener("click", () => on || chosen.has(cd)
-        ? confirmSheet(`Remove ${US_STATES[cd] || cd}?`, "Its map file is deleted from the C4. Driving there uses OSM maps again.", "Remove", () => act({ action: "remove", state: cd }))
-        : confirmSheet(`Download ${US_STATES[cd] || cd}?`, `${size ? fmtB(size) + ", " : ""}downloaded the next time the C4 is parked on Wi-Fi.`, "Download", () => act({ action: "add", state: cd })));
-      return r;
-    });
-    body.replaceChildren(h("div", { class: "card" }, autoRow, srv, chk),
-      h("div", { class: "group-desc" }, "Used for speed limits, turn slowdowns and stop-sign help. Without a state's map the C4 uses OSM there, as before. Downloads only while parked on Wi-Fi."),
-      h("div", { class: "group-title" }, "States"), rows.length ? h("div", { class: "card" }, ...rows) : h("div", { class: "empty" }, c.server ? "Tap Check for maps now while parked on Wi-Fi." : "Set the map server first."));
+    body.replaceChildren(
+      h("div", { class: "group-title" }, "On your C4"), h("div", { class: "card" }, ...(rows.length ? rows.map((x) => x.r) : [h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "desc" }, "No state maps yet")))]), add),
+      h("div", { class: "group-title" }, "Downloads"), h("div", { class: "card" }, autoRow, srv, chk),
+      h("div", { class: "group-desc" }, "Used for speed limits, turn slowdowns and stop-sign help. Without a state's map the C4 uses OSM there, as before. Downloads run any time, on Wi-Fi or cellular; a new map is used within 30 s."));
   }
   const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 5000); };
   if (pushView(v, [], "#/d/cardmaps")) loop();
@@ -2643,7 +2692,7 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView }[m[2]] || logsView)();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);

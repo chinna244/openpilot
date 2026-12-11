@@ -147,6 +147,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CardMapStates", {PERSISTENT, STRING}},  // JSON list of state codes chosen in the app
     {"CardMapAuto", {PERSISTENT, BOOL, "1"}},  // also download the state the C4 is in and its neighbours
     {"CardMapCheckNow", {CLEAR_ON_MANAGER_START, BOOL}},  // the app asks for a check now
+    {"CardMapSkip", {PERSISTENT, STRING}},  // JSON list of state codes removed in the app: auto never fetches them
     {"SnoozeUpdate", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SshEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TermsVersion", {PERSISTENT, STRING}},

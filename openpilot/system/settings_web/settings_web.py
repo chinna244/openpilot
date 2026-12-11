@@ -1680,8 +1680,12 @@ def cardmaps_state() -> dict:
   from openpilot.sunnypilot.mapd.live_map_data import card_map
   server = params.get(CD.SERVER_KEY) or ""
   legacy = os.path.join(card_map.DEFAULT_DIR, CD.LEGACY)
+  status = _card_json(CD.STATUS_FILE, {})
+  t = status.get("t") if isinstance(status, dict) else None
   return {"server": urlsplit(server).hostname or "" if server else "", "auto": params.get_bool(CD.AUTO_KEY),
-          "chosen": [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str)], "status": _card_json(CD.STATUS_FILE, {}),
+          "chosen": [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str)], "status": status,
+          "status_age": time.time() - t if isinstance(t, (int, float)) else None,  # noqa: TID251 - the downloader writes it every 30 s
+          "check_pending": params.get_bool(CD.CHECK_NOW_KEY),
           "installed": _card_json(CD.INSTALLED_FILE, {}), "legacy": os.path.getsize(legacy) if os.path.exists(legacy) else 0,
           "offroad": parked(), "near_km": CD.NEAR_KM}
 
@@ -1692,6 +1696,12 @@ def _card_json_param(key: str) -> list:
     return v if isinstance(v, list) else []
   except ValueError:
     return []
+
+
+def _card_skip(add: str | None = None, drop: set | None = None) -> None:
+  from openpilot.sunnypilot.mapd import card_download as CD
+  skip = {x for x in _card_json_param(CD.SKIP_KEY) if isinstance(x, str)} - (drop or set()) | ({add} if add else set())
+  params.put(CD.SKIP_KEY, json.dumps(sorted(skip)))
 
 
 def cardmaps_action(body: dict) -> tuple[bool, str]:
@@ -1706,29 +1716,38 @@ def cardmaps_action(body: dict) -> tuple[bool, str]:
     params.put(CD.SERVER_KEY, url.rstrip("/") + "/")
     params.put(CD.AUTH_KEY, f"{user}:{pw}")
     params.put_bool(CD.CHECK_NOW_KEY, True)
-    return True, "Saved. The C4 checks the server when parked on Wi-Fi"
+    return True, "Saved. The C4 checks the server now"
   if action == "auto":
     params.put_bool(CD.AUTO_KEY, bool(body.get("on")))
     params.put_bool(CD.CHECK_NOW_KEY, True)
     return True, "Downloads where you drive " + ("on" if body.get("on") else "off")
   if action == "check":
     params.put_bool(CD.CHECK_NOW_KEY, True)
-    return True, "Checking when parked on Wi-Fi"
+    return True, "Checking the server"
+  sts = body.get("states")
+  if action == "add" and isinstance(sts, list) and sts and all(isinstance(x, str) and CARD_STATE_RE.match(x) for x in sts):
+    chosen = {x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str)}
+    params.put(CD.STATES_KEY, json.dumps(sorted(chosen | set(sts))))
+    _card_skip(drop=set(sts))
+    params.put_bool(CD.CHECK_NOW_KEY, True)
+    return True, f"Downloading {', '.join(sorted(sts))}"
   st = body.get("state")
   if action in ("add", "remove") and isinstance(st, str) and CARD_STATE_RE.match(st):
     chosen = [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str) and x != st]
     if action == "add":
       params.put(CD.STATES_KEY, json.dumps(sorted(chosen + [st])))
+      _card_skip(drop={st})
       params.put_bool(CD.CHECK_NOW_KEY, True)
-      return True, f"{st} downloads when the C4 is parked on Wi-Fi"
+      return True, f"Downloading {st}"
     if st in _card_json(CD.INSTALLED_FILE, {}) and not parked():
       return False, "Park and turn the car off to remove a map"
     params.put(CD.STATES_KEY, json.dumps(chosen))
+    _card_skip(add=st)  # removed stays removed: auto never fetches it again until it is added back
+    params.put_bool(CD.CHECK_NOW_KEY, True)  # the downloader refreshes what is queued (and stops this state's download)
     import platform
     mem = Params("/dev/shm/params") if platform.system() != "Darwin" else params
     CD.Downloader(params, mem, http=object()).remove(st)
-    near = " (it comes back while downloads where you drive is on and you park near it)" if params.get_bool(CD.AUTO_KEY) else ""
-    return True, f"{st} map removed{near}"
+    return True, f"{st} map removed"
   return False, "bad request"
 
 

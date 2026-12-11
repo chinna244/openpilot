@@ -52,8 +52,13 @@ def test_add_remove_and_auto(env):
   (folder / "card_TX.sqlite").write_bytes(b"x")
   (folder / CD.INSTALLED_FILE).write_text(json.dumps({"TX": {"file": "card_TX.sqlite", "size": 1, "sha256": "0"}}))
   assert sw.cardmaps_state()["installed"]["TX"]["size"] == 1
-  ok, msg = sw.cardmaps_action({"action": "remove", "state": "TX"})
-  assert ok and json.loads(p[CD.STATES_KEY]) == [] and not (folder / "card_TX.sqlite").exists() and "comes back" in msg
+  p.remove(CD.CHECK_NOW_KEY)
+  ok, _ = sw.cardmaps_action({"action": "remove", "state": "TX"})
+  assert ok and json.loads(p[CD.STATES_KEY]) == [] and not (folder / "card_TX.sqlite").exists()
+  assert json.loads(p[CD.SKIP_KEY]) == ["TX"] and p[CD.CHECK_NOW_KEY]  # stays removed: auto skips it; queue refreshed now
+  p.remove(CD.CHECK_NOW_KEY)
+  sw.cardmaps_action({"action": "add", "states": ["TX", "WI"]})
+  assert json.loads(p[CD.SKIP_KEY]) == [] and json.loads(p[CD.STATES_KEY]) == ["TX", "WI"]  # added again: no longer skipped
   sw.cardmaps_action({"action": "auto", "on": False})
   assert p[CD.AUTO_KEY] is False and sw.cardmaps_state()["auto"] is False
 
@@ -69,7 +74,7 @@ def test_remove_only_parked(env, monkeypatch):
 
 def test_state_reads_status_and_legacy(env):
   _, folder = env
-  (folder / CD.STATUS_FILE).write_text(json.dumps({"blocked": "metered", "available": {"WI": {"size": 5}}}))
+  (folder / CD.STATUS_FILE).write_text(json.dumps({"available": {"WI": {"size": 5}}}))
   (folder / CD.LEGACY).write_bytes(b"abc")
   s = sw.cardmaps_state()
-  assert s["status"]["blocked"] == "metered" and s["legacy"] == 3 and s["near_km"] == CD.NEAR_KM and s["offroad"]
+  assert s["status"]["available"]["WI"]["size"] == 5 and s["legacy"] == 3 and s["near_km"] == CD.NEAR_KM and s["offroad"]

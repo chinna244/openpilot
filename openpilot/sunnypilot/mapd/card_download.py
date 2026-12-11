@@ -1,8 +1,9 @@
 """
 Card map downloads: one file per US state (built by card_db_build.py --states) from the owner's own server (CardMapServer,
-signed in with CardMapAuth; the card data is licensed for personal use, so the server is never public). Only while parked
-and not on a metered connection. Wanted = the states chosen in the app (CardMapStates) and, with CardMapAuto, the state the
-C4 is in plus every state within NEAR_KM of it. A file is written next to its final name, checked against the manifest's
+signed in with CardMapAuth; the card data is licensed for personal use, so the server is never public). Any time, parked or
+driving, on Wi-Fi or cellular (the owner's choice), in a low-priority thread. Wanted = the states chosen in the app
+(CardMapStates) and, with CardMapAuto, the state the C4 is in plus every state within NEAR_KM of it, except the states the
+owner removed (CardMapSkip; adding one again clears it). A file is written next to its final name, checked against the manifest's
 size and SHA-256, then swapped in; the turn map thread reopens the card map when the folder changes (turn_map.py).
 status.json in the folder tells the phone app what is installed, available and happening.
 """
@@ -21,6 +22,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.mapd.live_map_data import card_map
 
 SERVER_KEY, AUTH_KEY, STATES_KEY, AUTO_KEY, CHECK_NOW_KEY = "CardMapServer", "CardMapAuth", "CardMapStates", "CardMapAuto", "CardMapCheckNow"
+SKIP_KEY = "CardMapSkip"  # JSON list: states removed in the app, never fetched by auto
 CHECK_S = 6 * 3600.  # s between manifest checks (or at once when the app asks)
 POLL_S = 30.         # s between looks at the params and the car state
 NEAR_KM = 150.       # auto: states whose box is within this of where the C4 parks (a day trip; the box is coarse)
@@ -29,7 +31,7 @@ CHUNK = 1 << 20
 STATUS_FILE, INSTALLED_FILE = "status.json", "installed.json"
 LEGACY = "card_wi_il.sqlite"  # the first file, copied by hand; dropped once both its states are installed
 NAME_RE = re.compile(r"^card_([A-Z]{2})\.sqlite$")  # a manifest file name must be this (never a path)
-SPARE_BYTES = 2 << 30  # /data must keep this free after a download (drives are recorded there)
+SPARE_BYTES = 2 << 30  # free on /data after a download, on top of the deleter's own floor (a map must never cost a drive's logs)
 FAILED_RETRY_S = 6 * 3600.  # a file that failed its check is not fetched again sooner (unless the server's file changes)
 
 
@@ -60,7 +62,7 @@ class Downloader:
     self.http = http
     self.next_check = 0.
     self.failed: dict[str, tuple[str, float]] = {}  # state -> (manifest sha256 that failed, when)
-    self.status = {"error": "", "blocked": "", "checked": 0, "downloading": None, "available": {}, "wanted": [], "data_version": ""}
+    self.status = {"error": "", "checked": 0, "downloading": None, "available": {}, "wanted": [], "data_version": ""}
 
   # ---------- inputs
   def chosen(self) -> list[str]:
@@ -77,13 +79,6 @@ class Downloader:
         pass
     return None
 
-  def blocked(self) -> str:
-    if self.params.get_bool("IsOnroad"):
-      return "driving"
-    if self.params.get_bool("NetworkMetered"):
-      return "metered"
-    return ""
-
   def installed(self) -> dict:
     return _json(self._read(INSTALLED_FILE), {})
 
@@ -91,7 +86,8 @@ class Downloader:
     want = set(self.chosen()) & set(states)
     pos = self.position()
     if self.params.get_bool(AUTO_KEY) and pos is not None:
-      want |= {st for st, e in states.items() if box_km(*pos, e["bbox"]) <= NEAR_KM}
+      skip = set(_json(self.params.get(SKIP_KEY), []))
+      want |= {st for st, e in states.items() if box_km(*pos, e["bbox"]) <= NEAR_KM and st not in skip}
     return sorted(want)
 
   # ---------- files
@@ -144,24 +140,27 @@ class Downloader:
     final = self._path(name)
     part = final + ".part"
     os.makedirs(self.folder, exist_ok=True)  # a fresh or reflashed C4 has no map folder yet
-    old = os.path.getsize(final) if os.path.exists(final) else 0
-    if shutil.disk_usage(self.folder).free + old < size + SPARE_BYTES:
+    from openpilot.system.loggerd import deleter  # here, not at import: it pulls in the uploader
+    du = shutil.disk_usage(self.folder)
+    floor = max(deleter.MIN_BYTES, du.total * deleter.MIN_PERCENT / 100.) + SPARE_BYTES  # below the floor the deleter drops drives
+    if du.free - size < floor:  # an old copy stays on disk until the new one replaces it
       raise OSError(f"{st}: not enough free space on the C4")
-    h, done = hashlib.sha256(), 0
+    h, done, saved = hashlib.sha256(), 0, time.monotonic()
     self.status["downloading"] = {"state": st, "done": 0, "total": size}
     try:
       r = self._get(name, stream=True)
       with open(part, "wb") as f:
         for chunk in r.iter_content(CHUNK):
-          if self.blocked():  # the car started: stop, the next parked check starts over
-            raise InterruptedError(self.blocked())
           done += len(chunk)
           if done > size:
             raise BadFile(f"{st}: the file is larger than the manifest says")
           f.write(chunk)
           h.update(chunk)
           self.status["downloading"]["done"] = done
-          if done // (64 * CHUNK) != (done - len(chunk)) // (64 * CHUNK):
+          if done // (64 * CHUNK) != (done - len(chunk)) // (64 * CHUNK) or time.monotonic() - saved > 10.:  # the app reads it
+            saved = time.monotonic()
+            if st not in self.wanted(states):  # removed in the app: stop (the .part is deleted below)
+              return
             self.save_status()
       if done != size or h.hexdigest() != entry["sha256"]:
         raise BadFile(f"{st}: download did not match the manifest")
@@ -208,8 +207,6 @@ class Downloader:
       try:
         self.download(st, e, states)
         self.failed.pop(st, None)
-      except InterruptedError:
-        raise
       except Exception as ex:
         if isinstance(ex, BadFile):
           self.failed[st] = (e["sha256"], now)
@@ -226,15 +223,12 @@ class Downloader:
     if not self.params.get(SERVER_KEY):
       return  # not set up: nothing written, nothing fetched (as before this feature)
     ask = self.params.get_bool(CHECK_NOW_KEY)
-    self.status["blocked"] = self.blocked()
-    if not self.status["blocked"] and (ask or now >= self.next_check):
+    if ask or now >= self.next_check:
       if ask:
         self.params.remove(CHECK_NOW_KEY)
       self.next_check = now + CHECK_S
       try:
         self.check(now)
-      except InterruptedError:
-        self.next_check = now + 600.  # the car started: carry on when parked again
       except Exception as e:
         self.status["error"] = safe_error(e)
         self.next_check = now + 600.  # retry in 10 min
@@ -257,6 +251,7 @@ def safe_error(e: Exception) -> str:
 def download_thread() -> None:
   try:
     os.sched_setscheduler(threading.get_native_id(), os.SCHED_OTHER, os.sched_param(0))  # mapd_manager is real-time
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)  # downloads and hashing run while driving: lowest priority
   except (AttributeError, OSError):
     pass
   d = None
