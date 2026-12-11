@@ -312,12 +312,27 @@ def test_speed_limit_card_first_then_mapd(osm):
 
 def test_service_road_limit_not_used_under_combined(osm):
   d, shared = osm
-  shared.put(time.monotonic(), 5., True)
-  assert d.get_current_speed_limit() == pytest.approx(5. * 0.44704)  # car first (2)
+  shared.put(time.monotonic(), 15., True)
+  assert d.get_current_speed_limit() == pytest.approx(15. * 0.44704)  # car first (2)
   d.policy = 4
   assert d.get_current_speed_limit() == 11.0
   shared.put(time.monotonic(), 30., False)
   assert d.get_current_speed_limit() == pytest.approx(30. * 0.44704)
+
+
+@pytest.mark.parametrize("service", [False, True])
+def test_parking_lot_5_mph_never_used(osm, service):
+  # replay 2026-12-10: the card's 5 mph (parking lots) became the limit on 5,256 moving points and made 280 of 332 limit swaps;
+  # mapd's value there was often the road beside the lot (more raise prompts than no limit at all)
+  d, shared = osm
+  for policy in (2, 4):
+    d.policy = policy
+    shared.put(time.monotonic(), 5., service)
+    assert d.get_current_speed_limit() == (11.0 if service and policy == 4 else 0.)  # Combined skips service roads: mapd's
+    shared.put(time.monotonic(), 8.9, service)
+    assert d.get_current_speed_limit() == (11.0 if service and policy == 4 else 0.)
+    shared.put(time.monotonic(), CM.LIMIT_MIN_MPH, False)
+    assert d.get_current_speed_limit() == pytest.approx(CM.LIMIT_MIN_MPH * 0.44704)
 
 
 def test_ramp_end_gets_mapds_own_limit(osm, mocker):

@@ -64,7 +64,8 @@ class OsmMapData(BaseMapData):
     if card is not None:
       mph, service = card
       if mph > 0. and not (service and self.policy == POLICY_COMBINED):
-        return mph * CV.MPH_TO_MS
+        # a parking lot (5 mph): no limit, not mapd's (often the road beside the lot); replayed 2026-12-10 on all drives
+        return mph * CV.MPH_TO_MS if mph >= card_map.LIMIT_MIN_MPH else 0.
     return self._mapd_speed_limit()
 
   def get_current_road_name(self) -> str:

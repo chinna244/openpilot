@@ -15,7 +15,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import COMMIT_FRAC, OP_LONG_COAST_A, get_planning_limits
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType, TIER_LIMITS_IMPERIAL, TIER_LIMITS_METRIC, TIER_PARAMS
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType, TIER_LIMITS_IMPERIAL, TIER_LIMITS_METRIC, TIER_PARAMS, \
+  TIER_OFFSET_MAX
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
@@ -234,7 +235,8 @@ class SpeedLimitResolver:
       self.tier_offsets = self._read_tier_offsets()
 
   def _read_tier_offsets(self) -> list[int]:
-    return [int(self.params.get(p, return_default=True)) for p in TIER_PARAMS]
+    # the app allows -30..30; clipped here too so a bad stored value cannot lift the cap far above the sign
+    return [max(-TIER_OFFSET_MAX, min(TIER_OFFSET_MAX, int(self.params.get(p, return_default=True)))) for p in TIER_PARAMS]
 
   def _get_per_speed_offset(self, speed_limit: float) -> float:
     if speed_limit <= 0.:

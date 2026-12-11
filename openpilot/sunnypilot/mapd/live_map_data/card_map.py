@@ -10,8 +10,6 @@ link is one way, so matching and the junction walk are TurnMap's own. Two differ
   - road classes from the card's road type (CARD_HW); the card has one class for primary, secondary and tertiary
 CardMap keeps two graphs: with service roads (speed limits, a service road only when no other road matches) and without
 (junctions, stop signs: service roads made false junctions before real turns).
-
-Phase 0 (BUILD-PLAN): nothing reads this yet.
 """
 import json
 import math
@@ -40,6 +38,8 @@ STOP_NODE_M = 20.    # a continuation link's stop sign must sit at its far end
 GPS_MAX_HACC = 15.   # m, as pre_turn.py's: a fix less accurate than this gives no card answer
 CARD_MAX_AGE_S = 1.6  # s, a card value older than this is not used (pre_turn.py's GPS_MAX_AGE)
 LIMIT_MIN_SPEED = 2.  # m/s, below this the last card speed limit is held (the replay gave mapd's there)
+LIMIT_MIN_MPH = 9.  # a card limit under this (parking lots are 5 mph) publishes no limit: the resolver's CAR_LIMIT_MIN drops the
+                    # car's own sign there, which shows the same 5 from the same nav data, so car first fell through to the card's 5
 RETRY_S = 5.  # s without card answers after a read error
 
 

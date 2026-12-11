@@ -7,6 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 import random
 import time
 
+import pytest
+
 from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import custom
@@ -19,6 +21,13 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Polic
 from openpilot.common.test import OpenpilotTestCase
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
+
+
+@pytest.fixture(autouse=True)
+def _gps_service(mocker):
+  # these tests feed 'gpsLocation'; the resolver picks its service from UbloxAvailable in the machine's real params
+  mocker.patch('openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.get_gps_location_service',
+               return_value='gpsLocation')
 
 
 def create_mock(properties, mocker):
@@ -108,13 +117,15 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     # review 2026-11-30: start sanitized these, the periodic re-read did not, and Policy(99) raised in plannerd
     resolver = resolver_class()
     real_get = resolver.params.get
-    bad = {"SpeedLimitPolicy": 99, "SpeedLimitOffsetType": 99}  # a params file written outside Params.put's checks
+    bad = {"SpeedLimitPolicy": 99, "SpeedLimitOffsetType": 99,  # a params file written outside Params.put's checks
+           "SpeedLimitOffsetTier1": 100, "SpeedLimitOffsetTier2": -100, "SpeedLimitOffsetTier3": -10}
     mocker.patch.object(resolver.params, "get", side_effect=lambda k, *a, **kw: bad[k] if k in bad else real_get(k, *a, **kw))
     mocker.patch.object(resolver.params, "put")
     resolver.frame = 0
     resolver.update_params()
     assert Policy.min().value <= resolver.policy <= Policy.max().value
     assert OffsetType.min().value <= resolver.offset_type <= OffsetType.max().value
+    assert resolver.tier_offsets[:3] == [30, -30, -10]  # the app's range: a typo cannot lift the cap 100 over the sign
     resolver.update(10., setup_sm_mock(mocker))  # no exception
 
   def test_resolver_combined(self, resolver_class, mocker):
