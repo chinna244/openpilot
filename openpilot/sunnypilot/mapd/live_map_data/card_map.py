@@ -58,6 +58,7 @@ class CardGraph(tm.TurnMap):
     self.col = 'geom' if service else 'geom_main'
     self.info: list[tuple[tuple[int, int], int, int, int]] = []  # per way: ((space, link_id), speed along, against, service)
     self.bearing = 0.
+    self.stop_node: tuple[float, float] | None = None  # stop_ahead's node
 
   def _clear(self):
     super()._clear()
@@ -151,7 +152,9 @@ class CardGraph(tm.TurnMap):
 
   def stop_ahead(self, stops: dict[tuple[int, int], list[tuple[float, float]]]) -> float | None:
     """distance (m) to the nearest card stop-sign node on the matched link (node ahead) or on its straight continuation
-    within STOP_AHEAD_M; stops: (space, link_id) -> [(lat, lon)]"""
+    within STOP_AHEAD_M; stops: (space, link_id) -> [(lat, lon)]. The node found is left in stop_node ((lat, lon) or None): the
+    sign's identity for the card stop slowdown"""
+    self.stop_node = None
     if self.m is None:
       return None
     lat, lon = self.pos
@@ -161,7 +164,7 @@ class CardGraph(tm.TurnMap):
       dx, dy = tm._xy(node[0], node[1], lat, lon)
       d = math.hypot(dx, dy)
       if abs(tm._wrap(math.degrees(math.atan2(dx, dy)) - self.bearing)) <= 90. and d <= STOP_AHEAD_M and (best is None or d < best):
-        best = d  # the node ahead on the course, not this link's other end
+        best, self.stop_node = d, node  # the node ahead on the course, not this link's other end
     if best is not None:
       return best
     q = p + 1 if dr == 1 else p
@@ -192,6 +195,7 @@ class CardGraph(tm.TurnMap):
       q, a, dist = self._walk_end(wi, q, dr, self.ll[self.ways[wi]['ids'][q]], dist)
       for node in stops.get(self.info[wi][0], []):
         if math.hypot(*tm._xy(node[0], node[1], a[0], a[1])) <= STOP_NODE_M and dist <= STOP_AHEAD_M:
+          self.stop_node = node
           return dist
     return None
 

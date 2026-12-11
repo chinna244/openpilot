@@ -117,13 +117,16 @@ def test_straight_continuation_is_not_ambiguous_a_parallel_road_is(tmp_path):
 def test_stop_ahead_on_link_and_on_straight_continuation(tmp_path):
   m = CM.CardMap(build(tmp_path, MAIN, stops=[(1, (0, 0))]))
   assert m.update(*ll(0, -100), 0., 3.)['stop_m'] == pytest.approx(100., abs=1.)
+  assert m.main.stop_node == pytest.approx(ll(0, 0), abs=1e-6)  # the sign's identity (card stop slowdown)
   assert m.update(*ll(0, -100), 180., 3.)['stop_m'] is None  # driving away from it
+  assert m.main.stop_node is None
   assert m.update(*ll(0, -300), 0., 3.)['stop_m'] is None  # beyond 150 m
   tmp2 = tmp_path / 'b'
   tmp2.mkdir()
   m = CM.CardMap(build(tmp2, MAIN, stops=[(2, (0, 400))]))  # on the next link, at its far end
   assert m.update(*ll(0, -50), 0., 3.)['stop_m'] is None  # 450 m away
   assert m.update(*ll(0, 290), 0., 3.)['stop_m'] == pytest.approx(110., abs=1.)
+  assert m.main.stop_node == pytest.approx(ll(0, 400), abs=1e-6)
 
 
 def test_stop_not_on_a_turn(tmp_path):
@@ -246,6 +249,7 @@ def test_publisher_uses_the_card_and_shares_its_limit(tmp_path):
   assert m.cardMatched and m.matched and m.roadClass == 'secondary'
   assert len(m.junctions) and abs(m.junctions[0].distance - 100.) < 2.
   assert abs(m.cardStopDistance - 100.) < 2.
+  assert (m.cardStopLatitude, m.cardStopLongitude) == pytest.approx(ll(0, 0), abs=1e-6)
   assert CM.SHARED_LIMIT.get(time.monotonic()) == (30., False)
 
 
@@ -255,6 +259,7 @@ def test_publisher_falls_back_to_osm_and_shares_no_limit(tmp_path):
   card = CM.CardMap(build(tmp_path, MAIN, stops=[(1, (0, 0))]))
   m = publisher(tmp_path, card, 0, -100, hacc=20.)  # too poor for the card; OSM matches as today (pre-turn gates on hacc)
   assert not m.cardMatched and m.matched and m.roadClass == 'residential' and m.cardStopDistance == -1.
+  assert m.cardStopLatitude == 0. and m.cardStopLongitude == 0.
   m = publisher(tmp_path, None, 0, -100)  # no card file at all
   assert not m.cardMatched and m.matched and m.cardStopDistance == -1.
 

@@ -364,6 +364,9 @@ class TurnMapPublisher:
           card_map.SHARED_LIMIT.put(time.monotonic(), card['speed_limit'], card['service'])
         if card['stop_m'] is not None:
           out.cardStopDistance = float(card['stop_m'])
+          node = self.card.main.stop_node
+          if node is not None:
+            out.cardStopLatitude, out.cardStopLongitude = float(node[0]), float(node[1])
       if card is not None and card['matched']:
         out.cardMatched = True
         fill(out, self.card.main_road, False, self.card.main.ahead())

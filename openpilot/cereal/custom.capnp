@@ -551,6 +551,8 @@ struct CustomReserved12 @0x9ccdc8676701b412 {
   # the card map (live_map_data/card_map.py): the road and junctions above are the card's when cardMatched, else OSM's
   cardMatched @12 :Bool;
   cardStopDistance @13 :Float32 = -1;  # m from the fix to the card stop-sign node ahead (this link or its straight continuation); -1 none
+  cardStopLatitude @14 :Float64;   # that node (the sign's identity for the card stop slowdown); 0 with no sign
+  cardStopLongitude @15 :Float64;
 
   struct Junction {
     distance @0 :Float32;          # m from the fix along the road

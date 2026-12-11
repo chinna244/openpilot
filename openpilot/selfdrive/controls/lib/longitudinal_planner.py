@@ -24,6 +24,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import Lon
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import VisionForceStop
 from openpilot.sunnypilot.selfdrive.controls.lib.pre_turn import PreTurnPlanner
+from openpilot.sunnypilot.selfdrive.controls.lib.card_stop_slow import CardStopSlow
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -109,6 +110,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.force_stop_plan = StopPlan()
     self.pre_turn = PreTurnPlanner()
     self.pre_turn_error_logged = False
+    self.card_stop_slow = CardStopSlow()
+    self.card_stop_slow_logged = False  # braking for a card stop sign, last logged
     self.resume_launch_floor: float | None = None  # the RES launch's e2e floor while one runs
     self.resume_launch_t = 0.  # s since it started
     self.resume_launch_used_ns = 0  # the RES (force stop's sign_resume_ns) the last launch ran for: one launch per press
@@ -368,15 +371,17 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FIRM_STOP_PLAN_V)
     self.output_should_stop = force_should_stop or any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
-    a_pre_turn = self.update_pre_turn(sm)
-    if a_pre_turn is not None:
-      self.output_a_target = np.clip(min(self.output_a_target, a_pre_turn), ACCEL_MIN, ACCEL_MAX)
+    # the map caps (pre-turn slowdown, card stop slowdown): each only ever lowers the plan
+    caps = [c for c in (self.update_pre_turn(sm), self.update_card_stop_slow(sm)) if c is not None]
+    a_cap = min(caps) if caps else None
+    if a_cap is not None:
+      self.output_a_target = np.clip(min(self.output_a_target, a_cap), ACCEL_MIN, ACCEL_MAX)
     self.a_target_published, self.source_published = float(self.output_a_target), self.mpc.source
     if lift_published:
       published = [candidates[0], (a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)] + candidates[2:]
       a_published, self.source_published, _ = min(published, key=lambda c: c[0])
-      if a_pre_turn is not None:
-        a_published = min(a_published, a_pre_turn)
+      if a_cap is not None:
+        a_published = min(a_published, a_cap)
       self.a_target_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
@@ -420,6 +425,29 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.pre_turn_error_logged = True
         cloudlog.exception("pre_turn: disabled after an error")
       self.pre_turn = None
+      return None
+
+  def update_card_stop_slow(self, sm):
+    """the card stop slowdown's accel cap (card_stop_slow.py), or None; only ever lowers the plan. On openpilot long with Vision
+    Force Stop on only (it slows the car so VFS can stop at a sign the camera sees late). An error disables only it, for the
+    rest of the drive."""
+    if not self.CP.openpilotLongitudinalControl or self.card_stop_slow is None:
+      return None
+    try:
+      cs = sm['carState']
+      cap = self.card_stop_slow.update(sm, float(self.output_a_target), enabled=self.vision_force_stop.enabled,
+                                       active=bool(sm['carControl'].longActive), gas=bool(cs.gasPressed), brake=bool(cs.brakePressed))
+      if cap is not None and not math.isfinite(cap):
+        self.card_stop_slow.out = cap = None
+      braking = cap is not None and cap < float(self.output_a_target)
+      if braking != self.card_stop_slow_logged:  # one line per change: drives show where it braked
+        self.card_stop_slow_logged = braking
+        cloudlog.event("card_stop_slow", braking=braking, v_ego=round(float(cs.vEgo), 2),
+                       stop_m=None if self.card_stop_slow.rem is None else round(self.card_stop_slow.rem, 1))
+      return None if cap is None else float(cap)
+    except Exception:
+      cloudlog.exception("card_stop_slow: disabled after an error")
+      self.card_stop_slow = None
       return None
 
   def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
