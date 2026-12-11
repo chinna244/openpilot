@@ -1,5 +1,6 @@
 """Card map downloads (card_download.py) against a fake server and params."""
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -363,3 +364,104 @@ def test_progress_saved_every_10_s_on_a_slow_link(tmp_path, monkeypatch):
   d.step(0.)
   assert set(d.installed()) == {"WI"}
   assert any(s and 0 < s["done"] < s["total"] for s in seen)  # the app saw progress mid-file, not only every 64 MB
+
+
+def test_file_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+  order = []
+  real_fsync, real_replace = os.fsync, os.replace
+  monkeypatch.setattr(D.os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+  monkeypatch.setattr(D.os, "replace", lambda a, b: (order.append("replace:" + os.path.basename(b)), real_replace(a, b))[1])
+  d, _p = make(tmp_path, Server({"WI": (b"wi", WI)}))
+  d.step(0.)
+  assert set(d.installed()) == {"WI"} and order.index("fsync") < order.index("replace:card_WI.sqlite")
+
+
+def test_a_part_file_left_by_a_power_cut_is_removed(tmp_path):
+  (tmp_path / "card_TX.sqlite.part").write_bytes(b"x" * 100)  # TX is not wanted here: it would sit there for ever
+  (tmp_path / "notes.part").write_bytes(b"keep")  # not ours
+  d, _p = make(tmp_path, Server({"WI": (b"wi", WI)}))
+  d.step(0.)
+  assert not (tmp_path / "card_TX.sqlite.part").exists() and (tmp_path / "notes.part").exists()
+
+
+def test_far_auto_states_make_room_chosen_ones_never(tmp_path, monkeypatch):
+  import shutil
+  from openpilot.system.loggerd import deleter
+  total = 100 << 30
+  floor = int(total * deleter.MIN_PERCENT / 100) + D.SPARE_BYTES
+  srv = Server({"WI": (b"w" * 50, WI), "TX": (b"t" * 30, TX), "CA": (b"c" * 30, [32.5, 42.0, -124.4, -114.1])})
+  for st in ("TX", "CA"):
+    (tmp_path / f"card_{st}.sqlite").write_bytes(srv.files[st][0])
+  (tmp_path / D.INSTALLED_FILE).write_text(json.dumps({st: {"file": f"card_{st}.sqlite", "size": 30, "sha256": srv.man["states"][st]["sha256"]}
+                                                       for st in ("TX", "CA")}))
+  reopened = [False]  # the turn map holds removed files open until its next folder check: space frees only then
+  def usage(_):
+    held = 60 if not reopened[0] else sum(30 for st in ("TX", "CA") if (tmp_path / f"card_{st}.sqlite").exists())
+    free = floor + 20 + (60 - held)  # WI (50) fits only once CA's 30 are free
+    return namedtuple("du", "total used free")(total, total - free, free)
+  monkeypatch.setattr(shutil, "disk_usage", usage)
+  d, _p = make(tmp_path, srv, **{D.STATES_KEY: json.dumps(["TX"])})  # TX chosen: kept; CA far and not chosen: removed
+  d.step(0.)
+  # the turn map frees a removed file's space only at its next folder check: not counted at once, retried in a minute
+  assert set(d.installed()) == {"TX"} and not (tmp_path / "card_CA.sqlite").exists() and "making room" in d.status["error"]
+  assert d.next_check == 60.
+  reopened[0] = True
+  d.step(61.)
+  assert set(d.installed()) == {"WI", "TX"}
+
+
+def test_no_room_made_without_a_position_or_from_chosen_states(tmp_path, monkeypatch):
+  import shutil
+  monkeypatch.setattr(shutil, "disk_usage", lambda _: namedtuple("du", "total used free")(100 << 30, 0, 0))  # never room
+  for st in ("TX", "CA"):
+    (tmp_path / f"card_{st}.sqlite").write_bytes(b"x")
+  (tmp_path / D.INSTALLED_FILE).write_text(json.dumps({st: {"file": f"card_{st}.sqlite", "size": 1, "sha256": "0"} for st in ("TX", "CA")}))
+  srv = Server({"WI": (b"w", WI), "TX": (b"t", TX)})  # CA chosen but missing from this manifest
+  d, _p = make(tmp_path, srv, **{D.STATES_KEY: json.dumps(["CA"])})
+  d.step(0.)
+  assert set(d.installed()) == {"CA"}  # TX (far, auto) removed; CA chosen: kept although the manifest left it out
+  (tmp_path / "card_TX.sqlite").write_bytes(b"x")
+  (tmp_path / D.INSTALLED_FILE).write_text(json.dumps({st: {"file": f"card_{st}.sqlite", "size": 1, "sha256": "0"} for st in ("TX", "CA")}))
+  d2, _ = make(tmp_path, srv, **{D.STATES_KEY: json.dumps(["WI"])})  # WI needs room
+  d2.mem_params.pop("LastGPSPosition")  # no position at all: the state the car is in could not be told apart
+  d2.step(0.)
+  assert set(d2.installed()) == {"TX", "CA"} and "not enough free space" in d2.status["error"]
+
+
+def test_status_written_around_each_state_while_the_link_times_out(tmp_path, monkeypatch):
+  clock = [0.]
+  monkeypatch.setattr(D.time, "monotonic", lambda: clock[0])
+  writes = []
+  class Dead(Server):
+    def get(self, url, **kw):
+      if url.endswith("manifest.json"):
+        return super().get(url, **kw)
+      clock[0] += D.TIMEOUT_S  # each state times out
+      raise OSError("timed out")
+  d, _p = make(tmp_path, Dead({"WI": (b"w", WI), "IL": (b"i", IL), "MN": (b"m", [43.5, 49.4, -97.2, -89.5])}))
+  real = d._write_json
+  d._write_json = lambda n, o: (writes.append((n, clock[0])), real(n, o))[1]
+  d.step(0.)
+  t = [w[1] for w in writes if w[0] == D.STATUS_FILE]
+  assert max(b - a for a, b in itertools.pairwise(t)) <= D.TIMEOUT_S  # never more than one timeout between writes
+
+
+def test_status_rewritten_only_on_change_or_every_minute(tmp_path, monkeypatch):
+  clock = [0.]
+  monkeypatch.setattr(D.time, "monotonic", lambda: clock[0])
+  d, p = make(tmp_path, Server({"WI": (b"wi", WI)}))
+  d.step(0.)
+  st = tmp_path / D.STATUS_FILE
+  t1 = json.load(open(st))["t"]
+  for _ in range(3):  # 30 s polls, nothing changed
+    clock[0] += 30.
+    if clock[0] < D.STATUS_EVERY_S:
+      d.step(clock[0])
+      assert json.load(open(st))["t"] == t1
+  clock[0] = D.STATUS_EVERY_S + 1.
+  d.step(clock[0])
+  assert d._saved[1] == clock[0]
+  p[D.CHECK_NOW_KEY] = True  # something changes (a check): written at once
+  clock[0] += 1.
+  d.step(clock[0])
+  assert d._saved[1] == clock[0]

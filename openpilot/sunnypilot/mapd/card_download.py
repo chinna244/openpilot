@@ -32,6 +32,7 @@ STATUS_FILE, INSTALLED_FILE = "status.json", "installed.json"
 LEGACY = "card_wi_il.sqlite"  # the first file, copied by hand; dropped once both its states are installed
 NAME_RE = re.compile(r"^card_([A-Z]{2})\.sqlite$")  # a manifest file name must be this (never a path)
 SPARE_BYTES = 2 << 30  # free on /data after a download, on top of the deleter's own floor (a map must never cost a drive's logs)
+STATUS_EVERY_S = 60.  # s, status.json is rewritten unchanged at most this often (the app calls the downloader dead after 120 s)
 FAILED_RETRY_S = 6 * 3600.  # a file that failed its check is not fetched again sooner (unless the server's file changes)
 
 
@@ -61,6 +62,8 @@ class Downloader:
       http = requests
     self.http = http
     self.next_check = 0.
+    self._saved: tuple[str, float] = ("", -1e9)  # (status.json content without its time, monotonic time written)
+    self._room_made = False  # far states removed for a download: retried in a minute (their space frees once the map reopens)
     self.failed: dict[str, tuple[str, float]] = {}  # state -> (manifest sha256 that failed, when)
     self.status = {"error": "", "checked": 0, "downloading": None, "available": {}, "wanted": [], "data_version": ""}
 
@@ -116,8 +119,15 @@ class Downloader:
       json.dump(obj, f)
     os.replace(tmp, self._path(name))
 
-  def save_status(self) -> None:
-    self._write_json(STATUS_FILE, {**self.status, "installed": self.installed(), "t": time.time()})  # noqa: TID251 - wall clock
+  def save_status(self, force: bool = False) -> None:
+    """written when something changed, else at most every STATUS_EVERY_S (it was every 30 s, driving included); forced around
+    each state of a check, so a run of network timeouts never makes the app call the downloader dead"""
+    body = {**self.status, "installed": self.installed()}
+    key, now = json.dumps(body, sort_keys=True), time.monotonic()
+    if not force and key == self._saved[0] and now - self._saved[1] < STATUS_EVERY_S:
+      return
+    self._write_json(STATUS_FILE, {**body, "t": time.time()})  # noqa: TID251 - wall clock
+    self._saved = (key, now)
 
   # ---------- server
   def _get(self, path: str, stream: bool = False):
@@ -144,6 +154,10 @@ class Downloader:
     du = shutil.disk_usage(self.folder)
     floor = max(deleter.MIN_BYTES, du.total * deleter.MIN_PERCENT / 100.) + SPARE_BYTES  # below the floor the deleter drops drives
     if du.free - size < floor:  # an old copy stays on disk until the new one replaces it
+      # the turn map keeps removed files open until its next folder check (30 s): their space frees then, so retry shortly
+      if self._make_room(size + floor - du.free, states):
+        self._room_made = True
+        raise OSError(f"{st}: making room, retried in a minute")
       raise OSError(f"{st}: not enough free space on the C4")
     h, done, saved = hashlib.sha256(), 0, time.monotonic()
     self.status["downloading"] = {"state": st, "done": 0, "total": size}
@@ -162,6 +176,8 @@ class Downloader:
             if st not in self.wanted(states):  # removed in the app: stop (the .part is deleted below)
               return
             self.save_status()
+        f.flush()
+        os.fsync(f.fileno())  # on disk before it replaces the old copy: a power cut leaves the old file or the new, never a torn one
       if done != size or h.hexdigest() != entry["sha256"]:
         raise BadFile(f"{st}: download did not match the manifest")
       with self.lock():
@@ -187,8 +203,44 @@ class Downloader:
             pass
         self._write_json(INSTALLED_FILE, inst)
 
+  def _make_room(self, need: int, states: dict) -> bool:
+    """free `need` bytes by removing state files no longer wanted (auto states far from where the C4 is now), farthest first;
+    never a chosen state (even one the manifest leaves out), and nothing without a known position (the state the car is in
+    could not be told apart); they come back when the C4 is near them again. True when something was removed"""
+    pos = self.position()
+    if pos is None:
+      return False
+    keep = set(self.wanted(states)) | set(self.chosen())
+    def far_km(st):
+      box = states.get(st, {}).get("bbox")
+      return box_km(*pos, box) if isinstance(box, list) and len(box) == 4 else 0.
+    removed = False
+    for st in sorted((st for st in self.installed() if st not in keep), key=far_km, reverse=True):
+      if need <= 0:
+        break
+      need -= int(self.installed().get(st, {}).get("size", 0))
+      self.remove(st)
+      removed = True
+      cloudlog.info(f"card_download: removed {st} (far away) to make room")
+    return removed
+
+  def _drop_stale_parts(self) -> None:
+    """a download cut by a power loss leaves its .part: never counted, never used (one downloader thread, so none is live here)"""
+    try:
+      names = os.listdir(self.folder)
+    except OSError:
+      return
+    for n in names:
+      if n.endswith(".part") and NAME_RE.match(n[:-5]):
+        try:
+          os.remove(self._path(n))
+        except OSError:
+          pass
+
   # ---------- loop
   def check(self, now: float) -> None:
+    self._drop_stale_parts()
+    self.save_status(force=True)
     man = self.manifest()
     states = {st: e for st, e in man.get("states", {}).items() if isinstance(e, dict) and re.match(r"^[A-Z]{2}$", st)}
     self.status.update(available={st: {"size": e["size"]} for st, e in states.items()}, data_version=man.get("data_version", ""),
@@ -213,7 +265,7 @@ class Downloader:
         errors.append(safe_error(ex))
       finally:
         self.status["downloading"] = None
-        self.save_status()
+        self.save_status(force=True)
     self.status["error"] = "; ".join(errors)[:300]
     inst = self.installed()
     if "WI" in inst and "IL" in inst and os.path.exists(self._path(LEGACY)):
@@ -235,6 +287,9 @@ class Downloader:
         cloudlog.error(f"card_download: check failed: {self.status['error']}")
       finally:
         self.status["downloading"] = None
+        if self._room_made:
+          self._room_made = False
+          self.next_check = now + 60.
     self.save_status()
 
 

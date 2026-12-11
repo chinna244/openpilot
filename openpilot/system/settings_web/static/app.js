@@ -1630,7 +1630,7 @@ function cardStates(c) { // what the C4 has: its own state files, plus the hand-
   const inst = Object.keys(c.installed || {});
   return [...new Set([...inst, ...(c.legacy ? CARD_LEGACY_STATES : [])])];
 }
-function cardDown(c) { return !!c.server && (c.status_age == null || c.status_age > 120); } // it writes status.json every 30 s
+function cardDown(c) { return !!c.server && (c.status_age == null || c.status_age > 120); } // it writes status.json at least every 60 s
 function cardSummary(c) {
   const dl = c.status && c.status.downloading, have = cardStates(c);
   const bytes = Object.values(c.installed || {}).reduce((a, x) => a + x.size, 0) + (c.legacy || 0);

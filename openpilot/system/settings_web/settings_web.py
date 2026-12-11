@@ -1684,7 +1684,7 @@ def cardmaps_state() -> dict:
   t = status.get("t") if isinstance(status, dict) else None
   return {"server": urlsplit(server).hostname or "" if server else "", "auto": params.get_bool(CD.AUTO_KEY),
           "chosen": [x for x in _card_json_param(CD.STATES_KEY) if isinstance(x, str)], "status": status,
-          "status_age": time.time() - t if isinstance(t, (int, float)) else None,  # noqa: TID251 - the downloader writes it every 30 s
+          "status_age": time.time() - t if isinstance(t, (int, float)) else None,  # noqa: TID251 - the downloader writes it at least every 60 s
           "check_pending": params.get_bool(CD.CHECK_NOW_KEY),
           "installed": _card_json(CD.INSTALLED_FILE, {}), "legacy": os.path.getsize(legacy) if os.path.exists(legacy) else 0,
           "offroad": parked(), "near_km": CD.NEAR_KM}
