@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from openpilot.cereal import messaging
 from opendbc.car.structs import car
@@ -297,3 +298,133 @@ def test_a_single_hit_at_a_crawl_needs_the_model_to_slow():
     return plans
   assert not any(p.forcing for p in single(30., 3.))  # holding 3 m/s: the path is 30 m
   assert any(p.forcing for p in single(15., 3.))  # slowing
+
+
+# ---------- card map stop sign as the model's agreement (customReserved12.cardStopDistance)
+def box_range():
+  from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_confirm import StopBox, StopEvidence, stop_distance
+  return stop_distance(StopEvidence('reader', 'road', 1, 0, 1, 1344, 760, ()), StopBox(.8, (900, 200, 940, 240)))
+
+
+def run_card(card_d, *, horizon=80., v_ego=10., fix_age_s=0.1, stop_box=True, seconds=2.0, single=False):
+  """card_d: the card's node distance at each fix (None = no card stop: -1). The model's path runs past 50 m (no agreement).
+  The confirmation state per frame goes to `confirmed`."""
+  confirmed.clear()
+  vfs, sm, CP = VisionForceStop(FakeParams()), FakeSM(), car_params()
+  plans, observed = [], None
+  for i in range(int(seconds / 0.05)):
+    t = DRIVE_ID + 2_000_000_000 + i * DT_NS - (DRIVE_ID + 2_000_000_000) % (4 * DT_NS)
+    frame(sm, t, horizon=horizon, v_ego=v_ego, stop_box=stop_box and not single)
+    if single and t % (4 * DT_NS) == 0 and i < 16:
+      observed = observed or t
+      msg = messaging.new_message('customReserved11')
+      out = msg.customReserved11
+      out.stopValid, out.stopObservedMonoTime, out.stopFrameId = True, observed, observed // DT_NS
+      out.stopImageWidth, out.stopImageHeight = 1344, 760
+      out.stopConfidences, out.stopBoxes = [0.66], [900, 200, 940, 240]
+      sm.put('customReserved11', msg, t)
+    cm = messaging.new_message('customReserved12')
+    cm.customReserved12.fixMonoTime = t - int(fix_age_s * 1e9)
+    cm.customReserved12.cardStopDistance = -1. if card_d is None else card_d
+    cm.customReserved12.cardMatched = True
+    sm.put('customReserved12', cm, t)
+    plans.append(vfs.sample(sm, CP, now_ns=t, drive_id=DRIVE_ID, follow_seconds=1.45))
+    confirmed.append(vfs.vision_stop.confirmed_ns)
+  return plans
+
+
+confirmed: list[int] = []
+
+
+def test_card_stop_sign_stands_in_for_the_model():
+  r = box_range()
+  assert not any(p.forcing for p in run_card(None))  # today: no model agreement, no stop
+  assert any(p.forcing for p in run_card(r + 12.))   # the card's node 12 m past the camera's sign: agrees
+  assert any(p.forcing for p in run_card(r + 37.))
+
+
+def test_card_window_refuses_a_sign_too_near_or_past_the_node():
+  r = box_range()
+  assert not any(p.forcing for p in run_card(r + 40.))  # the camera's STOP is 40 m short of the card node: another junction
+  assert not any(p.forcing for p in run_card(r - 3.))   # the camera's STOP past the card node
+
+
+def test_card_value_needs_to_be_fresh_and_in_range():
+  r = box_range()
+  assert not any(p.forcing for p in run_card(r + 12., fix_age_s=1.7))
+  assert not any(p.forcing for p in run_card(90.))  # beyond 80 m
+
+
+def test_card_gives_no_agreement_at_a_crawl():
+  r = box_range()
+  assert not any(p.forcing for p in run_card(r + 12., v_ego=1.5))
+
+
+def test_card_agreement_keeps_the_decel_check():
+  # 17 m/s (38 mph) with the sign ~27 m out: more than 2.5 m/s2 needed, so no commit on the card's word
+  r = box_range()
+  assert not any(p.forcing for p in run_card(r + 12., v_ego=17.))
+
+
+def test_card_single_hit_confirms_only_inside_the_window():
+  r = box_range()
+  assert any(p.forcing for p in run_card(r + 12., single=True))
+  assert not any(p.forcing for p in run_card(r + 40., single=True))
+  assert not any(p.forcing for p in run_card(None, single=True))
+
+
+def test_card_without_a_camera_hit_does_nothing():
+  assert not any(p.forcing or p.speed_ceiling_mps is not None for p in run_card(20., stop_box=False))
+
+
+def test_card_single_hit_is_not_even_confirmed_outside_the_window_or_at_a_crawl():
+  # a one-hit confirmation sets the camera sign for the queue line and the stop timer: it must not happen on the card's word
+  r = box_range()
+  run_card(r + 12., single=True)
+  assert any(confirmed)
+  run_card(r + 40., single=True)
+  assert not any(confirmed)
+  run_card(r + 12., single=True, v_ego=1.5)
+  assert not any(confirmed)
+
+
+def test_card_stop_distance_age_reckoning_and_range():
+  from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import card_stop_m
+  sm, now = FakeSM(), DRIVE_ID + 10_000_000_000
+
+  def at(d, age_s, v=10., matched=True, last=None):
+    cm = messaging.new_message('customReserved12')
+    cm.customReserved12.fixMonoTime, cm.customReserved12.cardMatched = now - int(age_s * 1e9), matched
+    if d is not None:
+      cm.customReserved12.cardStopDistance = d
+    sm.put('customReserved12', cm, now)
+    return card_stop_m(sm, now, v, last)
+  assert at(50., 1.0)[0] == pytest.approx(40.)   # reckoned 10 m/s * 1 s toward it
+  assert at(50., 1.7)[0] is None                 # older than 1.6 s
+  assert at(50., -0.1)[0] is None                # a fix from the future
+  assert at(-1., 0.) == (None, None)
+  assert at(None, 0.) == (None, None)            # unset: the schema default is -1, not 0
+  assert at(85., 0.)[0] is None and at(4.5, 0.)[0] is None and at(80., 0.)[0] == 80. and at(5., 0.)[0] == 5.
+  assert card_stop_m(FakeSM(), now, 10.) == (None, None)  # never received
+
+
+def test_card_stop_kept_across_an_unconfident_fix():
+  from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import card_stop_m
+  sm, now = FakeSM(), DRIVE_ID + 10_000_000_000
+
+  def msg(d, fix_ns, matched):
+    cm = messaging.new_message('customReserved12')
+    cm.customReserved12.fixMonoTime, cm.customReserved12.cardStopDistance, cm.customReserved12.cardMatched = fix_ns, d, matched
+    sm.put('customReserved12', cm, fix_ns)
+  msg(50., now, True)
+  d, last = card_stop_m(sm, now, 10.)
+  assert d == 50.
+  msg(-1., now + 100_000_000, False)  # a poor fix: no card answer, not "no stop"
+  d, last = card_stop_m(sm, now + 500_000_000, 10., last)
+  assert d == pytest.approx(45.)
+  d, last = card_stop_m(sm, now + 1_700_000_000, 10., last)
+  assert d is None  # the kept value is too old now
+  msg(50., now + 2_000_000_000, True)
+  d, last = card_stop_m(sm, now + 2_000_000_000, 10., last)
+  msg(-1., now + 2_100_000_000, True)  # confidently no stop ahead (turned off): dropped at once
+  assert card_stop_m(sm, now + 2_100_000_000, 10., last) == (None, None)

@@ -13,6 +13,7 @@ fix, which the planner treats as no map.
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 
 import capnp
@@ -318,8 +319,9 @@ def fill(out, road: dict | None, amb: bool, js: list[dict]) -> None:
 class TurnMapPublisher:
   """one message per new raw GPS fix (the study matched each fix)"""
 
-  def __init__(self, root: str, gps_service: str):
+  def __init__(self, root: str, gps_service: str, card=None):
     self.map = TurnMap(root)
+    self.card = card  # the card map (card_map.py): its road and junctions when it matches the fix, else OSM's
     self.gps_service = gps_service
     self.sm = messaging.SubMaster([gps_service])
     self.pm = messaging.PubMaster([SERVICE])
@@ -346,14 +348,32 @@ class TurnMapPublisher:
     out.latitude, out.longitude = g.latitude, g.longitude
     out.bearingDeg, out.speed = float(g.bearingDeg), float(g.speed)
     out.horizontalAccuracy = float(g.horizontalAccuracy) if 0. < g.horizontalAccuracy < 1e5 else 0.
+    out.cardStopDistance = -1.
     try:
-      road, amb = self.map.match(g.latitude, g.longitude, self.bearing(float(g.bearingDeg), float(g.speed)), now)
-      fill(out, road, amb, self.map.ahead() if road is not None else [])
+      b = self.bearing(float(g.bearingDeg), float(g.speed))
+      card = None
+      if self.card is not None:
+        from openpilot.sunnypilot.mapd.live_map_data import card_map  # card_map builds on this module: imported here, not at the top
+        card = self.card.update(g.latitude, g.longitude, b, out.horizontalAccuracy)
+        # only a confident answer replaces the shared limit; a poor fix leaves the last one to age out (CARD_MAX_AGE_S), so one
+        # bad fix (the Jetson fallback's accuracy swings across 15 m each second) does not flip SLA between card and mapd
+        if g.speed < card_map.LIMIT_MIN_SPEED:
+          card_map.SHARED_LIMIT.hold(time.monotonic())
+        elif card['matched'] or card['service']:
+          card_map.SHARED_LIMIT.put(time.monotonic(), card['speed_limit'], card['service'])
+        if card['stop_m'] is not None:
+          out.cardStopDistance = float(card['stop_m'])
+      if card is not None and card['matched']:
+        out.cardMatched = True
+        fill(out, self.card.main_road, False, self.card.main.ahead())
+      else:
+        road, amb = self.map.match(g.latitude, g.longitude, b, now)
+        fill(out, road, amb, self.map.ahead() if road is not None else [])
     except Exception:
       if not self.error_logged:
         self.error_logged = True
         cloudlog.exception("turn_map: match failed")
-      out.matched, out.ambiguous = False, False
+      out.matched, out.ambiguous, out.cardMatched, out.cardStopDistance = False, False, False, -1.
       out.init('junctions', 0)
     self.pm.send(SERVICE, msg)
     return True
@@ -371,7 +391,8 @@ def turn_map_thread(root: str) -> None:
     # an error must not end the thread for the drive: log the first, keep going (the planner drops a stale map after 1.6 s)
     try:
       if pub is None:
-        pub = TurnMapPublisher(root, get_gps_location_service(Params()))
+        from openpilot.sunnypilot.mapd.live_map_data import card_map  # card_map builds on this module
+        pub = TurnMapPublisher(root, get_gps_location_service(Params()), card_map.open_card_map())
       pub.step(rk.frame / 20.)
     except Exception:
       if not logged:

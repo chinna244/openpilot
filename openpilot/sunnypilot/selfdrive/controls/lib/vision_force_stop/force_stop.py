@@ -24,6 +24,11 @@ STANDSTILL_HOLD_NS = 2_000_000_000
 STANDSTILL_CLEAR_NS = 750_000_000
 SIGN_MAX_SPEED_MPS = 17.88
 SIGN_MODEL_AGREE_M = 50.0
+# card map (sunnypilot/mapd/live_map_data/card_map.py): a card stop sign ahead stands in for the model's agreement when the
+# camera's range puts the sign between CARD_BEFORE_M before the card node (the intersection) and the node itself.
+# Replay 2026-12-10, 2,187 camera hits on real stops: the sign read 4.5-35.5 m short of the node (p1-p99)
+CARD_BEFORE_M, CARD_PAST_M = 38.0, 0.0
+CARD_MIN_V = 2.0  # m/s, no card agreement at standstill or creeping in a queue
 # fork: a lead this far beyond the sign's stop point has gone through the junction and does not cancel the stop for it
 # (route 6c t=102: lead 45 m ahead, stop point 16 m, StarPilot's 90 m lead veto dropped the stop)
 LEAD_PAST_SIGN_M = 5.0
@@ -93,6 +98,7 @@ class StopFrame:
   acceleration_mps2: float | None = None
   actuator_delay_s: float | None = None
   vision_source_ns: int = 0
+  card_m: float | None = None  # distance to the card stop-sign node ahead (5-80 m), else None
 
 
 @dataclass(frozen=True)
@@ -254,8 +260,11 @@ class ForceStop:
                       frame.actuator_delay_s is not None and 0 <= frame.actuator_delay_s <= 2 - DT_MDL and
                       distance_target(speed, frame.acceleration_mps2, current_range, frame.actuator_delay_s + DT_MDL) >=
                       -SIGN_SLOWING_MAX_DECEL)
+    # card agreement: the camera's own range fits the card's stop sign, and the existing decel check passes
+    card_ok = (frame.card_m is not None and frame.sign and current_range is not None and plausible and speed >= CARD_MIN_V and
+               frame.card_m - CARD_BEFORE_M <= current_range <= frame.card_m + CARD_PAST_M)
     sign_path = (frame.sign and spatial_permitted and (permitted or ranged_sign) and speed < SIGN_MAX_SPEED_MPS and
-                 (horizon < SIGN_MODEL_AGREE_M or self.forcing and plausible or slowing_ranged))
+                 (horizon < SIGN_MODEL_AGREE_M or self.forcing and plausible or slowing_ranged or card_ok))
     line_blocked = (self.queue_line is not None and frame.lead_present and
                     frame.lead_distance_m < self.queue_line + QUEUE_CLEAR_M)
     # fork: the queue line needs the model to agree, as the sign path does (route 19 t=424/478: a false STOP before a

@@ -9,18 +9,43 @@ part of this port.
 
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.curve import frozen_raw_curve
-from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import (SIGN_MODEL_AGREE_M, ForceStop, StopFrame, StopPlan,
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import (CARD_BEFORE_M, CARD_MIN_V, CARD_PAST_M,
+                                                                                     SIGN_MODEL_AGREE_M, ForceStop, StopFrame, StopPlan,
                                                                                      vehicle_tune)
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.lead_tracking import LeadDetector
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.model_geometry import normalized_origin, road_curvature, _finite
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_confirm import (CONTROL_STOP_MAX_AGE_NS, StopConfirmation,
-                                                                                         read_stop_evidence)
+                                                                                         read_stop_evidence, stop_distance)
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_resume import StopResume
 
 KEY = 'VisionForceStop'
 MODEL_SLOWING_RATIO = .8  # the model slowing: its path ends this far short of the speed held over 10 s
 SOURCE_AGE_NS = 150_000_000
 SERVICES = ('modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState')
+CARD_SERVICE = 'customReserved12'  # the turn map's message carries the card stop sign; not in SERVICES (1 Hz GPS must not reset VFS)
+CARD_MIN_M, CARD_MAX_M = 5.0, 80.0
+CARD_MAX_AGE_NS = 1_600_000_000
+
+
+def card_stop_m(sm, now_ns: int, v_ego: float, last: tuple[float, int] | None = None) -> tuple[float | None, tuple[float, int] | None]:
+  """(the card stop-sign node distance at now when 5-80 m, the kept (distance, fix ns)). A fix the card matched confidently
+  (cardMatched) replaces the kept value (-1: no stop ahead); an unconfident fix keeps it, so one poor fix does not drop it.
+  The kept value counts for CARD_MAX_AGE_NS after its fix, dead-reckoned with v_ego."""
+  try:
+    if sm.logMonoTime[CARD_SERVICE] > 0:
+      m = sm[CARD_SERVICE]
+      if m.cardMatched:
+        d, fix_ns = float(m.cardStopDistance), int(m.fixMonoTime)
+        last = (d, fix_ns) if d >= 0. else None
+  except (AttributeError, KeyError, TypeError, ValueError):
+    pass
+  if last is None:
+    return None, None
+  age = now_ns - last[1]
+  if not 0 <= age <= CARD_MAX_AGE_NS:
+    return None, last
+  d = last[0] - max(0., v_ego) * age / 1e9
+  return (d if CARD_MIN_M <= d <= CARD_MAX_M else None), last
 
 
 def model_horizon(model) -> float | None:
@@ -50,6 +75,7 @@ class VisionForceStop:
     self.plan = StopPlan()
     self.enabled = False
     self.next_refresh_ns = 0
+    self.card_last: tuple[float, int] | None = None  # the card stop sign kept across unconfident fixes
 
   def reset(self):
     self.vision_stop.reset()
@@ -106,8 +132,15 @@ class VisionForceStop:
       # the model slowing: its 10 s path ends within SIGN_MODEL_AGREE_M and well short of the speed held (under ~11 mph
       # the path is shorter than 50 m at any steady speed)
       model_slowing = horizon is not None and horizon < min(SIGN_MODEL_AGREE_M, MODEL_SLOWING_RATIO * 10. * float(car.vEgo))
-      vision_sign = self.vision_stop.observe(read_stop_evidence(sm, now_ns=now_ns, drive_id=drive_id), now_ns=now_ns,
-                                             model_agrees=model_slowing)
+      card_m, self.card_last = card_stop_m(sm, now_ns, float(car.vEgo), self.card_last)
+      evidence = read_stop_evidence(sm, now_ns=now_ns, drive_id=drive_id)
+      # card: one camera hit may confirm (as with the model slowing) only while moving and with its range in the card window
+      card_agrees = False
+      if card_m is not None and evidence is not None and float(car.vEgo) >= CARD_MIN_V:
+        hits = [b for b in evidence.boxes if b.confidence >= .6]
+        rng = stop_distance(evidence, max(hits, key=lambda b: b.confidence)) if hits else None
+        card_agrees = rng is not None and card_m - CARD_BEFORE_M <= rng <= card_m + CARD_PAST_M
+      vision_sign = self.vision_stop.observe(evidence, now_ns=now_ns, model_agrees=model_slowing or card_agrees)
       vision_fresh = bool(vision_sign and 0 <= now_ns - vision_sign <= CONTROL_STOP_MAX_AGE_NS)
       vision_distance = None
       if vision_fresh and self.vision_stop.distance_m is not None:
@@ -120,7 +153,7 @@ class VisionForceStop:
                         bool(car.leftBlinker or car.rightBlinker), float(car.steeringAngleDeg), resume_requested=resume_requested,
                         perception_available=perception_available, sign=vision_fresh, vision_distance_m=vision_distance,
                         acceleration_mps2=float(car.aEgo), actuator_delay_s=float(cp.longitudinalActuatorDelay),
-                        vision_source_ns=int(vision_sign) if vision_fresh else 0)
+                        vision_source_ns=int(vision_sign) if vision_fresh else 0, card_m=card_m)
       self.plan = self.policy.step(frame, vehicle_tune(str(cp.carFingerprint)), 0)
       return self.plan
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):

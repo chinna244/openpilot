@@ -548,6 +548,9 @@ struct CustomReserved12 @0x9ccdc8676701b412 {
   roadOneWay @9 :Bool;
   roadLanes @10 :UInt8;            # 0 = untagged
   junctions @11 :List(Junction);   # along the matched road, nearest first, up to 300 m
+  # the card map (live_map_data/card_map.py): the road and junctions above are the card's when cardMatched, else OSM's
+  cardMatched @12 :Bool;
+  cardStopDistance @13 :Float32 = -1;  # m from the fix to the card stop-sign node ahead (this link or its straight continuation); -1 none
 
   struct Junction {
     distance @0 :Float32;          # m from the fix along the road

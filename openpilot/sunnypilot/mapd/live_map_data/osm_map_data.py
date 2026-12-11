@@ -6,12 +6,18 @@ See the LICENSE.md file in the root directory for more details.
 """
 import json
 import platform
+import time
 
+from openpilot.common.constants import CV
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
+from openpilot.sunnypilot.mapd.live_map_data import card_map
 from openpilot.sunnypilot.mapd.live_map_data.base_map_data import BaseMapData
 from openpilot.sunnypilot.mapd.live_map_data.ramp_end import RampEnd
 from openpilot.sunnypilot.navd.helpers import Coordinate
+
+
+POLICY_COMBINED = 4  # speed_limit/common.py Policy.combined
 
 
 class OsmMapData(BaseMapData):
@@ -19,8 +25,10 @@ class OsmMapData(BaseMapData):
     super().__init__()
     self.mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self.params
     self.ramp_end = RampEnd(f"{Paths.mapd_root()}/offline")
+    self.policy = POLICY_COMBINED
 
   def update_location(self) -> None:
+    self.policy = int(self.params.get("SpeedLimitPolicy", return_default=True) or 0)
     location = self.sm['gpsLocationSP']
     # the SubMaster keeps the last message after the fuser stops: only a live, valid one is a current position
     self.localizer_valid = self.sm.alive['gpsLocationSP'] and self.sm.valid['gpsLocationSP'] and location.hasFix
@@ -45,8 +53,19 @@ class OsmMapData(BaseMapData):
     # so the JSON payload has to be encoded here.
     self.mem_params.put("LastGPSPosition", json.dumps(params).encode(), block=True)
 
-  def get_current_speed_limit(self) -> float:
+  def _mapd_speed_limit(self) -> float:
     return float(self.mem_params.get("MapSpeedLimit") or 0.0)
+
+  def get_current_speed_limit(self) -> float:
+    """the card's limit (card_map.py, at most 1.6 s old) when it has one, else mapd's. Under the Combined policy a service
+    road's value is not used: there the map outranks the car's sign, and a parking-lot or driveway link next to the road
+    gave 15 mph or less where the car showed 25+ on 257 replayed points (2026-12-10); car first (policy 2) never let them out"""
+    card = card_map.SHARED_LIMIT.get(time.monotonic())
+    if card is not None:
+      mph, service = card
+      if mph > 0. and not (service and self.policy == POLICY_COMBINED):
+        return mph * CV.MPH_TO_MS
+    return self._mapd_speed_limit()
 
   def get_current_road_name(self) -> str:
     return str(self.mem_params.get("RoadName") or "")
@@ -68,6 +87,6 @@ class OsmMapData(BaseMapData):
     if not next_speed_limit > 0. and self.localizer_valid and self.last_position is not None:
       next_speed_limit, next_speed_limit_distance = self.ramp_end.update(
         self.last_position.latitude, self.last_position.longitude, self.last_bearing,
-        self.get_current_speed_limit(), self.get_current_road_name())
+        self._mapd_speed_limit(), self.get_current_road_name())  # mapd's own: ramp_end compares it with the OSM ramp's tag
 
     return next_speed_limit, next_speed_limit_distance
