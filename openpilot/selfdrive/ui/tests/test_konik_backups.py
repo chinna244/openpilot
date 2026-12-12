@@ -77,6 +77,8 @@ def test_standard_pairing_discards_stale_qr_when_identity_unavailable(monkeypatc
   unloaded = []
   monkeypatch.setattr(konik, 'pairing_url', lambda _: None)
   monkeypatch.setattr(konik.rl, 'unload_texture', unloaded.append)
+  made = []
+  monkeypatch.setattr(konik, 'make_texture', made.append)
   panel = object.__new__(konik.KonikPairingDialog)
   panel.params = object()
   texture = SimpleNamespace(id=123)
@@ -84,6 +86,25 @@ def test_standard_pairing_discards_stale_qr_when_identity_unavailable(monkeypatc
   panel._generate_qr_code()
   assert panel.qr_texture is None
   assert unloaded == [texture]
+  assert made == []  # no QR at all, not even one of an empty or comma URL
+
+
+def test_standard_pairing_qr_is_koniks_never_commas(monkeypatch):
+  made = []
+  monkeypatch.setattr(konik, 'pairing_url', lambda _: 'https://stable.konik.ai/?pair=tok')
+  monkeypatch.setattr(konik, 'make_texture', lambda url: made.append(url) or SimpleNamespace(id=7))
+  panel = object.__new__(konik.KonikPairingDialog)
+  panel.params = object()
+  panel.qr_texture = None
+  panel._generate_qr_code()
+  assert made == ['https://stable.konik.ai/?pair=tok']
+  assert panel.qr_texture.id == 7
+
+
+def test_standard_pairing_dialog_keeps_its_own_params(monkeypatch):
+  monkeypatch.setattr(konik.PairingDialog, '__init__', lambda self: None)
+  monkeypatch.setattr(konik, 'Params', lambda: 'params')
+  assert konik.KonikPairingDialog().params == 'params'
 
 
 @pytest.mark.parametrize('started, enabled, identity, expected', [

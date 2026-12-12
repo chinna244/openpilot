@@ -1,6 +1,8 @@
 import raylib_nb as rl
 
 from openpilot.common.api.konik import pairing_url
+from openpilot.common.params import Params
+from openpilot.common.qrcode import make_texture
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -8,6 +10,11 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 class KonikPairingDialog(PairingDialog):
   QR_REFRESH_INTERVAL = 5
+
+  def __init__(self):
+    super().__init__()
+    self.params = Params()  # the base PairingDialog no longer keeps one
+
   def _get_pairing_url(self) -> str | None:
     try:
       return pairing_url(self.params)
@@ -16,13 +23,18 @@ class KonikPairingDialog(PairingDialog):
       return None
 
   def _generate_qr_code(self):
-    # Do not generate a scannable empty QR or silently use comma's pairing token.
-    if self._get_pairing_url() is None:
-      if self.qr_texture and self.qr_texture.id:
-        rl.unload_texture(self.qr_texture)
-      self.qr_texture = None
+    # Do not generate a scannable empty QR or silently use comma's pairing token: the base now draws comma's
+    # pairing URL, so the Konik QR is built here.
+    if self.qr_texture and self.qr_texture.id:
+      rl.unload_texture(self.qr_texture)
+    self.qr_texture = None
+    url = self._get_pairing_url()
+    if url is None:
       return
-    super()._generate_qr_code()
+    try:
+      self.qr_texture = make_texture(url)
+    except Exception:
+      cloudlog.exception('Konik QR code generation failed')
 
   def _update_state(self):
     pass  # comma pairing status must not close this independent pairing dialog.
