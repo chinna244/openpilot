@@ -360,8 +360,14 @@ class TurnMapPublisher:
         # bad fix (the Jetson fallback's accuracy swings across 15 m each second) does not flip SLA between card and mapd
         if g.speed < card_map.LIMIT_MIN_SPEED:
           card_map.SHARED_LIMIT.hold(time.monotonic())
-        elif card['matched'] or card['service']:
-          card_map.SHARED_LIMIT.put(time.monotonic(), card['speed_limit'], card['service'])
+          card_map.SHARED_AHEAD.hold(time.monotonic())
+        else:
+          if card['matched'] or card['service']:
+            card_map.SHARED_LIMIT.put(time.monotonic(), card['speed_limit'], card['service'])
+            # matched: the card's answer (None when it cannot tell: mapd's then); a poor fix leaves the last to age out
+            card_map.SHARED_AHEAD.put(time.monotonic(), card['ahead'] if card['matched'] else None, float(g.speed))
+        if card['ahead'] is not None:
+          out.cardLimitAhead, out.cardLimitAheadDistance = float(card['ahead'][0]), float(card['ahead'][1])
         if card['stop_m'] is not None:
           out.cardStopDistance = float(card['stop_m'])
           node = self.card.main.stop_node

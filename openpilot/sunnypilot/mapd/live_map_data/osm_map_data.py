@@ -72,6 +72,10 @@ class OsmMapData(BaseMapData):
     return str(self.mem_params.get("RoadName") or "")
 
   def get_next_speed_limit_and_distance(self) -> tuple[float, float]:
+    # the card's limit ahead when it answered (card_map.SharedAhead; (0, 0) = none ahead, the card's answer too), else mapd's
+    card = card_map.SHARED_AHEAD.get(time.monotonic())
+    if card is not None:
+      return card[0] * CV.MPH_TO_MS, card[1]
     next_speed_limit_section_str = self.mem_params.get("NextMapSpeedLimit")
     next_speed_limit_section = next_speed_limit_section_str if next_speed_limit_section_str else {}
     next_speed_limit = next_speed_limit_section.get('speedlimit', 0.0)

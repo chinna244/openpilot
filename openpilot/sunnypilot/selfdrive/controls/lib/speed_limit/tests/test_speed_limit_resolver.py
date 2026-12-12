@@ -1355,3 +1355,142 @@ class TestSpeedLimitResolverAheadOffset:
     for _ in range(2):
       out = self._msg(resolver, 30, own=35)
     assert out == 35
+
+
+class TestSpeedLimitResolverCarFirst(OpenpilotTestCase):
+  """Car first (policy 2) runs Combined's limit-ahead logic with the car first in order: route 1f t=621.6 (2026-12-12), the
+  I-43 exit to Howard Ave, "30 ahead @ 309 m" with the map's own 55 and the car's 55 gave the car's 55 for 36 s."""
+
+  def _resolver(self):
+    resolver = SpeedLimitResolver()
+    resolver.policy = Policy.car_state_priority
+    resolver.update_params = lambda: None
+    return resolver
+
+  def _feed(self, resolver, mocker, seconds, v_mph, car=0., own=0., ahead=0., ahead_m=0.):
+    for _ in range(max(1, int(seconds / DT_MDL))):
+      resolver.update(v_mph * MPH, gps_sm(mocker, car * MPH, own * MPH, ahead_limit=ahead * MPH, ahead_distance=ahead_m))
+    return round(resolver.speed_limit / MPH)
+
+  def test_an_exit_with_the_map_agreeing_with_the_car_takes_the_limit_ahead(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 53, car=55, own=55) == 55
+    seen_ahead(resolver, mocker, 53 * MPH, 55 * MPH, 55 * MPH, ahead_limit=30 * MPH, ahead_distance=100.)
+    assert self._feed(resolver, mocker, DT_MDL, 53, car=55, own=55, ahead=30, ahead_m=100) == 30
+    assert resolver.source == SpeedLimitSource.map
+
+  def test_an_exit_ramp_with_no_map_limit_holds_the_street_over_the_freeway_reading(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 57, car=55, own=55) == 55
+    seen_ahead(resolver, mocker, 57 * MPH, 55 * MPH, 0., ahead_limit=30 * MPH, ahead_distance=200.)
+    assert self._feed(resolver, mocker, DT_MDL, 57, car=55, ahead=30, ahead_m=200) == 30
+    assert self._feed(resolver, mocker, .5, 25, car=55, ahead=30, ahead_m=60) == 30
+    assert self._feed(resolver, mocker, 3., 20, car=55, own=30) == 30  # the street matched, the car still on the freeway's 55
+    assert self._feed(resolver, mocker, .5, 20, car=35, own=30) == 35  # a new sign: car first again
+
+  def test_the_car_still_wins_a_plain_disagreement(self, mocker):
+    # route 1f t=732.7: the car read a school 20, the map 30, nothing ahead
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 25, car=30, own=30) == 30
+    assert self._feed(resolver, mocker, 5., 25, car=20, own=30) == 20
+    assert resolver.source == SpeedLimitSource.car
+
+  def test_a_higher_car_reading_beats_the_map_own_limit(self, mocker):
+    # route 1f t=295.3: the car read the freeway's 70 on the on-ramp, the map still 35
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 21, car=70, own=35) == 70
+
+  def test_an_on_ramp_raises_over_the_town_reading(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 30, car=30, own=30) == 30
+    ramp = dict(car=30, ahead=50, ahead_m=600)
+    assert self._feed(resolver, mocker, AHEAD_RAISE_S - .5, 30, **ramp) == 30
+    assert self._feed(resolver, mocker, 1., 30, **ramp) == 50
+    assert self._feed(resolver, mocker, 1., 35, car=40, ahead=50, ahead_m=500) == 40  # a sign read on the ramp ends it
+
+  def test_the_camera_does_not_vote(self, mocker):
+    resolver = self._resolver()
+    for _ in range(int(3. / DT_MDL)):
+      resolver.update(30 * MPH, gps_sm(mocker, 30 * MPH, 0., vision=45 * MPH))
+    assert round(resolver.speed_limit / MPH) == 30 and resolver.source == SpeedLimitSource.car
+
+  def test_a_gore_sign_read_on_the_exit_ramp_does_not_end_the_take(self, mocker):
+    # route 04 t=589.3: off the 50 freeway onto a ramp with no map limit, the car read the freeway's 55 at the gore
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 55, car=50, own=50) == 50
+    seen_ahead(resolver, mocker, 55 * MPH, 50 * MPH, 0., ahead_limit=30 * MPH, ahead_distance=200.)
+    assert self._feed(resolver, mocker, DT_MDL, 55, car=50, ahead=30, ahead_m=200) == 30
+    for _ in range(int(2. / DT_MDL)):  # every frame: route 04 t=589.28 gave the gore's 55 for one
+      assert self._feed(resolver, mocker, DT_MDL, 50, car=55, ahead=30, ahead_m=150) == 30
+    assert resolver._ahead_take is not None  # the gore's 55 does not end the take
+    assert self._feed(resolver, mocker, .5, 45, car=55) == 30  # mapd missing the ahead value for 0.5 s
+    assert self._feed(resolver, mocker, 3., 20, car=55, own=30) == 30  # at the street, the car still on the gore's 55
+    assert self._feed(resolver, mocker, .5, 20, car=25, own=30) == 25  # a new sign: car first again
+
+  def test_a_lower_sign_read_on_the_exit_ramp_wins(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 55, car=50, own=50) == 50
+    seen_ahead(resolver, mocker, 55 * MPH, 50 * MPH, 0., ahead_limit=30 * MPH, ahead_distance=200.)
+    assert self._feed(resolver, mocker, DT_MDL, 55, car=50, ahead=30, ahead_m=200) == 30
+    assert self._feed(resolver, mocker, 1., 45, car=35, ahead=30, ahead_m=150) == 35  # the ramp's own 35
+
+  def test_a_map_blank_does_not_bring_the_map_limit_back_over_the_car(self, mocker):
+    # route 1a t=3012: the car read 30 on a 40 road, the map blanked 2.5 s later
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 20, car=40, own=40) == 40
+    assert self._feed(resolver, mocker, 2.5, 20, car=30, own=40) == 30
+    assert self._feed(resolver, mocker, 5., 24, car=30) == 30
+
+  def test_an_on_ramp_raise_does_not_go_over_a_fast_road_sign(self, mocker):
+    # route 1c t=2797: the car's 60 on a freeway with no map limit, "65 ahead @ 684 m"
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 72, car=60, own=60) == 60
+    assert self._feed(resolver, mocker, AHEAD_RAISE_S + 2., 72, car=60, ahead=65, ahead_m=684) == 60
+
+  def test_a_higher_limit_ahead_than_the_car_reading_is_not_a_take(self, mocker):
+    # route 1c t=2216: the car's 55 on a freeway with no map limit, "60 ahead" while driving 69
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 69, car=55, own=60) == 55
+    seen_ahead(resolver, mocker, 69 * MPH, 55 * MPH, 0., ahead_limit=60 * MPH, ahead_distance=60.)
+    assert self._feed(resolver, mocker, 2., 69, car=55, ahead=60, ahead_m=40) == 55
+    assert resolver._ahead_take is None
+
+  def test_the_camera_does_not_end_a_limit_ahead(self, mocker):
+    # review 2026-12-12: car blank, the map's 35 ends with "25 ahead"; a camera 45 zeroed the map's limit
+    resolver = self._resolver()
+    self._feed(resolver, mocker, 6., 40, own=35)
+    seen_ahead(resolver, mocker, 40 * MPH, 0., 0., ahead_limit=25 * MPH, ahead_distance=80.)
+    assert self._feed(resolver, mocker, 1., 40, ahead=25, ahead_m=60) == 25
+    for _ in range(int(1. / DT_MDL)):
+      resolver.update(40 * MPH, gps_sm(mocker, 0., 0., ahead_limit=25 * MPH, ahead_distance=40., vision=45 * MPH))
+    assert round(resolver.speed_limit / MPH) == 25
+
+  def test_a_freeway_limit_a_few_mph_lower_ahead_is_not_an_exit(self, mocker):
+    # route 19 t=2384: 80 mph, car 70, map 70 with "65 ahead", the map blank 2 s at the sign, then its own 65
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 80, car=70, own=70) == 70
+    seen_ahead(resolver, mocker, 80 * MPH, 70 * MPH, 70 * MPH, ahead_limit=65 * MPH, ahead_distance=60.)
+    assert self._feed(resolver, mocker, .5, 80, car=70, own=70, ahead=65, ahead_m=40) == 65  # early slow-down
+    self._feed(resolver, mocker, 2., 80, car=70, ahead=65, ahead_m=10)
+    assert resolver._ahead_take is None
+    assert self._feed(resolver, mocker, 3., 80, car=70, own=65) == 70  # past the sign: the car's 70 (car first)
+
+  def test_at_the_street_the_freeway_reading_is_the_road_left(self, mocker):
+    # route 04 t=619: the card's exit ramp 55 (agreeing with the car's 55), "30 ahead"; at the street the map's own 30, the car
+    # still on the freeway's 55
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 53, car=55, own=55) == 55
+    seen_ahead(resolver, mocker, 53 * MPH, 55 * MPH, 55 * MPH, ahead_limit=30 * MPH, ahead_distance=100.)
+    assert self._feed(resolver, mocker, DT_MDL, 53, car=55, own=55, ahead=30, ahead_m=100) == 30
+    assert self._feed(resolver, mocker, 1., 40, car=55, own=55, ahead=30, ahead_m=60) == 30
+    for _ in range(int(3. / DT_MDL)):  # every frame on the street
+      assert self._feed(resolver, mocker, DT_MDL, 15, car=55, own=30) == 30
+    assert self._feed(resolver, mocker, .5, 20, car=35, own=30) == 35  # a new sign: car first again
+
+  def test_a_small_step_down_gives_the_car_back_past_its_sign(self, mocker):
+    # route 19 t=2386: 70 -> 65 on the freeway, the car still 70 past the map's sign: car first (no road left)
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 72, car=70, own=70) == 70
+    seen_ahead(resolver, mocker, 72 * MPH, 70 * MPH, 70 * MPH, ahead_limit=65 * MPH, ahead_distance=60.)
+    assert self._feed(resolver, mocker, .5, 72, car=70, own=70, ahead=65, ahead_m=40) == 65
+    assert self._feed(resolver, mocker, 2., 72, car=70, own=65) == 70

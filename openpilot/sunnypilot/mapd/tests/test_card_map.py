@@ -23,9 +23,9 @@ def geom(pts):
   return b''.join(struct.pack('<ii', round(ll(*p)[0] * 1e7), round(ll(*p)[1] * 1e7)) for p in pts)
 
 
-def build(tmp_path, links, stops=(), spaces=(SP,)):
+def build(tmp_path, links, stops=(), spaces=(SP,), ramps=()):
   """links: [(link_id, tile, pts in m, oneway 0/1/2, road_type, speed_fwd, speed_bwd, start_node, end_node[, space])];
-  stops: [(link_id, (x, y)[, space])]"""
+  stops: [(link_id, (x, y)[, space])]; ramps: the link ids with the ramp flag"""
   src = sqlite3.connect(str(tmp_path / 'src.sqlite'))
   src.executescript('''
     CREATE TABLE links(space INT, tile INT, idx INT, link_id INT, attr INT, start_node INT, end_node INT, geom BLOB,
@@ -36,7 +36,7 @@ def build(tmp_path, links, stops=(), spaces=(SP,)):
   ''')
   for i, (lid, tile, pts, ow, rt, vf, vb, sn, en, *sp) in enumerate(links):
     s = sp[0] if sp else SP
-    src.execute('INSERT INTO attrs VALUES (?, ?, ?, ?, 0, 2, 1, 1, ?, ?)', (s, i, ow, rt, vf, vb))
+    src.execute('INSERT INTO attrs VALUES (?, ?, ?, ?, ?, 2, 1, 1, ?, ?)', (s, i, ow, rt, int(lid in ramps), vf, vb))
     la, lo = [ll(*p)[0] for p in pts], [ll(*p)[1] for p in pts]
     src.execute('INSERT INTO links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (s, tile, i, lid, i, sn, en, geom(pts), min(la), min(lo), max(la), max(lo)))
@@ -137,7 +137,7 @@ def test_stop_not_on_a_turn(tmp_path):
 def test_poor_fix_gives_nothing(tmp_path):
   m = CM.CardMap(build(tmp_path, MAIN, stops=[(1, (0, 0))]))
   for hacc in (0., 15.1, 50.):
-    assert m.update(*ll(0, -100), 0., hacc) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False}
+    assert m.update(*ll(0, -100), 0., hacc) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
   assert m.update(*ll(0, -100), 0., 15.)['matched']
 
 
@@ -206,7 +206,7 @@ def test_unreadable_files_and_read_errors(tmp_path):
   assert m is not None and m.update(*ll(0, -100), 0., 3.)['matched']
   m.db.close()
   m.main._center = None  # force a rebuild on the closed connection
-  assert m.update(*ll(0, -100), 0., 3.) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False}
+  assert m.update(*ll(0, -100), 0., 3.) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
 
 
 # ---------- wiring: the turn map publisher and the liveMapDataSP speed limit
@@ -301,6 +301,7 @@ def osm(mocker):
   d.policy = 2
   shared = CM.SharedLimit()
   mocker.patch.object(CM, 'SHARED_LIMIT', shared)
+  mocker.patch.object(CM, 'SHARED_AHEAD', CM.SharedAhead())
   return d, shared
 
 
@@ -450,3 +451,210 @@ def test_a_border_link_comes_from_its_own_states_file(tmp_path):
   m.update(*ll(0, -100), 0., 3.)
   far = max(m.main.ll[i][0] for i in m.main.ways[0]['ids'])
   assert abs(far - ll(0, 400)[0]) < 1e-6  # WI's own whole copy, not IL's cut one (IL's file is read first)
+
+
+# --- the card's limit ahead (CardGraph.limit_ahead) ---
+# a north-bound one-way freeway (motorway 9) at 65, 55 from y=600; an exit ramp (2, ramp) leaves it at y=200 at ~14 deg
+# and ends at an east-west street (y=520) of 30 both ways; an on-ramp from that street joins the freeway at y=900
+FWY = [(1, 1, [(0, -400), (0, 200)], 1, 9, 65, 0, 10, 11), (2, 1, [(0, 200), (0, 600)], 1, 9, 65, 0, 11, 12),
+       (3, 1, [(0, 600), (0, 1400)], 1, 9, 55, 0, 12, 13),
+       (4, 1, [(0, 200), (80, 520)], 1, 2, 45, 0, 11, 14),
+       (5, 1, [(-200, 520), (80, 520)], 0, 15, 30, 30, 15, 14), (6, 1, [(80, 520), (400, 520)], 0, 15, 30, 30, 14, 16)]
+RAMPS = {4}
+
+
+def ahead(tmp_path, links, x, y, bearing=0., ramps=RAMPS):
+  m = CM.CardMap(build(tmp_path, links, ramps=ramps))
+  r = m.update(*ll(x, y), bearing, 3.)
+  assert r['matched']
+  return r['ahead']
+
+
+def test_freeway_limit_change_ahead(tmp_path):
+  v, d = ahead(tmp_path, FWY, 0, 0)
+  assert v == 55. and abs(d - 600.) < 3.  # past the exit fork: the freeway goes on (not the ramp's 45)
+
+
+def test_exit_ramp_gives_the_street_at_its_end(tmp_path):
+  brg = math.degrees(math.atan2(80, 320))
+  v, d = ahead(tmp_path, FWY, 40, 360, brg)
+  assert v == 30. and abs(d - math.hypot(40, 160)) < 3.
+
+
+def test_ramp_end_with_two_street_limits_is_no_answer(tmp_path):
+  links = FWY[:5] + [(6, 1, [(80, 520), (400, 520)], 0, 15, 35, 35, 14, 16)]
+  assert ahead(tmp_path, links, 40, 360, math.degrees(math.atan2(80, 320))) is None
+
+
+def test_a_ramp_going_on_straight_past_a_street_is_no_answer(tmp_path):
+  # a diamond's on-ramp across the street, or (route 21 t=1018) a ramp passing a one-way street: the ramp may not end here
+  links = FWY + [(7, 1, [(80, 520), (160, 900)], 1, 2, 45, 0, 14, 17)]
+  assert ahead(tmp_path, links, 40, 360, math.degrees(math.atan2(80, 320)), ramps={4, 7}) is None
+
+
+def test_an_on_ramp_leaving_the_ramp_end_junction_at_an_angle_is_not_the_street(tmp_path):
+  links = FWY + [(7, 1, [(80, 520), (300, 700)], 1, 2, 45, 0, 14, 17)]
+  v, _ = ahead(tmp_path, links, 40, 360, math.degrees(math.atan2(80, 320)), ramps={4, 7})
+  assert v == 30.
+
+
+def test_on_ramp_gives_the_freeway(tmp_path):
+  links = [(1, 1, [(-300, -300), (0, 0)], 1, 2, 35, 0, 10, 11), (2, 1, [(0, -800), (0, 0)], 1, 9, 65, 0, 20, 11),
+           (3, 1, [(0, 0), (0, 800)], 1, 9, 65, 0, 11, 12)]
+  v, d = ahead(tmp_path, links, -150, -150, 45., ramps={1})
+  assert v == 65. and abs(d - math.hypot(150, 150)) < 3.
+
+
+def test_same_limit_all_the_way_is_none_ahead(tmp_path):
+  links = [(1, 1, [(0, -400), (0, 0)], 0, 1, 30, 30, 10, 11), (2, 1, [(0, 0), (0, 1500)], 0, 1, 30, 30, 11, 12)]
+  assert ahead(tmp_path, links, 0, -300) == (0., 0.)
+
+
+def test_a_fork_of_two_roads_alike_is_no_answer(tmp_path):
+  links = [(1, 1, [(0, -400), (0, 0)], 0, 1, 40, 40, 10, 11), (2, 1, [(0, 0), (-60, 400)], 0, 1, 35, 35, 11, 12),
+           (3, 1, [(0, 0), (60, 400)], 0, 1, 30, 30, 11, 13)]
+  assert ahead(tmp_path, links, 0, -300) is None
+
+
+def test_a_link_without_a_limit_ahead_is_no_answer(tmp_path):
+  links = [(1, 1, [(0, -400), (0, 0)], 0, 1, 40, 40, 10, 11), (2, 1, [(0, 0), (0, 400)], 0, 1, 0, 0, 11, 12),
+           (3, 1, [(0, 400), (0, 800)], 0, 1, 30, 30, 12, 13)]
+  assert ahead(tmp_path, links, 0, -300) is None
+
+
+def test_a_town_road_ending_at_a_t_is_no_answer(tmp_path):
+  # only a ramp takes the road it ends at; a street ending at a T may go either way (and may not be driven to)
+  links = [(1, 1, [(0, -400), (0, 0)], 0, 15, 25, 25, 10, 11), (2, 1, [(-300, 0), (0, 0)], 0, 1, 35, 35, 12, 11),
+           (3, 1, [(0, 0), (300, 0)], 0, 1, 35, 35, 11, 13)]
+  assert ahead(tmp_path, links, 0, -300) is None
+
+
+def test_publisher_shares_the_card_limit_ahead(tmp_path, mocker):
+  shared = CM.SharedAhead()
+  mocker.patch.object(CM, 'SHARED_AHEAD', shared)
+  card = CM.CardMap(build(tmp_path, FWY, ramps=RAMPS))
+  m = publisher(tmp_path, card, 0, 0, speed=30.)
+  assert m.cardLimitAhead == 55. and abs(m.cardLimitAheadDistance - 600.) < 3.
+  v, d = shared.get(time.monotonic() + 1.)
+  assert v == 55. and abs(d - 570.) < 3.  # counted down by the fix's speed
+  publisher(tmp_path, card, 0, 0, hacc=20.)  # a poor fix: the last answer stays
+  assert shared.get(time.monotonic())[0] == 55.
+  publisher(tmp_path, card, 0, 0, speed=1.)  # stopped: held, the distance with it
+  assert shared.get(time.monotonic() + 1.5)[0] == 55.
+  publisher(tmp_path, card, 500, 0)  # no card road: none, mapd's
+  assert shared.get(time.monotonic() + 3.) is None
+
+
+def test_shared_ahead_ages_out():
+  s = CM.SharedAhead()
+  assert s.get(10.) is None
+  s.put(10., (30., 200.), 20.)
+  assert s.get(11.) == (30., 180.) and s.get(11.7) is None
+  s.put(10., (0., 0.), 20.)
+  assert s.get(10.5) == (0., 0.)
+  s.put(10., None, 20.)
+  assert s.get(10.) is None
+
+
+def test_limit_ahead_card_first_then_mapd(osm, mocker):
+  d, _ = osm
+  d.mem_params = SimpleNamespace(get=lambda k: {'NextMapSpeedLimit': {'speedlimit': 20.0, 'latitude': LAT0 + .001,
+                                                                      'longitude': LON0}}.get(k))
+  d.localizer_valid, d.last_bearing = True, 0.
+  from openpilot.sunnypilot.navd.helpers import Coordinate
+  d.last_position = Coordinate(LAT0, LON0)
+  assert d.get_next_speed_limit_and_distance()[0] == 20.0  # no card answer: mapd's
+  CM.SHARED_AHEAD.put(time.monotonic(), (30., 150.), 0.)
+  v, dist = d.get_next_speed_limit_and_distance()
+  assert v == pytest.approx(30. * 0.44704) and dist == pytest.approx(150.)
+  CM.SHARED_AHEAD.put(time.monotonic(), (0., 0.), 0.)  # the card: nothing ahead (mapd's 20 not used)
+  assert d.get_next_speed_limit_and_distance() == (0., 0.)
+
+
+def test_a_link_road_type_without_the_ramp_flag_is_a_ramp(tmp_path):
+  # route 1f (2026-12-12), the I-43 exit to Howard Ave: road type 2 (motorway link), ramp flag 0
+  v, _ = ahead(tmp_path, FWY, 40, 360, math.degrees(math.atan2(80, 320)), ramps=())
+  assert v == 30.
+
+
+def test_no_answer_at_a_split_while_the_ramp_runs_alongside(tmp_path):
+  # route 00 t=684/744: on the freeway just past the split, the exit ramp within 15 m: matched either way, no card answer
+  m = CM.CardMap(build(tmp_path, FWY, ramps=RAMPS))
+  r = m.update(*ll(0, 230), 0., 3.)  # 30 m past the split the ramp is ~8 m off
+  assert r['matched'] and r['ahead'] is None
+  r = m.update(*ll(0, 400), 0., 3.)  # well past it: the freeway's 55
+  assert r['ahead'][0] == 55.
+
+
+def test_a_freeway_to_freeway_ramp_goes_on_past_a_joining_road(tmp_path):
+  # route 03 t=727: a motorway-type ramp (ramp flag) with a one-way trunk joining at 88 deg goes on straight
+  links = [(1, 1, [(0, -400), (0, 0)], 1, 9, 50, 0, 10, 11), (2, 1, [(0, 0), (0, 300)], 1, 9, 50, 0, 11, 12),
+           (3, 1, [(0, 300), (0, 1200)], 1, 9, 45, 0, 12, 13), (4, 1, [(0, 0), (300, 0)], 1, 13, 35, 0, 11, 14)]
+  v, d = ahead(tmp_path, links, 0, -300, ramps={1, 2, 3})
+  assert v == 45. and abs(d - 600.) < 3.
+
+
+def test_a_short_toll_plaza_limit_is_skipped(tmp_path):
+  # route 1c t=820: 60, two toll-plaza links of 15 (58 m), 60 again, then 45
+  links = [(1, 1, [(0, -400), (0, 0)], 1, 2, 60, 0, 10, 11), (2, 1, [(0, 0), (0, 30)], 1, 2, 15, 0, 11, 12),
+           (3, 1, [(0, 30), (0, 58)], 1, 2, 15, 0, 12, 13), (4, 1, [(0, 58), (0, 300)], 1, 2, 60, 0, 13, 14),
+           (5, 1, [(0, 300), (0, 900)], 1, 2, 45, 0, 14, 15)]
+  v, d = ahead(tmp_path, links, 0, -300, ramps=())
+  assert v == 45. and abs(d - 600.) < 3.
+
+
+def test_a_lower_limit_that_holds_is_given(tmp_path):
+  links = [(1, 1, [(0, -400), (0, 0)], 1, 2, 60, 0, 10, 11), (2, 1, [(0, 0), (0, 150)], 1, 2, 40, 0, 11, 12),
+           (3, 1, [(0, 150), (0, 600)], 1, 2, 60, 0, 12, 13)]
+  v, d = ahead(tmp_path, links, 0, -300, ramps=())
+  assert v == 40. and abs(d - 300.) < 3.
+
+
+def test_a_change_not_held_before_a_fork_or_road_end_is_no_answer(tmp_path):
+  # review 2026-12-12: a toll plaza's 15 splitting into lanes 50 m on gave (15, 400) at 60 mph: a change not held
+  # SHORT_LIMIT_M when the walk ends is no answer (mapd's)
+  base = [(1, 1, [(0, -400), (0, 0)], 0, 1, 40, 40, 10, 11), (2, 1, [(0, 0), (0, 50)], 0, 1, 30, 30, 11, 12)]
+  fork = [(3, 1, [(0, 50), (-60, 400)], 0, 1, 30, 30, 12, 13), (4, 1, [(0, 50), (60, 400)], 0, 1, 30, 30, 12, 14)]
+  assert ahead(tmp_path, base + fork, 0, -300, ramps=()) is None
+  (tmp_path / 'end').mkdir()
+  m = CM.CardMap(build(tmp_path / 'end', base))  # the road ends at y=50
+  assert m.update(*ll(0, -300), 0., 3.)['ahead'] is None
+
+
+def test_a_change_held_before_a_fork_is_given(tmp_path):
+  base = [(1, 1, [(0, -400), (0, 0)], 0, 1, 40, 40, 10, 11), (2, 1, [(0, 0), (0, 150)], 0, 1, 30, 30, 11, 12)]
+  fork = [(3, 1, [(0, 150), (-60, 500)], 0, 1, 30, 30, 12, 13), (4, 1, [(0, 150), (60, 500)], 0, 1, 30, 30, 12, 14)]
+  v, d = ahead(tmp_path, base + fork, 0, -300, ramps=())
+  assert v == 30. and abs(d - 300.) < 3.
+
+
+def test_a_freeway_bending_at_the_gore_with_the_ramp_straight_is_no_answer(tmp_path):
+  # review 2026-12-12: the freeway bends 35 deg at the node, the exit ramp goes straight: its 45 was given on the freeway
+  bend = (400 * math.sin(math.radians(35)), 400 * math.cos(math.radians(35)))
+  links = [(1, 1, [(0, -400), (0, 0)], 1, 9, 65, 0, 10, 11), (2, 1, [(0, 0), bend], 1, 9, 65, 0, 11, 12),
+           (3, 1, [(0, 0), (0, 300)], 1, 2, 45, 0, 11, 13)]
+  assert ahead(tmp_path, links, 0, -300, ramps={3}) is None
+
+
+def test_the_walk_stays_on_loaded_links_after_the_car_moved_from_the_box_centre(tmp_path):
+  # review 2026-12-12: a straight freeway in 100 m links, 65 then 55 from y=1100; box built at y=0, car at y=450
+  links = [(i, 1, [(0, y), (0, y + 100)], 1, 9, 65 if y < 1100 else 55, 0, 100 + i, 101 + i)
+           for i, y in enumerate(range(-400, 2200, 100), start=1)]
+  m = CM.CardMap(build(tmp_path, links))
+  assert m.update(*ll(0, 0), 0., 3.)['matched']
+  r = m.update(*ll(0, 450), 0., 3.)
+  assert r['ahead'][0] == 55. and abs(r['ahead'][1] - 650.) < 3.
+
+
+def test_a_change_not_held_at_the_reach_limit_is_no_answer(tmp_path):
+  # 65 to y=350 (650 m from the car), 55 from there: the reach (700 m) ends 70 m into the 55, not held SHORT_LIMIT_M
+  links = [(1, 1, [(0, -400), (0, 350)], 1, 9, 65, 0, 10, 11), (2, 1, [(0, 350), (0, 420)], 1, 9, 55, 0, 11, 12),
+           (3, 1, [(0, 420), (0, 2000)], 1, 9, 55, 0, 12, 13)]
+  assert ahead(tmp_path, links, 0, -300, ramps=()) is None
+
+
+def test_shared_ahead_hold_counts_down_first():
+  s = CM.SharedAhead()
+  s.put(10., (30., 200.), 20.)
+  s.hold(11.)  # stopping 1 s after the fix: 20 m driven since
+  assert s.get(11.5) == (30., 180.)

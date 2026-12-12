@@ -41,6 +41,14 @@ LIMIT_MIN_SPEED = 2.  # m/s, below this the last card speed limit is held (the r
 LIMIT_MIN_MPH = 9.  # a card limit under this (parking lots are 5 mph) publishes no limit: the resolver's CAR_LIMIT_MIN drops the
                     # car's own sign there, which shows the same 5 from the same nav data, so car first fell through to the card's 5
 RETRY_S = 5.  # s without card answers after a read error
+# the card's limit ahead (replaces mapd's when the card answers): the first link along the matched road with another limit,
+# this far at most (mapd's ahead reached ~1300 m; the resolver uses one within its braking distance, the on-ramp raise 800 m)
+AHEAD_MAX_M = 700.  # a 70 -> 55 freeway step is braked for from ~530 m (the resolver's coast)
+# the card graph's half-size box: the car is up to tm.REBUILD_M from its centre and the walk goes AHEAD_MAX_M on, so it stays on
+# loaded links (review 2026-12-12: with TurnMap's 1000 m half the answers on freeways ran off the box: none, mapd's then).
+# A rebuild costs ~1.7x the 1000 m box's (40-133 ms on the PC around Milwaukee)
+CARD_BOX_M = tm.REBUILD_M + AHEAD_MAX_M + 50.
+SHORT_LIMIT_M = 100.  # a limit ahead holding less than this before the next change is skipped (toll-plaza lanes)
 
 
 def card_hw(road_type: int, ramp: int) -> str:
@@ -56,7 +64,8 @@ class CardGraph(tm.TurnMap):
     self.dbs = dbs  # [(connection, (min_lat, max_lat, min_lon, max_lon) or None, own spaces)]
     self.service = service
     self.col = 'geom' if service else 'geom_main'
-    self.info: list[tuple[tuple[int, int], int, int, int]] = []  # per way: ((space, link_id), speed along, against, service)
+    # per way: ((space, link_id), speed along, against, service, ramp)
+    self.info: list[tuple[tuple[int, int], int, int, int, int]] = []
     self.bearing = 0.
     self.stop_node: tuple[float, float] | None = None  # stop_ahead's node
 
@@ -65,7 +74,7 @@ class CardGraph(tm.TurnMap):
     self.info = []
 
   def _rebuild(self, lat: float, lon: float, now: float) -> bool:
-    dlat = tm.BOX_M / tm.EARTH_R * 180. / math.pi
+    dlat = CARD_BOX_M / tm.EARTH_R * 180. / math.pi
     dlon = dlat / max(math.cos(math.radians(lat)), .1)
     # each graph has its own tile-border snapping (card_db_build.py): geom with service roads, geom_main without.
     # State files overlap at their borders: a link is added once, by (space, link_id)
@@ -92,7 +101,7 @@ class CardGraph(tm.TurnMap):
       n0 = len(self.ways)
       self._add_way(w)
       if len(self.ways) > n0:
-        self.info.append(((sp, lid), vf, vb, sv))
+        self.info.append(((sp, lid), vf, vb, sv, rp))
     self._center = (lat, lon)
     return True
 
@@ -138,8 +147,117 @@ class CardGraph(tm.TurnMap):
     """mph of the matched link in the travel direction, 0 = none"""
     if self.m is None:
       return 0.
-    _, vf, vb, _ = self.info[self.m[1]]
-    return float(vf if self.m[4] == 1 else vb)
+    return self._speed(self.m[1], self.m[4])
+
+  def _speed(self, wi: int, dr: int) -> float:
+    """mph of way wi driven in direction dr (1 along its nodes), 0 = none"""
+    _, vf, vb, _, _ = self.info[wi]
+    return float(vf if dr == 1 else vb)
+
+  def _ramp(self, wi: int) -> bool:
+    """a ramp: the card's ramp flag or a link road type (route 1f's I-43 exit to Howard Ave: road type 2, flag 0)"""
+    return bool(self.info[wi][4]) or self.ways[wi]['hw'].endswith('Link')
+
+  def _other_kind_near(self, wi: int) -> bool:
+    """a road of the other kind (ramp or not) within matching reach along the course: at a split the exit ramp leaves the
+    freeway at ~10 deg and runs inside 15 m of it for ~80 m, the car on the freeway matched it (route 00 t=684/744: the exit
+    street's 40/25 given at 60 mph on the freeway)"""
+    lat, lon = self.pos
+    kind = self._ramp(wi)
+    for wj, p in self._near_segs(lat, lon):
+      if wj == wi or self._ramp(wj) == kind:
+        continue
+      r = self._seg_proj(lat, lon, wj, p)
+      if r is None or r[0] > tm.MATCH_MAX_M:
+        continue
+      if abs(tm._wrap(r[2] - self.bearing)) <= tm.MATCH_MAX_DEG or (
+          abs(tm._wrap(r[2] + 180. - self.bearing)) <= tm.MATCH_MAX_DEG and not self.ways[wj]['oneway']):
+        return True
+    return False
+
+  def limit_ahead(self) -> tuple[float, float] | None:
+    """(mph, m): the first link along the matched road whose limit differs from the matched link's, and the distance to it;
+    (0, 0) when the road keeps its limit for AHEAD_MAX_M. A limit that holds under SHORT_LIMIT_M before the next change is
+    skipped (route 1c t=820: an Illinois tollway connector at 60 with two toll-plaza links of 15 mph, 58 m, driven at 68).
+    None when the card cannot tell (mapd's then):
+      - the road forks: more than one link goes on straight (< STRAIGHT_DEG) and not exactly one of them is of the matched
+        link's kind (ramp or not): a freeway passing an exit goes on along the freeway
+      - an exit or entrance ramp (a link road type) ends at the first junction with a road that is no ramp: the street's
+        limit there (the one link going on straight, else all its links there at one limit, else none). With a ramp going
+        on straight there as well it may not end there (route 21 t=1018: a ramp passing a one-way street at 27 deg, its 30
+        taken; a diamond's on-ramp across the street): none. A freeway-to-freeway ramp (motorway type, ramp flag) goes on
+        like a freeway (route 03 t=727: a one-way trunk joining it at 88 deg was taken as its end, 35 at 60 mph)
+      - a road of the other kind runs alongside within matching reach (_other_kind_near: a split)
+      - a link with no limit, or under LIMIT_MIN_MPH (a parking lot), on the way
+    A change that has not held SHORT_LIMIT_M when the walk ends (any of these, or AHEAD_MAX_M) is no answer either: a
+    toll plaza splitting into lanes would otherwise give its 15 (review 2026-12-12).
+    """
+    if self.m is None:
+      return None
+    lat, lon = self.pos
+    _, wi, p, _, dr = self.m
+    cur = self._speed(wi, dr)
+    if 0. < cur < LIMIT_MIN_MPH or self._other_kind_near(wi):
+      return None
+    q = p + 1 if dr == 1 else p
+    a = self.ll[self.ways[wi]['ids'][q]]
+    q, a, dist = self._walk_end(wi, q, dr, a, math.hypot(*tm._xy(a[0], a[1], lat, lon)))
+    seen = {wi}
+    found: tuple[float, float] | None = None  # a change, until its limit has held SHORT_LIMIT_M
+    while dist < AHEAD_MAX_M:
+      if found is not None and dist - found[1] >= SHORT_LIMIT_M:
+        return found
+      ids = self.ways[wi]['ids']
+      n = ids[q]
+      pb = self._pt_along(wi, q, -dr)
+      if pb == self.ll[n]:
+        return None
+      b_in = tm._brg(pb, self.ll[n])
+      opts = []
+      for wj, qq in self.node_ways[n]:
+        if wj in seen:
+          continue
+        for d2 in (1, -1):
+          if not 0 <= qq + d2 < len(self.ways[wj]['ids']) or (d2 == -1 and self.ways[wj]['oneway']):
+            continue
+          opts.append((abs(tm._wrap(tm._brg(self.ll[n], self._pt_along(wj, qq, d2)) - b_in)), wj, qq, d2))
+      if not opts:
+        return None
+      ramp = self._ramp(wi)
+      streets = [o for o in opts if not self._ramp(o[1])]
+      if self.ways[wi]['hw'].endswith('Link') and streets:
+        # the ramp's end: the street it meets (one going on straight, else all its links there at one limit)
+        if found is not None or any(o[0] < STRAIGHT_DEG for o in opts if self._ramp(o[1])):
+          return None
+        st = [o for o in streets if o[0] < STRAIGHT_DEG]
+        vs = {self._speed(o[1], o[3]) for o in (st if len(st) == 1 else streets)}
+        if len(vs) != 1:
+          return None
+        v = vs.pop()
+        if v < LIMIT_MIN_MPH:
+          return None
+        return (v, dist) if abs(v - cur) > .5 else (0., 0.)
+      straight = [o for o in opts if o[0] < STRAIGHT_DEG]
+      if len(straight) > 1:
+        straight = [o for o in straight if self._ramp(o[1]) == ramp]
+      # one straight road of the other kind while one of this kind goes on at an angle: a freeway bending at the gore with
+      # the exit ramp straight on (review 2026-12-12): not told apart
+      if len(straight) != 1 or (self._ramp(straight[0][1]) != ramp and any(self._ramp(o[1]) == ramp for o in opts)):
+        return None
+      _, wj, qq, d2 = straight[0]
+      v = self._speed(wj, d2)
+      if v < LIMIT_MIN_MPH:
+        return None
+      held = found[0] if found is not None else cur
+      if abs(v - held) > .5:
+        # a change: the one before it held under SHORT_LIMIT_M (it is here: the check above returns it otherwise)
+        found = None if abs(v - cur) <= .5 else (v, dist)
+      seen.add(wj)
+      wi, dr = wj, d2
+      q, a, dist = self._walk_end(wi, qq, dr, self.ll[self.ways[wi]['ids'][qq]], dist)
+    if found is None:
+      return 0., 0.
+    return found if dist - found[1] >= SHORT_LIMIT_M else None
 
   def _walk_end(self, wi: int, q: int, dr: int, a, dist: float):
     ids = self.ways[wi]['ids']
@@ -255,12 +373,13 @@ class CardMap:
     return self._stops
 
   def update(self, lat: float, lon: float, bearing: float, hacc: float) -> dict:
-    """{'speed_limit': mph or 0, 'stop_m': m or None, 'matched': bool, 'service': bool} for one GPS fix; nothing without a
+    """{'speed_limit': mph or 0, 'stop_m': m or None, 'matched': bool, 'service': bool, 'ahead': (mph, m) or None (main graph
+    only, CardGraph.limit_ahead)} for one GPS fix; nothing without a
     confident fix or on any read error (then nothing for RETRY_S). matched: the main graph (no service roads) matched; otherwise speed_limit may come
     from a service road (service True).
     The caller holds the bearing below 2.5 m/s (as TurnMapPublisher.bearing) and decides which speeds to ask at (the
     speed-limit replay asked from 2 m/s)."""
-    out = {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False}
+    out = {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
     self.main_road = None
     if not 0. < hacc <= GPS_MAX_HACC or time.monotonic() < self._retry_at:
       return out
@@ -272,7 +391,7 @@ class CardMap:
         self.error_logged = True
         cloudlog.exception("card_map: update failed")
       self.main_road = None
-      return {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False}
+      return {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
 
   def _update(self, lat: float, lon: float, bearing: float, out: dict) -> dict:
     road, amb = self.main.match(lat, lon, bearing)
@@ -281,6 +400,7 @@ class CardMap:
       out['matched'] = True
       out['speed_limit'] = self.main.speed_limit()
       out['stop_m'] = self.main.stop_ahead(self._stops_near(lat, lon))
+      out['ahead'] = self.main.limit_ahead()
       return out
     road, amb = self.all.match(lat, lon, bearing)
     if road is not None and not amb:
@@ -316,6 +436,37 @@ class SharedLimit:
 
 
 SHARED_LIMIT = SharedLimit()
+
+
+class SharedAhead:
+  """the card's limit ahead from the turn map thread to the liveMapDataSP publisher: (mph, m) as of the fix, counted down by
+  the fix's speed since; None (mapd's then) when the card gave no answer within CARD_MAX_AGE_S"""
+
+  def __init__(self):
+    self._lock = threading.Lock()
+    self._v: tuple[float, float, float, float] | None = None  # (monotonic s, mph, m, m/s)
+
+  def put(self, t: float, ahead: tuple[float, float] | None, speed: float) -> None:
+    with self._lock:
+      self._v = None if ahead is None else (t, ahead[0], ahead[1], speed)
+
+  def hold(self, t: float) -> None:
+    """stopped or crawling: the last answer stays, its distance with it"""
+    with self._lock:
+      if self._v is not None and 0. <= t - self._v[0] <= CARD_MAX_AGE_S:
+        t0, mph, m, speed = self._v
+        self._v = (t, mph, max(0., m - speed * (t - t0)), 0.)
+
+  def get(self, now: float) -> tuple[float, float] | None:
+    with self._lock:
+      v = self._v
+    if v is None or not 0. <= now - v[0] <= CARD_MAX_AGE_S:
+      return None
+    t, mph, m, speed = v
+    return (mph, max(0., m - speed * (now - t))) if mph > 0. else (0., 0.)
+
+
+SHARED_AHEAD = SharedAhead()
 
 
 def card_files(folder: str = DEFAULT_DIR) -> list[str]:

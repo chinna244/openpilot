@@ -39,6 +39,9 @@ def make_map_data(mocker, map_limit=30 * MPH, next_limit=0., next_latitude=None)
   mocker.patch.object(osm_map_data, 'Params', FakeParams)
   mocker.patch.object(base_map_data.messaging, 'SubMaster')
   mocker.patch.object(base_map_data.messaging, 'PubMaster')
+  # no card answer (another test's live card value must not stand in for mapd's here)
+  mocker.patch.object(osm_map_data.card_map, 'SHARED_LIMIT', osm_map_data.card_map.SharedLimit())
+  mocker.patch.object(osm_map_data.card_map, 'SHARED_AHEAD', osm_map_data.card_map.SharedAhead())
   return OsmMapData()
 
 

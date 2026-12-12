@@ -553,6 +553,8 @@ struct CustomReserved12 @0x9ccdc8676701b412 {
   cardStopDistance @13 :Float32 = -1;  # m from the fix to the card stop-sign node ahead (this link or its straight continuation); -1 none
   cardStopLatitude @14 :Float64;   # that node (the sign's identity for the card stop slowdown); 0 with no sign
   cardStopLongitude @15 :Float64;
+  cardLimitAhead @16 :Float32;          # mph, the card's limit ahead (card_map.CardGraph.limit_ahead); 0 none within 1000 m or no answer
+  cardLimitAheadDistance @17 :Float32;  # m from the fix to it
 
   struct Junction {
     distance @0 :Float32;          # m from the fix along the road
