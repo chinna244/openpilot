@@ -579,6 +579,8 @@ class Updater:
 
 
 def main() -> None:
+  # own process group, so manager also stops git gc's children
+  os.setpgrp()
   params = Params()
 
   with open(LOCK_FILE, 'w') as ov_lock_fd:
