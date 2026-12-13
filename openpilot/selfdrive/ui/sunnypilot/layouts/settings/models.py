@@ -97,9 +97,8 @@ class ModelsLayout(Widget):
 
     # zoompilot: LaneTurnDesire is the step below the slowest speed, LagdToggle the step below the shortest delay
     self.lane_turn_value_control = option_item_sp(tr("Lane Turn Desires"), "LaneTurnValue", 500, 2000,
-                                                  tr("With your blinker on at or below this speed, the car plans a turn in that direction at the " +
-                                                     "nearest drivable path. This prevents situations (like at red lights) where the car might plan " +
-                                                     "the wrong turn direction. Default is 19 mph."),
+                                                  tr("Below this speed, the turn signal can cue the model before you steer. " +
+                                                     "The car must be moving and the speed plan must allow it to continue."),
                                                   int(round(100 / CV.MPH_TO_KPH)), None, True, "", style.BUTTON_ACTION_WIDTH, None, True,
                                                   lambda v: f"{int(round(v / 100 * (CV.MPH_TO_KPH if ui_state.is_metric else 1)))}" +
                                                             f" {'km/h' if ui_state.is_metric else 'mph'}",

@@ -41,6 +41,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, TURN_DIRECTIONS, TURN_PLAN_MAX_AGE_NS, TurnDirection
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
 
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
@@ -56,6 +57,7 @@ from openpilot.sunnypilot.modeld_v2.model_adapters import get_model_adapter
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 from openpilot.sunnypilot import jetlink_adapter
+from openpilot.sunnypilot.jetlink_adapter.gps import JETSON_GPS_SERVICE, JetsonGps, fill as fill_jetson_gps
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld_tinygrad"
 BIG_MODEL_TIMEOUT = 60
@@ -352,10 +354,10 @@ def main(demo=False):
   config_realtime_process(7, 54)
 
   # messaging
-  pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
+  pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP", JETSON_GPS_SERVICE] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+                  "carControl", "controlsState", "lateralDelay", "longitudinalPlan"])
 
   publish_state = PublishState()
   chestnut_state = None
@@ -388,11 +390,13 @@ def main(demo=False):
 
   # TODO Move smooth seconds to action function
   prev_action = log.ModelDataV2.Action()
+  jetson_gps = JetsonGps()
 
   DH = DesireHelper()
-  desire_frames = [q.shape[0] for m in (model, small_model) if m is not None for name, q in m.adapter.input_queues.items() if 'desire' in name]
-  if desire_frames:
-    DH.turn_repulse = min(desire_frames) - 2
+  turn = LaneTurnController()
+  prev_turn_plan_end_speed = None
+  prev_turn_model_stop = False
+  prev_turn_model_time_ns = 0
   meta_constants = load_meta_constants()
   RELC = RoadEdgeLaneChangeController()
 
@@ -430,7 +434,14 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    desire = DH.desire
+    turn_now_ns = time.monotonic_ns()
+    turn_model_fresh = 0 < prev_turn_model_time_ns <= turn_now_ns <= prev_turn_model_time_ns + TURN_PLAN_MAX_AGE_NS
+    if not turn_model_fresh:
+      turn.record_model_result(log.Desire.none, valid=False)
+    model_desire = turn.select(sm, turn_now_ns, DH.desire, model_stop=turn_model_fresh and prev_turn_model_stop,
+                               plan_end_speed=prev_turn_plan_end_speed if turn_model_fresh else None,
+                               supported=model.constants.DESIRE_LEN == 8)
+    desire = model_desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -453,8 +464,8 @@ def main(demo=False):
     traffic_convention[int(is_rhd)] = 1
 
     vec_desire = np.zeros(model.constants.DESIRE_LEN, dtype=np.float32)
-    if desire >= 0 and desire < model.constants.DESIRE_LEN:
-      vec_desire[desire] = 1
+    if model_desire >= 0 and model_desire < model.constants.DESIRE_LEN:
+      vec_desire[model_desire] = 1
 
     # tracked dropped frames
     vipc_dropped_frames = max(0, meta_main.frame_id - last_vipc_frame_id - 1)
@@ -492,7 +503,8 @@ def main(demo=False):
     try:
       send_chestnut = (chestnut_state is not None and
                        run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
-      model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+      model_output = model.run(bufs, transforms, inputs,
+                               chestnut_state.send if send_chestnut else (jetson_gps.ask() if chestnut_state is None else None))
     except Exception:
       if not model.chestnut:
         raise
@@ -506,8 +518,16 @@ def main(demo=False):
       model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
-    if jetlink_adapter.handed_over(model):
+    model_handed_over = jetlink_adapter.handed_over(model)
+    if model_handed_over:
       run_count, frame_drop_ratio = 0, 0.
+    if model_output is None:
+      turn.record_model_result(log.Desire.none, valid=False)
+    if model_output is None or model_handed_over:
+      prev_turn_plan_end_speed = None
+      prev_turn_model_stop = False
+      prev_turn_model_time_ns = 0
+      desire = DH.desire
 
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
@@ -534,11 +554,17 @@ def main(demo=False):
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
+      plan_v = modelv2_send.modelV2.velocity.x
+      turn_model_valid = modelv2_send.valid and not model_handed_over
+      prev_turn_plan_end_speed = plan_v[len(plan_v) - 1] if len(plan_v) and turn_model_valid else None
+      prev_turn_model_stop = turn_model_valid and modelv2_send.modelV2.action.shouldStop
+      prev_turn_model_time_ns = turn_now_ns if turn_model_valid else 0
+      turn.record_model_result(model_desire, valid=modelv2_send.valid, interrupted=model_handed_over)
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
-      mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.laneTurnDirection = TURN_DIRECTIONS.get(model_desire, TurnDirection.none)
       settings.blendful.fill(mdv2sp_send.modelDataV2SP)
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
@@ -548,6 +574,15 @@ def main(demo=False):
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
       pm.send('modelDataV2SP', mdv2sp_send)
+
+    # the Jetson's USB GPS, when the last reply carried a new fix; never at the frame loop's expense
+    try:
+      if (jetson_fix := jetson_gps.poll(model)) is not None:
+        jetson_gps_send = messaging.new_message(JETSON_GPS_SERVICE, valid=True)
+        if fill_jetson_gps(jetson_gps_send, jetson_fix):
+          pm.send(JETSON_GPS_SERVICE, jetson_gps_send)
+    except Exception:
+      cloudlog.exception("modeld.jetson_gps_failed")
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

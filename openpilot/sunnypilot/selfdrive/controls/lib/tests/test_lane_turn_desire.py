@@ -1,78 +1,17 @@
-from openpilot.cereal import log, custom
+from types import SimpleNamespace
+
+from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
-
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState, LaneChangeDirection
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, LANE_CHANGE_SPEED_MIN
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
-
-
-TurnDirection = custom.ModelDataV2SP.TurnDirection
-
-
-class TestLaneTurnDesire(OpenpilotTestCase):
-  @parameterized.expand([
-    (True, False, 5, False, False, TurnDirection.turnLeft),
-    (False, True, 6, False, False, TurnDirection.turnRight),
-    (True, False, 9, False, False, TurnDirection.none),
-    (True, False, 7, True, False, TurnDirection.none),
-    (False, True, 6, False, True, TurnDirection.none),
-    (False, False, 5, False, False, TurnDirection.none),
-    (True, True, 5, False, False, TurnDirection.none),
-  ])
-  def test_lane_turn_desire_conditions(self, left_blinker, right_blinker, v_ego, blindspot_left, blindspot_right, expected):
-    dh = DesireHelper()
-    controller = LaneTurnController(dh)
-    controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
-    controller.turn_direction = TurnDirection.none
-    controller.update_lane_turn(blindspot_left, blindspot_right, left_blinker, right_blinker, v_ego)
-    assert controller.get_turn_direction() == expected
-
-  def test_lane_turn_desire_disabled(self):
-    dh = DesireHelper()
-    controller = LaneTurnController(dh)
-    controller.enabled = False
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
-    controller.turn_direction = TurnDirection.none
-    controller.update_lane_turn(False, False, True, False, 7)
-    assert controller.get_turn_direction() == TurnDirection.none
-
-  def test_lane_turn_overrides_lane_change(self):
-    dh = DesireHelper()
-    controller = LaneTurnController(dh)
-    controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
-    controller.turn_direction = TurnDirection.none
-    # left turn desire
-    controller.update_lane_turn(False, False, True, False, 5)
-    assert controller.get_turn_direction() == TurnDirection.turnLeft
-    # right turn desire
-    controller.update_lane_turn(False, False, False, True, 6)
-    assert controller.get_turn_direction() == TurnDirection.turnRight
-    # no turn
-    controller.update_lane_turn(False, False, False, False, 7)
-    assert controller.get_turn_direction() == TurnDirection.none
-
-  @parameterized.expand([
-    (8.93, TurnDirection.turnLeft),  # just below threshold
-    (8.96, TurnDirection.none),  # above threshold
-    (8.95, TurnDirection.none),  # just above threshold
-  ])
-  def test_lane_turn_desire_speed_boundary(self, v_ego, expected):
-    dh = DesireHelper()
-    controller = LaneTurnController(dh)
-    controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
-    controller.turn_direction = TurnDirection.none
-    controller.update_lane_turn(False, True, True, False, v_ego)
-    assert controller.get_turn_direction() == expected
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController
 
 
 class DummyCarState:
   def __init__(self, vEgo=0, leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
-               steeringPressed=False, steeringTorque=0, brakePressed=False):
+               steeringPressed=False, steeringTorque=0, brakePressed=False, steeringAngleDeg=0.):
     self.vEgo = vEgo
     self.leftBlinker = leftBlinker
     self.rightBlinker = rightBlinker
@@ -81,21 +20,17 @@ class DummyCarState:
     self.steeringPressed = steeringPressed
     self.steeringTorque = steeringTorque
     self.brakePressed = brakePressed
+    self.steeringAngleDeg = steeringAngleDeg
 
 
 def set_lane_turn_params():
   params = Params()
-  params.put("LaneTurnDesire", True)
-  params.put("LaneTurnValue", 20.0)
+  params.put("LaneTurnDesire", True, block=True)
+  params.put("LaneTurnValue", 20.0, block=True)
 
 
 class TestDesireHelperIntegration(OpenpilotTestCase):
   @parameterized.expand([
-    # Lane turn desire overrides lane change desire
-    (DummyCarState(vEgo=5, leftBlinker=True, rightBlinker=False, leftBlindspot=False, rightBlindspot=False), True, 1.0,
-     log.Desire.turnLeft),
-    (DummyCarState(vEgo=7, leftBlinker=False, rightBlinker=True, leftBlindspot=False, rightBlindspot=False), True, 1.0,
-     log.Desire.turnRight),
     # Lane change desire only (no turn desires)
     (DummyCarState(vEgo=9, leftBlinker=True, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
                    steeringPressed=True, steeringTorque=1), True, 1.0, log.Desire.laneChangeLeft),
@@ -166,3 +101,231 @@ class TestDesireHelperIntegration(OpenpilotTestCase):
       dh.update(carstate, True, 1.0, left_edge_detected=False, right_edge_detected=True)
     assert dh.lane_change_state == LaneChangeState.laneChangeStarting
     assert dh.desire == log.Desire.laneChangeLeft
+
+
+class TestStarPilotSignalTurn(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    Params().put("LaneTurnDesire", True, block=True)
+    Params().put("LaneTurnValue", 20., block=True)
+    self.turn = LaneTurnController()
+    self.now = 20_000_000_000
+    self.car = SimpleNamespace(vEgo=5., standstill=False, canValid=True, canTimeout=False, gearShifter='drive',
+                               leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+                               steeringPressed=False, steeringAngleDeg=0., steeringTorque=0.)
+    self.control = SimpleNamespace(latActive=True)
+    self.controls = SimpleNamespace(curvature=0.)
+    self.plan = SimpleNamespace(shouldStop=False, modelMonoTime=self.now - 1)
+    self.state = fake_turn_inputs(self.car, self.control, self.plan, self.now, self.controls)
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.leftBlinker = True
+
+  def step(self, desire=log.Desire.none, *, plan_end_speed=5., model_stop=False, dt_ns=50_000_000):
+    """One model frame dt_ns after the last one."""
+    self.now += dt_ns
+    self.plan.modelMonoTime = self.now - 1
+    for service in self.state.logMonoTime:
+      self.state.logMonoTime[service] = self.now
+    return self.turn.select(self.state, self.now, desire, plan_end_speed=plan_end_speed, model_stop=model_stop)
+
+  def select(self, desire=log.Desire.none, *, plan_end_speed=5., model_stop=False):
+    return self.turn.select(self.state, self.now, desire, plan_end_speed=plan_end_speed, model_stop=model_stop)
+
+  def test_done_stays_latched_after_the_window_with_the_signal_on(self):
+    self.car.vEgo = 5.
+    self.controls.curvature = -0.04
+    for _ in range(90):  # 0.9 rad turned
+      self.step()
+    self.controls.curvature = 0.
+    for _ in range(240):  # 12 s straight, signal still on: the turn has left the 10 s window
+      self.assertEqual(self.step(), log.Desire.none)
+
+  def test_turn_done_withdraws_and_does_not_restart_until_signal_cycles(self):
+    self.car.vEgo = 5.
+    for _ in range(12):
+      d = self.step()
+    self.assertEqual(d, log.Desire.turnLeft)
+    # turn left: curvature negative (controlsState.curvature is positive to the right); 0.04 1/m at 5 m/s = 0.2 rad/s
+    self.controls.curvature = -0.04
+    seen = []
+    for _ in range(80):
+      seen.append(self.step())
+    self.assertEqual(seen[-1], log.Desire.none)
+    first_off = seen.index(log.Desire.none)
+    # withdrawn at 45 deg: 0.785 rad / 0.2 rad/s = 3.9 s = ~78 frames, not before
+    self.assertGreater(first_off, 70)
+    self.controls.curvature = 0.
+    for _ in range(40):
+      self.assertEqual(self.step(), log.Desire.none)
+    # a new signal cycle after the window may start again
+    self.car.leftBlinker = False
+    for _ in range(220):
+      self.step()
+    self.car.leftBlinker = True
+    for _ in range(12):
+      d = self.step()
+    self.assertEqual(d, log.Desire.turnLeft)
+
+  def test_no_start_once_in_the_turn_even_after_signal_off_and_on(self):
+    # route 11 4194559ace: lane-change desire carried the turn, the turn desire came at 55 deg after it ended
+    self.car.vEgo = 5.
+    self.controls.curvature = -0.04
+    for _ in range(40):  # 40 frames * 0.05 s * 0.2 rad/s = 23 deg, lane change desire still running
+      self.assertEqual(self.step(log.Desire.laneChangeLeft), log.Desire.laneChangeLeft)
+    for _ in range(15):  # past 20 deg: a turn desire is not started
+      self.assertEqual(self.step(), log.Desire.none)
+    self.car.leftBlinker = False
+    self.step()
+    self.car.leftBlinker = True
+    for _ in range(40):
+      self.assertEqual(self.step(), log.Desire.none)
+
+  def test_start_allowed_under_started_heading(self):
+    # 14 deg into the turn when the lane change desire ends: still before TURN_STARTED_HEADING, the turn desire may start
+    self.car.vEgo = 5.
+    self.controls.curvature = -0.04
+    for _ in range(25):
+      self.assertEqual(self.step(log.Desire.laneChangeLeft), log.Desire.laneChangeLeft)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_running_turn_survives_a_dropped_frame_past_started_heading(self):
+    self.car.vEgo = 5.
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.controls.curvature = -0.04
+    for _ in range(45):  # ~26 deg, desire running
+      self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.car.leftBlindspot = True  # one blind-spot blip
+    self.assertEqual(self.step(), log.Desire.none)
+    self.car.leftBlindspot = False
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.assertEqual(self.step(plan_end_speed=None), log.Desire.none)  # one late model frame
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_signal_cycle_clears_the_ran_latch(self):
+    # a desire that ran before the signal was cycled does not let a new one start past TURN_STARTED_HEADING
+    self.car.vEgo = 5.
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.car.leftBlinker = False
+    self.assertEqual(self.step(), log.Desire.none)
+    self.controls.curvature = -0.04
+    for _ in range(45):  # ~26 deg with the signal off
+      self.step()
+    self.car.leftBlinker = True
+    for _ in range(5):
+      self.assertEqual(self.step(), log.Desire.none)
+
+  def test_model_stall_mid_turn_does_not_reopen_a_start(self):
+    self.car.vEgo = 5.
+    self.controls.curvature = -0.04
+    for _ in range(50):  # ~29 deg under a lane change desire: no turn start
+      self.assertEqual(self.step(log.Desire.laneChangeLeft), log.Desire.laneChangeLeft)
+    self.step(log.Desire.laneChangeLeft, dt_ns=300_000_000)  # model loop gap
+    self.state.logMonoTime['controlsState'] = self.now - 150_000_000
+    for _ in range(30):
+      self.assertEqual(self.step(), log.Desire.none)
+
+  def test_turn_other_way_does_not_count(self):
+    self.car.vEgo = 5.
+    self.controls.curvature = 0.04  # turning right with the left signal
+    for _ in range(80):
+      self.step(log.Desire.laneChangeLeft)
+    self.controls.curvature = 0.
+    for _ in range(12):
+      d = self.step()
+    self.assertEqual(d, log.Desire.turnLeft)
+
+  def test_stale_controls_state_cannot_trigger_turn(self):
+    self.state.logMonoTime['controlsState'] = self.now - 100_000_001
+    self.assertEqual(self.select(), log.Desire.none)
+
+  def test_signal_starts_turn_without_driver_steering(self):
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+    self.car.leftBlinker, self.car.rightBlinker = False, True
+    self.assertEqual(self.select(), log.Desire.turnRight)
+
+  def test_stopping_approach_holds_until_completed_stop(self):
+    self.plan.shouldStop = True
+    self.assertEqual(self.select(), log.Desire.none)
+    self.plan.shouldStop = False
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.vEgo, self.car.standstill = 0., True
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.vEgo, self.car.standstill = 1., False
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_stays_held_when_model_requests_stop(self):
+    self.assertEqual(self.select(model_stop=True), log.Desire.none)
+    self.assertEqual(self.select(), log.Desire.none)
+
+  def test_requires_movement_and_a_valid_advance_plan(self):
+    for plan in (None, float('nan'), 1.5):
+      self.assertEqual(self.select(plan_end_speed=plan), log.Desire.none)
+    self.car.vEgo = 0.49
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.vEgo = 0.5
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_respects_blindspot_lateral_and_existing_lane_change(self):
+    self.assertEqual(self.select(log.Desire.laneChangeLeft), log.Desire.laneChangeLeft)
+    self.car.leftBlindspot = True
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.leftBlindspot = False
+    self.control.latActive = False
+    self.assertEqual(self.select(), log.Desire.none)
+
+  def test_stale_planner_cannot_trigger_turn(self):
+    self.state.logMonoTime['longitudinalPlan'] = self.now - 150_000_001
+    self.assertEqual(self.select(), log.Desire.none)
+
+  def test_model_interruption_preserves_delivered_turn_until_signal_changes(self):
+    self.turn.record_model_result(self.select(), valid=True)
+    self.turn.record_model_result(log.Desire.none, valid=False)
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.leftBlinker = False
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.leftBlinker = True
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_unconsumed_turn_can_start_after_model_recovers(self):
+    self.turn.record_model_result(self.select(), valid=False)
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_first_turn_delivered_on_handoff_is_not_repeated(self):
+    self.turn.record_model_result(self.select(), valid=True, interrupted=True)
+    self.assertEqual(self.select(), log.Desire.none)
+
+  def test_completed_stop_releases_approach_latch_even_without_fresh_planner(self):
+    self.assertEqual(self.select(model_stop=True), log.Desire.none)
+    self.state.valid['longitudinalPlan'] = False
+    self.car.vEgo, self.car.standstill = 0., True
+    self.assertEqual(self.select(), log.Desire.none)
+    self.state.valid['longitudinalPlan'] = True
+    self.car.vEgo, self.car.standstill = 1., False
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_completed_stop_rearms_after_model_interruption(self):
+    self.turn.record_model_result(self.select(), valid=True)
+    self.turn.record_model_result(log.Desire.none, valid=False)
+    self.car.vEgo, self.car.standstill = 0., True
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.vEgo, self.car.standstill = 1., False
+    self.assertEqual(self.select(), log.Desire.turnLeft)
+
+  def test_setting_limits_speed_and_disabled_does_not_trigger(self):
+    self.car.vEgo = 9.
+    self.assertEqual(self.select(), log.Desire.none)
+    self.car.vEgo = 5.
+    self.turn.enabled = False
+    self.assertEqual(self.select(), log.Desire.none)
+
+
+def fake_turn_inputs(car, control, plan, now, controls=None):
+  class State(dict):
+    pass
+
+  state = State(carState=car, carControl=control, longitudinalPlan=plan, controlsState=controls or SimpleNamespace(curvature=0.),
+                deviceState=SimpleNamespace(started=True, startedMonoTime=1))
+  state.valid = dict.fromkeys(state, True)
+  state.alive = dict.fromkeys(state, True)
+  state.logMonoTime = dict.fromkeys(state, now)
+  return state
