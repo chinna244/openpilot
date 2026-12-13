@@ -232,6 +232,60 @@ class TestCruiseArbiterNonPcm:
     self.arb._enter_prompt()
     assert self.arb.state == SpeedLimitAssistState.active
 
+  def test_a_minus_of_two_or_less_is_not_asked(self):
+    # route 20 t=916 (2026-12-12): "Press - for 65" at set 66, left there by a + that declined an earlier prompt
+    for dash in (46, 47):
+      self.setup_method(None)
+      self.frame(dash, 45)
+      self.arb._enter_prompt()
+      assert self.arb.state == SpeedLimitAssistState.inactive
+    self.setup_method(None)
+    self.frame(48, 45)  # SMALL_DROP_MAX + 1: asked
+    self.arb._enter_prompt()
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_session_cap_still_asks_a_small_gap_to_the_dash(self):
+    # SMALL_DROP_MAX applies with no cap held: a session holding a confirmed 40 asks a new 38, or its cap moved unasked
+    self.frame(40, 38)
+    self.arb._set_state(SpeedLimitAssistState.active)
+    self.arb.v_cap = 40 * self.MPH
+    self.arb._enter_prompt()
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_an_open_prompt_with_a_cap_held_still_asks_a_small_gap(self):
+    # a new limit inside a prompt that froze a session's cap: going inactive would drop the cap unasked (review 2026-12-12)
+    self.frame(40, 38)
+    self.arb._set_state(SpeedLimitAssistState.preActive)
+    self.arb.v_cap = 40 * self.MPH
+    self.arb._enter_prompt()
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_session_with_no_cap_still_asks_a_small_gap(self):
+    self.frame(40, 38)
+    self.arb._set_state(SpeedLimitAssistState.active)
+    self.arb._enter_prompt()
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_skipped_small_minus_leaves_no_stale_reask(self):
+    self.go_pre_active(cluster_mph=50, limit_mph=40)
+    for _ in range(int(ARBITER_PROMPT_PERIOD / DT_CTRL) + 2):
+      self.frame(50, 40)  # unanswered: re-asks armed
+    self.frame(46, 45)
+    self.arb._enter_prompt()  # skipped: 1 over
+    assert self.arb.state == SpeedLimitAssistState.inactive
+    assert not self.arb._ignored_prompt and self.arb._reprompts_left == REPROMPT_MAX
+
+  def test_a_small_plus_is_still_asked(self):
+    self.frame(44, 45)  # 3 of 3 "+" prompts this small were accepted
+    self.arb._enter_prompt()
+    assert self.arb.state == SpeedLimitAssistState.preActive
+
+  def test_a_new_limit_just_under_the_dash_while_asking_closes_the_prompt(self):
+    self.go_pre_active(cluster_mph=50, limit_mph=40)
+    for _ in range(int(cruise_arbiter.LIMIT_SETTLE / DT_CTRL) + 1):
+      self.frame(50, 49)
+    assert self.arb.state == SpeedLimitAssistState.inactive
+
   def test_prompt_gate_blocks_up_moves_only(self):
     """Card's same-frame veto stops a restore raising the dash past the limit during the
     prompt; a down move (a curve) goes through (route 26b t=480: a whole approach was frozen)."""

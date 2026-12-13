@@ -36,6 +36,10 @@ PRE_ACTIVE_GUARD_PERIOD = 5.  # s a confirm prompt stays open
 # a + 5 s after a "- for 60" timed out (merging on the gas) left the 50 zone unasked. A + or - that ends a session or
 # declines a prompt re-asks the same way: routes 20 t=447/554/641 a + ended the session for the rest of the zone.
 # The margin keeps a set speed the driver dialed near the target from being asked again.
+# A "-" for this little or less is not asked: the set speed just above the target is the driver's own (a + that declined
+# a prompt adds 1). 65 drives (2026-12-12): 7 such "-" prompts, none answered with a -; route 20 t=916 "Press - for 65"
+# at set 66. A "+" this small is still asked (3 of 3 accepted).
+SMALL_DROP_MAX = 2      # display units
 REPROMPT_MARGIN = 3     # display units the set speed must stand above or below the limit's target
 REPROMPT_NEAR = 5       # display units: the car must be within this of the lower of set speed and target, or the set
                         # speed is not yet what holds it
@@ -261,6 +265,13 @@ class CruiseArbiter:
       self._reprompts_left = REPROMPT_MAX
       self._reask_slf = self._slf
       self._ignored_prompt = False
+    # after the re-ask bookkeeping is reset for this limit (plan review 2026-12-12: no stale re-ask later), and
+    # only with no session cap held: a session's cap moves to a new target only when asked (review 2026-12-12: confirmed
+    # 40, dash still 52, the limit back to 50 would have lifted the cap unasked)
+    if (self.state not in ACTIVE_STATES and self.v_cap >= V_CRUISE_UNSET and
+        0 < self._cluster_conv - self._target_conv() <= SMALL_DROP_MAX):
+      self._set_state(SessionState.inactive)
+      return
     if self._target_conv() == self._cluster_conv:
       held_conv = round(self.v_cap * self._conv) if self.v_cap < V_CRUISE_UNSET else None
       if held_conv is None or held_conv == self._target_conv() or self._driver_dial_timer > 0:

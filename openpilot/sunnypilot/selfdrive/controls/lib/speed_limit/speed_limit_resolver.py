@@ -108,6 +108,16 @@ OUTLIER_PAIR = 6 * CV.MPH_TO_MS  # m/s the other two may differ (route 19: map 6
 LEFT_ROAD_MAX_M = 2000.
 AHEAD_CONTRADICT_GAP = 10 * CV.MPH_TO_MS  # m/s: a limit ahead this far below the faster road's sign (route 21: 30 vs 50);
 # a closer one is that road's own next limit (route 5e t=445: the car's 55 on the ramp, the freeway's 50 ahead)
+# car first, a lower limit ahead reached with no early slow-down (the car already under it): when the map's own limit becomes
+# it, the car's reading from before is the road left, as after an early slow-down (route 04 t=619 rule). Route 21 (11-28)
+# t=1458: an exit's "30 ahead" first at 100 m, the driver already under 30; the map gave the street's 30 and car first kept
+# the freeway's 50 for 53 s. The evidence is the car's own speed, not a size of drop: all 328 local routes (2026-12-12),
+# 44 such moments, the map right 36 times and wrong 7: at or under the new limit both when it is reached and when the map
+# gives it, 13 right and none wrong (a fixed 15/20 mph drop gave a map 35 on a freeway at 58-67 mph, route 18f t=2225).
+# It ends with the map's own limit changing off it, or the car back at the road left's speed (LEFT_ROAD_SPEED_FRAC) for
+# MAP_SETTLE_S: a wrong map value under slow traffic.
+REACHED_AHEAD_M = 50.   # the limit ahead shown this close: reached
+REACHED_LEFT_M = 300.   # m after it the map's own limit may still become it
 LEFT_ROAD_SPEED_FRAC = 0.9  # of the road left's limit: still driving it, not slowing down a ramp
 # Combined policy, a sign read on a road with no limit of its own: route 21 t=1116 (2026-11-28) on the I-43 on-ramp mapd gave
 # "30 ahead @ 312 m" while the car had read the freeway's 50 on the ramp ("Press - for 36"). A camera or car reading that
@@ -333,6 +343,7 @@ class SpeedLimitResolver:
       self._reset_ahead_raise()
       self._reset_ahead_take()
       self._miss_adapt_latch()
+      self._reached = None  # REACHED_LEFT_M is not counted without a fix
       return
 
     # plannerd ignores liveMapDataSP liveness: a mapd that stopped publishing leaves its last limit in the SubMaster
@@ -341,6 +352,7 @@ class SpeedLimitResolver:
       self._reset_ahead_raise()
       self._reset_ahead_take()
       self._miss_adapt_latch()
+      self._reached = None  # REACHED_LEFT_M is not counted without a fix
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
@@ -432,6 +444,31 @@ class SpeedLimitResolver:
           self._left_limit, self._left_frame, self._left_m = self._adapt_latch_own, self.frame, 0.
           self._left_limits = (self._adapt_latch_own,)
         self._reset_adapt_latch()
+    # REACHED_AHEAD_M: a lower limit ahead reached, then the map's own limit is it: the car's older reading is the road left
+    car = self.limit_solutions[SpeedLimitSource.car]
+    if Policy(self.policy) == Policy.car_state_priority:
+      if (tracked and distance_to_speed_limit_ahead <= REACHED_AHEAD_M and self.v_ego <= next_speed_limit + .1 and
+          0. < next_speed_limit <= car - AHEAD_CONTRADICT_GAP + .1):
+        self._reached, self._reached_m = (next_speed_limit, car), 0.
+      elif self._reached is not None:
+        self._reached_m += self.v_ego * DT_MDL
+        val, car_then = self._reached
+        if (speed_limit > 0. and abs(speed_limit - val) <= .1 and self.v_ego <= val + .1 and
+            self._left_limit <= 0.):  # a newer sign is no road left
+          self._left_limit, self._left_frame, self._left_m = car_then, self.frame, 0.
+          self._left_limits = (car_then,)
+          self._reached = None
+          self._reached_left, self._reached_fast = (val, car_then, self.frame), 0
+        elif self._reached_m > REACHED_LEFT_M or (next_speed_limit > 0. and abs(next_speed_limit - val) > .1):
+          self._reached = None
+      if self._reached_left is not None:
+        val, car_then, frame = self._reached_left
+        self._reached_fast = self._reached_fast + 1 if self.v_ego >= LEFT_ROAD_SPEED_FRAC * car_then else 0
+        if self._left_limit <= 0. or abs(self._left_limit - car_then) > .1 or self._left_frame != frame:
+          self._reached_left = None  # ended another way (a new sign, LEFT_ROAD_MAX_M), or another rule's road left now
+        elif (speed_limit > 0. and abs(speed_limit - val) > .1) or self._reached_fast >= int(MAP_SETTLE_S / DT_MDL):
+          self._left_limit, self._left_frame, self._left_m, self._left_limits = 0., 0, 0., ()
+          self._reached_left = None
     if self._ahead_take is not None and self._ahead_take_frame != self.frame:
       take, car_then = self._ahead_take
       car_now = self.limit_solutions[SpeedLimitSource.car]
@@ -682,6 +719,10 @@ class SpeedLimitResolver:
     self._car_reading = 0.
     self._school_ref, self._school_blank_m = 0., 0.  # SCHOOL_BLANK_M: the map's own limit last shown, metres blank since
     self._school_aside = 0.  # the car's reading set aside as a school zone's, until it reads another sign
+    self._reached: tuple[float, float] | None = None  # REACHED_AHEAD_M: (the lower limit ahead reached, the car's reading)
+    self._reached_m = 0.
+    self._reached_left: tuple[float, float, int] | None = None  # the road left this rule set: (limit given, car's reading, frame)
+    self._reached_fast = 0  # frames at the road left's speed since
     self._given, self._given_distance, self._given_source = 0., 0., SpeedLimitSource.none  # the limit given last, held ones included
     self._wait_since: int | None = None  # the new-map wait: its first frame, the last frame it applied, the limit it holds
     self._wait_last = 0

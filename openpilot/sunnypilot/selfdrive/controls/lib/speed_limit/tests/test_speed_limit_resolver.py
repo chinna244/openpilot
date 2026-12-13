@@ -17,7 +17,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MA
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES, CAR_LIMIT_MIN, \
   LAST_LIMIT_SETTLE, NEW_MAP_WAIT_S, AHEAD_RAISE_S, AHEAD_TAKE_PAST_M, AHEAD_FAR_M, AHEAD_VANISH_S, DROPOUT_HOLD_MAX_M, \
-  SCHOOL_CAR_MAX, SCHOOL_BLANK_M
+  SCHOOL_CAR_MAX, SCHOOL_BLANK_M, REACHED_LEFT_M, MAP_SETTLE_S
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.common.test import OpenpilotTestCase
 
@@ -1440,6 +1440,63 @@ class TestSpeedLimitResolverCarFirst(OpenpilotTestCase):
     seen_ahead(resolver, mocker, 57 * MPH, 55 * MPH, 0., ahead_limit=30 * MPH, ahead_distance=200.)
     assert self._feed(resolver, mocker, DT_MDL, 57, car=55, ahead=30, ahead_m=200) == 30
     assert self._feed(resolver, mocker, 1., 40, car=20, ahead=30, ahead_m=150) == 30
+
+  def _reach(self, resolver, mocker, ahead, own_after, v_reach=25, v_after=20):
+    # off a 50 road onto a ramp with no limit, the driver already under the limit ahead: no early slow-down, no take
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 50, car=50, own=50) == 50
+    seen_ahead(resolver, mocker, v_reach * MPH, 50 * MPH, 0., ahead_limit=ahead * MPH, ahead_distance=40.)
+    assert self._feed(resolver, mocker, 1., v_reach, car=50, ahead=ahead, ahead_m=40) == 50
+    return self._feed(resolver, mocker, 1., v_after, car=50, own=own_after)
+
+  def test_a_lower_limit_reached_without_slowing_ends_the_road_left(self, mocker):
+    # route 21 (11-28) t=1430: "30 ahead" first at 100 m, already under 30; the map's 30 at 1458, the car's 50 kept 32 s
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30) == 30
+    assert resolver.source == SpeedLimitSource.map
+    assert self._feed(resolver, mocker, 1., 20, car=35, own=30) == 35  # a new sign: car first again
+
+  def test_a_reached_limit_needs_the_map_to_give_it_and_a_real_drop(self, mocker):
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 40) == 50  # the map gives another limit: a plain disagreement, the car
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 45, 45) == 50  # under AHEAD_CONTRADICT_GAP below the car's reading
+    resolver = self._resolver()
+    self._reach(resolver, mocker, 30, 0)
+    assert self._feed(resolver, mocker, REACHED_LEFT_M / (20 * MPH) + 1., 20, car=50) == 50  # REACHED_LEFT_M on
+    assert self._feed(resolver, mocker, 1., 20, car=50, own=30) == 50
+
+  def test_a_reached_limit_needs_the_car_under_it(self, mocker):
+    # route 1a t=1998 (44 mph, map 40, car's 50 right), route 21 (11-28) t=470 (49 mph, map 45): faster than the new limit
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30, v_reach=33) == 50  # over it when reached
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30, v_after=33) == 50  # over it when the map gives it
+
+  def test_the_road_left_ends_with_the_map_off_it_or_the_old_speed(self, mocker):
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30) == 30
+    assert self._feed(resolver, mocker, 1., 20, car=50, own=35) == 50  # the map's own limit changes off it
+    # a wrong map 30 in slow freeway traffic: back at the road left's speed (LEFT_ROAD_SPEED_FRAC) for MAP_SETTLE_S
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30) == 30
+    assert self._feed(resolver, mocker, MAP_SETTLE_S - .5, 46, car=50, own=30) == 30
+    assert self._feed(resolver, mocker, 1., 46, car=50, own=30) == 50
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30) == 30
+    assert self._feed(resolver, mocker, 5., 40, car=50, own=30) == 30  # a few over the street's 30: still the street
+
+  def test_the_release_leaves_another_rules_road_left_alone(self, mocker):
+    resolver = self._resolver()
+    assert self._reach(resolver, mocker, 30, 30) == 30
+    resolver._left_frame = resolver.frame  # another rule set the same road left anew (review 2026-12-13)
+    self._feed(resolver, mocker, DT_MDL, 20, car=50, own=30)
+    assert resolver._reached_left is None and resolver._left_limit > 0.
+
+  def test_a_reached_limit_is_forgotten_without_a_fix(self, mocker):
+    resolver = self._resolver()
+    self._reach(resolver, mocker, 30, 0)
+    resolver.update(20 * MPH, gps_sm(mocker, 50 * MPH, 0., has_fix=False))
+    assert self._feed(resolver, mocker, 1., 20, car=50, own=30) == 50
 
   def test_a_low_reading_the_map_does_not_contradict_stays(self, mocker):
     # route 1a t=1664 (Foster Ave, Chicago): a real 20, the map 20 too; t=1899 Lawrence Ave: no map limit
