@@ -68,6 +68,18 @@ def test_konik_upload_does_not_acknowledge_comma(context):
   assert getxattr(str(path), 'user.sunny.upload') is None
 
 
+def test_empty_file_is_marked_uploaded_without_transfer(context):
+  path = context.segment / 'qcamera.ts'
+  path.write_bytes(b'')
+  assert context.worker.step() is True
+  assert getxattr(str(path), 'user.konik.upload') == b'1'
+  assert getxattr(str(path), 'user.upload') is None
+  context.client.get.assert_not_called()
+  context.put.assert_not_called()
+  assert context.worker.step() is None
+  assert context.params.get('KonikUploadStatus') == 'backup up to date'
+
+
 @pytest.mark.parametrize('status', [401, 403, 412, 429, 500])
 def test_rejected_signing_request_remains_pending(context, status):
   path = file(context)

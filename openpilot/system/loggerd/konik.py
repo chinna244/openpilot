@@ -129,6 +129,14 @@ class KonikUploader:
     last_progress = time.monotonic()
     try:
       self._status('uploading to Konik')
+      if os.path.getsize(path) == 0:
+        # like comma's uploader, tag empty files as uploaded: Konik refuses an empty body (HTTP 411) forever
+        self._check_policy(force=True)
+        if self._request is not None:
+          setxattr(path, konik_queue.REQUEST_ATTR_NAME, self._request['id'].encode())
+        setxattr(path, UPLOAD_ATTR_NAME, b'1')
+        self.retry_at.pop(path, None)
+        return True
       api = KonikApi(dongle_id)
       token = api.get_token()
       self._check_policy()
