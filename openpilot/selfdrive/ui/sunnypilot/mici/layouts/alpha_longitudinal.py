@@ -28,7 +28,7 @@ class AlphaLongitudinalTogglesMici:
                                                description=tr("The driving model often cruises below your set speed and follows farther back.\n" +
                                                               "This drives toward them whenever the model holds back.\n" +
                                                               "The model still makes every slowdown.\n" +
-                                                              "Long press home or hold the distance button to switch it."))
+                                                              "Hold the distance button to switch it."))
 
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
     # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change

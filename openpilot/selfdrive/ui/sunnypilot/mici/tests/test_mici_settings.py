@@ -557,6 +557,16 @@ class TestCruiseBadges:
       for key in ("CarParamsPersistent", "CarParamsSPPersistent", "AlphaLongitudinalEnabled", "SpeedLimitMode"):
         params.remove(key)
 
+  def test_camera_vision_toggles_on_the_main_cruise_list(self, params):
+    # user 2026-11-18: camera signs and stop at signs sit on the cruise list, not inside speed limit
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
+    layout = CruiseLayoutMici()
+    render(layout)
+    main = [getattr(w, 'param', None) for w in layout._scroller._items]
+    assert main.index("SpeedLimitVision") + 1 == main.index("VisionForceStop")
+    sub = [getattr(w, 'param', None) for w in layout._sl_view._scroller._items]
+    assert "SpeedLimitVision" not in sub and "VisionForceStop" not in sub
+
 
 class TestSubtitleAreaRenders:
   """BigButtonSP's three subtitle modes are drawn, not stored, so each needs a real frame."""
@@ -750,19 +760,10 @@ class TestLayoutsSurviveRender:
       assert home._speed_assist_icon.is_visible == assist_shown
     render(home)
 
-  def test_home_long_press_switches_speed_assist(self, params, monkeypatch):
+  def test_home_long_press_does_nothing(self):
+    # user 2026-11-18: an accidental hold on home switched Set Speed Assist off, the next one back on
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
-    from openpilot.selfdrive.ui.ui_state import ui_state
-
-    monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
-    try:
-      for start in (True, False):
-        ui_state.set_speed_assist(start)
-        MiciHomeLayoutSP()._long_press_callback()
-        assert params.get_bool("ExperimentalModeSetSpeed") is (not start)
-        assert ui_state.speed_assist is (not start)
-    finally:
-      params.remove("ExperimentalModeSetSpeed")
+    assert MiciHomeLayoutSP()._long_press_callback is None
 
   def test_home_knows_the_port_jetlink_holds(self, params, monkeypatch):
     # a Jetson enumerates as nothing comma knows; with the link holding the port it is not unknown
@@ -1503,6 +1504,31 @@ class TestModelPathMode:
     assert len(drawn) == 1
     assert drawn[0] is {"lat_only": model_renderer.LAT_ONLY_PATH_GRADIENT, "stock": model_renderer.STOCK_PATH_GRADIENT, "accel": accel}[expected]
 
+  @pytest.mark.parametrize("rainbow", [False, True])
+  def test_path_drawn_at_the_camera_offset(self, params, monkeypatch, rainbow):
+    # user 2026-11-18: the camera now sits right of the 72 px side panel; the rainbow path skipped the offset and
+    # drew one panel-width left, in the next lane
+    import numpy as np
+    import raylib_nb as rl
+    from openpilot.selfdrive.ui.mici.onroad import model_renderer
+    from openpilot.selfdrive.ui.sunnypilot.onroad import rainbow_path
+    from openpilot.selfdrive.ui.ui_state import UIState, UIStatus, ui_state
+
+    monkeypatch.setattr(ui_state, "status", UIStatus.ENGAGED)
+    monkeypatch.setattr(ui_state, "rainbow_path", rainbow)
+    monkeypatch.setattr(UIState, "cruise_engaged", property(lambda _: True))
+    drawn = []
+    record = lambda rect, pts, color=None, gradient=None: drawn.append(np.array(pts))  # noqa: E731
+    monkeypatch.setattr(model_renderer, "draw_polygon", record)
+    monkeypatch.setattr(rainbow_path, "draw_polygon", record)
+    renderer = model_renderer.ModelRenderer()
+    renderer._rect = rl.Rectangle(72, 10, 464, 240)
+    renderer._path.projected_points = np.array([[100, 200], [120, 100], [140, 100], [160, 200]], dtype=np.float32)
+    renderer._visible = 1.0
+    renderer._draw_path()
+    assert len(drawn) == 1
+    np.testing.assert_allclose(drawn[0], renderer._path.projected_points + [72, 10])
+
   @pytest.mark.parametrize(("status", "dimmed"), [("ENGAGED", False), ("LAT_ONLY", False), ("OVERRIDE", False),
                                                   ("LONG_ONLY", True), ("DISENGAGED", True)])
   def test_wheel_dims_unless_steering(self, monkeypatch, status, dimmed):
@@ -1546,6 +1572,42 @@ class TestModelPathMode:
     drawn = fade.color(colors)
     assert (drawn.r, drawn.g, drawn.b) == pytest.approx(tuple(getattr(colors[UIStatus[drawn_as]], c) for c in "rgb"), abs=2)
     assert fade.weight(UIStatus[status]) == pytest.approx(1.0, abs=0.01)
+
+
+class TestModelSourceIcon:
+  """The GPU icon sits small in the top-right corner for as long as the big model drives, and fades under an alert."""
+
+  def _settle(self, hud, monkeypatch, frames=200):
+    import raylib_nb as rl
+    from openpilot.selfdrive.ui.mici.onroad import hud_renderer
+    drawn = []
+    monkeypatch.setattr(hud_renderer.rl, "draw_texture_ex", lambda tex, pos, rot, scale, color: drawn.append((tex, pos, color.a)))
+    monkeypatch.setattr(hud_renderer.ui_state, "_started_frame", -1)  # selfdriveState counts as seen
+    for _ in range(frames):
+      drawn.clear()
+      hud._draw_model_source(rl.Rectangle(0, 0, 476, 240))
+    return drawn
+
+  @pytest.mark.parametrize(("chestnut", "alert", "shown"), [
+    ("ACTIVE", False, True),  # stays on, no 2.5 s fade
+    ("ACTIVE", True, False),  # an alert has the top
+    ("FAILED", False, True),
+    ("DISCONNECTED", False, False),  # the comma's own model drives
+  ])
+  def test_top_right_while_driving(self, params, monkeypatch, chestnut, alert, shown):
+    from openpilot.selfdrive.ui.mici.onroad.hud_renderer import MODEL_SOURCE_MARGIN, HudRenderer
+    from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
+
+    monkeypatch.setattr(ui_state, "chestnut_state", ChestnutState[chestnut])
+    hud = HudRenderer()
+    hud.set_can_draw_top_icons(not alert)
+    drawn = self._settle(hud, monkeypatch)
+    if not shown:
+      assert not drawn
+      return
+    (tex, pos, a), = drawn
+    assert 34 <= tex.height <= 36 and a > 240  # upstream size, scaled to fit its box
+    assert pos.y == MODEL_SOURCE_MARGIN and pos.x + tex.width == 476 - MODEL_SOURCE_MARGIN
 
 
 class TestCurveSpeed:
