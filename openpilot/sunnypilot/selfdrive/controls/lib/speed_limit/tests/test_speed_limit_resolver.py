@@ -16,7 +16,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MA
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES, CAR_LIMIT_MIN, \
-  LAST_LIMIT_SETTLE, NEW_MAP_WAIT_S, AHEAD_RAISE_S, AHEAD_TAKE_PAST_M, AHEAD_FAR_M, AHEAD_VANISH_S, DROPOUT_HOLD_MAX_M
+  LAST_LIMIT_SETTLE, NEW_MAP_WAIT_S, AHEAD_RAISE_S, AHEAD_TAKE_PAST_M, AHEAD_FAR_M, AHEAD_VANISH_S, DROPOUT_HOLD_MAX_M, \
+  SCHOOL_CAR_MAX, SCHOOL_BLANK_M
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.common.test import OpenpilotTestCase
 
@@ -37,8 +38,8 @@ def create_mock(properties, mocker):
   return mock
 
 
-def setup_sm_mock(mocker):
-  cruise_speed_limit = random.uniform(CAR_LIMIT_MIN, 120)
+def setup_sm_mock(mocker, car_min=CAR_LIMIT_MIN):
+  cruise_speed_limit = random.uniform(car_min, 120)
   live_map_data_limit = random.uniform(0, 120)
 
   car_state = create_mock({
@@ -105,7 +106,8 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
   def test_resolver(self, resolver_class, policy, sm_key, function_key, mocker):
     resolver = resolver_class()
     resolver.policy = policy
-    sm_mock = setup_sm_mock(mocker)
+    # car first sets a car reading of a school zone's 20 under a map 25+ aside (TestSpeedLimitResolverCarFirst)
+    sm_mock = setup_sm_mock(mocker, SCHOOL_CAR_MAX + .5 if policy == Policy.car_state_priority else CAR_LIMIT_MIN)
     source_speed_limit = sm_mock[sm_key].speedLimit
 
     # Assert the resolver
@@ -1389,11 +1391,71 @@ class TestSpeedLimitResolverCarFirst(OpenpilotTestCase):
     assert self._feed(resolver, mocker, .5, 20, car=35, own=30) == 35  # a new sign: car first again
 
   def test_the_car_still_wins_a_plain_disagreement(self, mocker):
-    # route 1f t=732.7: the car read a school 20, the map 30, nothing ahead
     resolver = self._resolver()
     assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 25, car=30, own=30) == 30
-    assert self._feed(resolver, mocker, 5., 25, car=20, own=30) == 20
+    assert self._feed(resolver, mocker, 5., 25, car=25, own=30) == 25
     assert resolver.source == SpeedLimitSource.car
+
+  def test_a_school_20_on_a_mapped_30_road_is_not_the_limit(self, mocker):
+    # route 1f t=732.7 (E Howard) and route 21 t=642 (W Morgan): the car read a school zone's 20, the map 30
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 30, car=30, own=30) == 30
+    assert self._feed(resolver, mocker, 10., 30, car=20, own=30) == 30
+    assert resolver.source == SpeedLimitSource.map
+    assert self._feed(resolver, mocker, 10., 30, car=20, own=25) == 25  # SCHOOL_MAP_MIN: a 25 road too
+    assert self._feed(resolver, mocker, 1., 30, car=30, own=30) == 30  # the zone ends: the car's sign again
+    assert resolver.source == SpeedLimitSource.car
+
+  def test_a_school_20_through_a_map_blank_is_not_a_new_sign(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 30, car=30, own=30) == 30
+    assert self._feed(resolver, mocker, 3., 30, car=20, own=30) == 30
+    # mapd blank at a junction: the settled 30 still marks the 20 a school's; no limit, as any blank with no reading
+    assert self._feed(resolver, mocker, 2., 30, car=20) == 0
+    assert self._feed(resolver, mocker, 1., 30, car=20, own=30) == 30  # not a new sign once the map is back
+
+  def test_a_real_20_after_leaving_a_mapped_30_road(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 30, car=30, own=30) == 30
+    assert self._feed(resolver, mocker, .2, 20, car=20, own=20) == 20  # a mapped 20: at once, not after MAP_SETTLE_S
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 30, car=30, own=30) == 30
+    blank_s = SCHOOL_BLANK_M / (30 * MPH)
+    assert self._feed(resolver, mocker, blank_s + 1., 30, car=30) == 30  # SCHOOL_BLANK_M blank (no map, no fix)
+    assert self._feed(resolver, mocker, .2, 30, car=20) == 20  # a 20 read now: a real one
+
+  def test_a_reading_set_aside_stays_aside_past_the_blank(self, mocker):
+    # route 1a t=3021: a toll plaza's 15 on the map's 60, the map blank longer than SCHOOL_BLANK_M
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 50, car=60, own=60) == 60
+    blank_s = SCHOOL_BLANK_M / (35 * MPH)
+    assert self._feed(resolver, mocker, blank_s + 3., 35, car=15) != 15
+    assert self._feed(resolver, mocker, .5, 35) != 15  # the TSR blanking for a moment is not another sign
+    assert self._feed(resolver, mocker, .5, 35, car=15) != 15
+    assert self._feed(resolver, mocker, .5, 35, car=55) == 55  # another sign: judged again
+
+  def test_a_school_20_on_the_exit_ramp_does_not_end_the_take(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 57, car=55, own=55) == 55
+    seen_ahead(resolver, mocker, 57 * MPH, 55 * MPH, 0., ahead_limit=30 * MPH, ahead_distance=200.)
+    assert self._feed(resolver, mocker, DT_MDL, 57, car=55, ahead=30, ahead_m=200) == 30
+    assert self._feed(resolver, mocker, 1., 40, car=20, ahead=30, ahead_m=150) == 30
+
+  def test_a_low_reading_the_map_does_not_contradict_stays(self, mocker):
+    # route 1a t=1664 (Foster Ave, Chicago): a real 20, the map 20 too; t=1899 Lawrence Ave: no map limit
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 20, car=20, own=20) == 20
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 20, car=20) == 20
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, NEW_MAP_WAIT_S + 4., 20, car=25, own=30) == 25  # above SCHOOL_CAR_MAX: the car
+
+  def test_combined_keeps_its_vote_for_a_low_reading(self, mocker):
+    resolver = self._resolver()
+    resolver.policy = Policy.combined
+    for _ in range(int((NEW_MAP_WAIT_S + 4.) / DT_MDL)):
+      resolver.update(30 * MPH, gps_sm(mocker, 20 * MPH, 30 * MPH))
+    assert resolver.limit_solutions[SpeedLimitSource.car] > 0.  # the school rule is car first's only
 
   def test_a_higher_car_reading_beats_the_map_own_limit(self, mocker):
     # route 1f t=295.3: the car read the freeway's 70 on the on-ramp, the map still 35

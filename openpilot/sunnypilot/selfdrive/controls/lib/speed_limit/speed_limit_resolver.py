@@ -37,6 +37,19 @@ LAST_LIMIT_SETTLE = 2.  # s
 # with no map limit, and the assist braked at -1.2 m/s2 toward 6 mph. 9 mph keeps 10 mph and 15 km/h signs.
 CAR_LIMIT_MIN = 9 * CV.MPH_TO_MS  # m/s
 
+# Car first: a car reading this low on a road the map gives SCHOOL_MAP_MIN or more is a school zone's sign. The Mazda TSR
+# reads "SCHOOL SPEED LIMIT 20" (times / when children present plaque) as a plain 20, no flag in CAM_TRAFFIC_SIGNS:
+# 64 drives (2026-12-12) had 26 car 20s against a map 25/30, all at schools (E Howard x22, W Morgan x3 route 21 t=642/
+# 673/900 night, S Pennsylvania), each a "Press - for 25". The one real 20 (Foster Ave, Chicago) has the map at 20 too.
+# Judged as the car's reading is read, before the map's limit ahead (take, raise) sees it as a new sign. The map's own
+# limit stands for SCHOOL_BLANK_M of a map blank (a junction), or the 20 would come back as one; not longer (review
+# 2026-12-12: a real 20 on an unmapped street, or with no GPS fix, would be set aside for 1000 m by the map's settled limit).
+# A reading is judged once, as it is read: set aside, it stays aside until the car reads another sign. Route 1a t=3021 a
+# toll plaza's 15 set aside on the map's 60 came back as a new sign once the blank passed SCHOOL_BLANK_M (15 for 5 s at 36 mph).
+SCHOOL_CAR_MAX = 20 * CV.MPH_TO_MS  # m/s
+SCHOOL_MAP_MIN = 25 * CV.MPH_TO_MS  # m/s
+SCHOOL_BLANK_M = 150.
+
 # speed_limit_vision publishes at 5 Hz; a reading older than this means the process stopped or the toggle is off.
 VISION_MAX_AGE = 1.  # s
 
@@ -277,6 +290,11 @@ class SpeedLimitResolver:
     self._reset_limit_sources(SpeedLimitSource.car)
     speed_limit = sm['carStateSP'].speedLimit
     self.limit_solutions[SpeedLimitSource.car] = speed_limit if speed_limit >= CAR_LIMIT_MIN else 0.
+    car = self.limit_solutions[SpeedLimitSource.car]
+    if car > 0. and abs(car - self._school_aside) > .1:  # a policy switch clears it (_reset_hold)
+      self._school_aside = car if self._school_reading() else 0.
+    if self._school_aside > 0.:
+      self._reset_limit_sources(SpeedLimitSource.car)  # read as no sign at all: neither a limit, a vote nor a new reading
     self.distance_solutions[SpeedLimitSource.car] = 0.
 
   def _get_from_vision(self, sm: messaging.SubMaster) -> None:
@@ -548,6 +566,12 @@ class SpeedLimitResolver:
     self._get_from_car_state(sm)
     self._get_from_map_data(sm)
     self._get_from_vision(sm)
+    if self._map_vote_limit > 0.:
+      self._school_ref, self._school_blank_m = self._map_vote_limit, 0.
+    else:
+      self._school_blank_m += self.v_ego * DT_MDL
+      if self._school_blank_m > SCHOOL_BLANK_M:
+        self._school_ref = 0.
     if self._votes():
       self._track_readings()
 
@@ -562,6 +586,12 @@ class SpeedLimitResolver:
     self._reset_hold()
 
     return speed_limit, distance, source
+
+  def _school_reading(self) -> bool:
+    """Car first: SCHOOL_CAR_MAX, a car reading the map's own limit (last frame's, held SCHOOL_BLANK_M) is well above."""
+    car = self.limit_solutions[SpeedLimitSource.car]
+    return (Policy(self.policy) == Policy.car_state_priority and 0. < car <= SCHOOL_CAR_MAX + .1 and
+            self._school_ref >= SCHOOL_MAP_MIN - .1)
 
   def _fresh_new(self, source) -> bool:
     """A reading that began after the map's own limit ended, above that limit: the faster road's sign."""
@@ -650,6 +680,8 @@ class SpeedLimitResolver:
     self._dropout_limit = 0.
     self._cross: tuple[int, float, float] | None = None  # (since, the map limit waited on, the limit held)
     self._car_reading = 0.
+    self._school_ref, self._school_blank_m = 0., 0.  # SCHOOL_BLANK_M: the map's own limit last shown, metres blank since
+    self._school_aside = 0.  # the car's reading set aside as a school zone's, until it reads another sign
     self._given, self._given_distance, self._given_source = 0., 0., SpeedLimitSource.none  # the limit given last, held ones included
     self._wait_since: int | None = None  # the new-map wait: its first frame, the last frame it applied, the limit it holds
     self._wait_last = 0
