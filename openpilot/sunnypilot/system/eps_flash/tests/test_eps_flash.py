@@ -533,6 +533,23 @@ class TestView:
       assert view.status(st) == ("Unknown firmware", "not supported")
       assert view.buttons(st) == []
 
+  def test_no_eps_answer_says_the_ignition_state(self):
+    st = {"identity": {"where": "none"}, "offers": {}}
+    assert view.status({**st, "gates_erase": ["ignition off"]}) == ("No EPS answer", "ignition off, turn it on")
+    assert view.status({**st, "gates_erase": ["no panda", "ignition off"]}) == ("No EPS answer", "ignition off, turn it on")
+    assert view.status({**st, "gates_erase": []}) == ("No EPS answer", "EPS silent, restart car")
+    assert view.status({**st, "gates_erase": ["no panda"]}) == ("No EPS answer", "wait")
+    assert view.buttons({**st, "gates_erase": []}) == []
+    # a backup's or an install's gates say nothing about a silent EPS: a read needs none of them
+    for g in (["engine running: switch the engine off"], ["engine off: start the engine (or a charger)"],
+              ["no engine signal yet"], ["no battery voltage yet"], ["battery 11.80 V, need 12.5 V (charger on)"],
+              ["key refused: car off 10 min first"], ["car not read yet: start the car once with the comma"]):
+      assert view.status({**st, "gates_erase": g, "battery_v": 11.8}) == ("No EPS answer", "EPS silent, restart car"), g
+    assert view.status({**st, "gates_erase": ["engine running: x", "onroad: going offroad"]}) == \
+      ("No EPS answer", "going offroad")
+    assert view.status({**st, "gates_erase": ["engine running: x", "ignition off"]}) == \
+      ("No EPS answer", "ignition off, turn it on")
+
   def test_unfinished_offers_finish_then_restore(self):
     st = {"identity": BOOT, **GATES_OK, "journal": {"direction": "flash", "phase": "erased"},
           "offers": {"restore": True, "resume": True}}
@@ -746,6 +763,103 @@ class TestDaemon:
     assert snap["state"] == "done" and snap["identity"]["f188"] == "KSD5-3210X-C-00"
     assert snap["offers"]["backup"] and not snap["offers"]["flash"]
     assert snap["log"] is None          # a read is not an operation: no log file, no "view log"
+
+  def test_ignition_on_reads_a_silent_eps_again_once_while_a_page_is_open(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "ignition": False})
+    reads = []
+    monkeypatch.setattr(d, "handle", lambda cmd: reads.append(cmd["cmd"]))
+    d.identity, d.action = {"where": "none"}, "identify"   # the page opened with the ignition off: no answer
+    params.put(epsflashd.PAGE, time.monotonic())
+    d.step()
+    assert reads == []                        # ignition still off
+    d.sm.p = OK_PANDA
+    d.step()
+    assert reads == []                        # the EPS is still booting
+    d.ign_on_since -= epsflashd.REREAD_SETTLE_S
+    params.put(epsflashd.PAGE, time.monotonic())
+    d.step()
+    d.step()
+    assert reads == ["identify"]              # once, not polled
+    # the next ignition-on reads again
+    d.sm.p = {**OK_PANDA, "ignition": False}
+    d.step()
+    d.sm.p = OK_PANDA
+    d.step()
+    d.ign_on_since -= epsflashd.REREAD_SETTLE_S
+    params.put(epsflashd.PAGE, time.monotonic())
+    d.step()
+    assert reads == ["identify", "identify"]
+
+  def test_a_read_with_the_ignition_on_is_not_repeated(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch)
+    monkeypatch.setattr(d, "_wait_elm327", lambda timeout_s=5.0: True)
+    reads = []
+    monkeypatch.setattr(S, "identify_known", lambda ctx, listen_s=0.0: reads.append(1) or {"where": "none"})
+    d.step()
+    d.ign_on_since -= epsflashd.REREAD_SETTLE_S
+    params.put(epsflashd.PAGE, time.monotonic())
+    params.put(epsflashd.COMMAND, {"cmd": "identify", "id": 1})   # the page opens with the ignition on: silent EPS
+    d.step()
+    wait(d)
+    for _ in range(3):
+      params.put(epsflashd.PAGE, time.monotonic())
+      d.step()
+      wait(d)
+    assert reads == [1]
+    assert view.status(d.snapshot()) == ("No EPS answer", "EPS silent, restart car")
+
+  def test_reread_end_to_end_and_a_failed_jobs_card_is_kept(self, tmp_path, monkeypatch):
+    d, params = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "ignition": False})
+    monkeypatch.setattr(d, "_wait_elm327", lambda timeout_s=5.0: True)
+    answers = [{"where": "none"}, dict(APP_STOCK)]
+    monkeypatch.setattr(S, "identify_known", lambda ctx, listen_s=0.0: answers.pop(0))
+    params.put(epsflashd.PAGE, time.monotonic())
+    params.put(epsflashd.COMMAND, {"cmd": "identify", "id": 1})   # the page opens with the ignition off
+    d.step()
+    wait(d)
+    assert view.status(d.snapshot()) == ("No EPS answer", "ignition off, turn it on")
+    d.sm.p = OK_PANDA
+    d.step()
+    d.ign_on_since -= epsflashd.REREAD_SETTLE_S
+    params.put(epsflashd.PAGE, time.monotonic())
+    d.step()
+    wait(d)
+    assert answers == [] and view.firmware(d.snapshot()) == "stock"     # read again: the buttons come
+    # a job that fails with the EPS silent keeps its card: no read replaces it
+    monkeypatch.setattr(S, "identify_known", lambda ctx, listen_s=0.0: {"where": "none"})
+    monkeypatch.setattr(S, "run_backup", lambda ctx: (_ for _ in ()).throw(S.Abort("EPS stopped answering")))
+    params.put(epsflashd.COMMAND, {"cmd": "backup", "id": 2})
+    d.step()
+    wait(d)
+    card = view.status(d.snapshot())
+    for _ in range(3):
+      params.put(epsflashd.PAGE, time.monotonic())
+      d.step()
+      wait(d)
+    assert view.status(d.snapshot()) == card and d.action == "backup"
+
+  @pytest.mark.parametrize("case", ["no page", "old page", "answered", "busy", "after a job", "read this ignition-on",
+                                    "interrupted", "onroad", "controls running"])
+  def test_no_reread_without_an_open_page_a_silent_eps_or_an_idle_flasher(self, tmp_path, monkeypatch, case):
+    d, params = daemon(tmp_path, monkeypatch, started=case == "onroad",
+                       running=("controlsd",) if case == "controls running" else ())
+    reads = []
+    monkeypatch.setattr(d, "handle", lambda cmd: reads.append(cmd["cmd"]))
+    d.identity = dict(APP_STOCK) if case == "answered" else {"where": "none"}
+    d.action = "backup" if case == "after a job" else "identify"
+    if case == "interrupted":
+      monkeypatch.setattr(epsflashd, "interrupted", lambda j: True)
+    if case != "no page":
+      params.put(epsflashd.PAGE, time.monotonic() - (epsflashd.PAGE_FRESH_S + 1 if case == "old page" else 0))
+    if case == "busy":
+      d.worker = threading.Thread(target=time.sleep, args=(0.5,))
+      d.worker.start()
+    d.step()
+    d.ign_on_since -= epsflashd.REREAD_SETTLE_S
+    if case == "read this ignition-on":
+      d.reread_for = d.ign_on_since          # the page's own read on opening, with the ignition already on
+    d.step()
+    assert reads == []
 
   def test_session_aborts_if_pandad_never_switches_to_elm327(self, tmp_path, monkeypatch):
     d, params = daemon(tmp_path, monkeypatch, panda={**OK_PANDA, "safety": 0})

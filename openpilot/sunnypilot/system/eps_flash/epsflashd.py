@@ -42,6 +42,9 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.eps_flash import session as S
 
 COMMAND, STATUS, SESSION, LOCK = "EpsFlashCommand", "EpsFlashStatus", "EpsFlashSession", "EpsFlashLock"
+PAGE = "EpsFlashPage"          # an open page's heartbeat (time.monotonic)
+PAGE_FRESH_S = 3.0             # as hardwared's eps_page_holds
+REREAD_SETTLE_S = 3.0          # after the ignition comes on, before the EPS is read again (it boots with the ignition)
 CONTROL_PROCS = ("card", "controlsd", "selfdrived")
 ELM327 = car.CarParams.SafetyModel.elm327
 VOLTAGE_WINDOW_S = 10.0
@@ -147,6 +150,7 @@ class Daemon:
     self.rpm: tuple[float, float] | None = None     # (monotonic, rpm) of the last ENGINE_DATA
     self.ign_on_since: float | None = None
     self.engine_ran = False                         # the engine ran since the ignition came on
+    self.reread_for: float | None = None            # the ignition-on time the EPS was last read again for
 
   @staticmethod
   def _cereal_transport():
@@ -332,6 +336,7 @@ class Daemon:
     if ctx is not None and self.params.get_bool(SESSION):
       try:
         self.identity = S.identify_known(ctx, listen_s=1.0)
+        self.reread_for = self.ign_on_since    # read during this ignition-on (None: with it off)
       except Exception:
         cloudlog.exception("epsflashd identify")
     self.params.put_bool(SESSION, False)
@@ -414,6 +419,27 @@ class Daemon:
       if cmd.get("id") != self.last_cmd_id:
         self.last_cmd_id = cmd.get("id")
         self.handle(cmd)
+    self.reread_on_ignition()
+
+  def reread_on_ignition(self):
+    """A page reads the EPS when it opens; opened with the ignition off, it got no answer. When the ignition then comes
+    on while a page is open, the EPS is read again (passive, as on opening) unless it was already read during this
+    ignition-on: a silent unit is not polled. Only after a plain read: a job's result card (and an unfinished flash's
+    "finish install") is never replaced, and never onroad or with controls running."""
+    if self.action != "identify" or (self.identity or {}).get("where") != "none" or self.ign_on_since is None or \
+       self.reread_for == self.ign_on_since:
+      return
+    now = time.monotonic()
+    if now - self.ign_on_since < REREAD_SETTLE_S or (self.worker is not None and self.worker.is_alive()):
+      return
+    beat = self.params.get(PAGE)
+    if not (isinstance(beat, (int, float)) and 0.0 <= now - beat < PAGE_FRESH_S):
+      return
+    if interrupted(self.store().journal()) or \
+       any(g.startswith(("onroad", "controls running")) for g in self.gates(S.VOLTAGE_BACKUP_MV)):
+      return
+    self.reread_for = self.ign_on_since
+    self.handle({"cmd": "identify"})
 
 
 def start(d: Daemon) -> None:

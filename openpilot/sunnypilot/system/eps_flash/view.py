@@ -111,6 +111,10 @@ def _primary_gates(st: dict) -> list[str]:
   return st.get("gates_erase") or []
 
 
+# gates of a backup or an install only: a read needs none of them (no key, no VIN, any engine or battery state)
+NOT_READ_GATES = ("engine", "no engine", "battery", "no battery", "key refused", "car not read")
+
+
 def _running(st: dict) -> bool:
   return bool(st.get("busy")) or st.get("state") == "running"
 
@@ -189,7 +193,11 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if fw == "unknown":
     return "Unknown firmware", "not supported"
   if fw == "none":
-    return "No EPS answer", gate or "ignition on"
+    # say the ignition's state, not a bare "ignition on" (read as "it is on"); with it on, the EPS itself is silent
+    read_gates = [g for g in _primary_gates(st) if not g.startswith(NOT_READ_GATES)]
+    if "ignition off" in read_gates:
+      return "No EPS answer", "ignition off, turn it on"
+    return "No EPS answer", gate_phrase(read_gates) or "EPS silent, restart car"
   return "EPS firmware", gate or "starting"
 
 

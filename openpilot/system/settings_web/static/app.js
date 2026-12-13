@@ -1792,7 +1792,9 @@ function epsFlashView() {
       return r;
     });
     if (btns.length) parts.push(h("div", { class: "group-title" }, "Actions"), h("div", { class: "card" }, ...btns));
-    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 35 min, engine running or a charger on). Install, update and restore rewrite it: engine off, charger on, and the car must not be driven until it finishes. Greyed actions say why on the card above."));
+    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 35 min, engine running or a charger on). Install, update and restore rewrite it: engine off, charger on, and the car must not be driven until it finishes." +
+      ((c.buttons || []).some((b) => b.action !== "log") ? " Greyed actions say why on the card above."
+        : ["none", "unread"].includes(c.firmware) ? " Actions appear once the EPS answers." : "")));
     body.replaceChildren(...parts);
   }
   const loop = async () => { if (!v.isConnected) { api("/api/epsflash", { action: "leave", page: pid }).catch(() => {}); return; } if (!document.hidden) await load(); setTimeout(loop, 1000); };
