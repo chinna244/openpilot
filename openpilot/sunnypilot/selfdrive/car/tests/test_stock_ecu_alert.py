@@ -9,6 +9,8 @@ in the shape of upstream's no-entry conditions, keyed on the published state, wh
 selfdrived and MADS are doing. Route 0000021b (2026-09-11): three minutes of presses under
 parkToTakeOver with lateral off, nothing shown.
 """
+import copy
+
 import pytest
 
 from openpilot.cereal import custom, log, messaging
@@ -29,19 +31,24 @@ EventNameZP = custom.OnroadEventZP.EventName
 ButtonType = structs.CarState.ButtonEvent.Type
 
 
-def _car_events(brand: str = 'mazda', **params) -> CarSpecificEventsSP:
+def _car_events(brand: str = 'mazda', sp_flags: int = 0, **params) -> CarSpecificEventsSP:
   CP = structs.CarParams()
   CP.brand = brand
-  return CarSpecificEventsSP(CP, structs.CarParamsSP(), FakeParams(**params))
+  CP_SP = structs.CarParamsSP()
+  CP_SP.flags = sp_flags
+  return CarSpecificEventsSP(CP, CP_SP, FakeParams(**params))
 
 
-def _update(car_events: CarSpecificEventsSP, state: str, button=None, pressed: bool = True, standstill: bool = False):
+def _update(car_events: CarSpecificEventsSP, state: str, button=None, pressed: bool = True, standstill: bool = False,
+            stock_ecu_off: bool | None = None):
   CS = structs.CarState()
   CS.standstill = standstill
   if button is not None:
     CS.buttonEvents = [structs.CarState.ButtonEvent(type=button, pressed=pressed)]
   CS_SP = messaging.new_message('carStateSP').carStateSP
   CS_SP.zoompilot.stockEcu = state
+  # the UDS takeover's ready is a silenced radar: AEB off
+  CS_SP.zoompilot.stockEcuOff = state == "ready" if stock_ecu_off is None else stock_ecu_off
   return car_events.update(CS, Events(), CS_SP)
 
 
@@ -52,6 +59,7 @@ def _events_for(state: str, button=ButtonType.accelCruise, pressed: bool = True,
 def _car_state_sp(state: str):
   CS_SP = messaging.new_message('carStateSP').carStateSP
   CS_SP.zoompilot.stockEcu = state
+  CS_SP.zoompilot.stockEcuOff = state == "ready"
   return CS_SP
 
 
@@ -71,11 +79,11 @@ def _alert(state: str, standstill: bool):
 
 
 class TestStockEcuNotReady:
-  @pytest.mark.parametrize("state", ["starting", "parkToTakeOver", "stockCruiseOn", "restoring", "failed"])
+  @pytest.mark.parametrize("state", ["starting", "parkToTakeOver", "restoring", "failed"])
   def test_a_set_press_before_ownership_raises_it(self, state):
     assert _events_for(state).zp.has(EventNameZP.stockEcuNotReady)
 
-  @pytest.mark.parametrize("state", ["notNeeded", "ready", "restored"])
+  @pytest.mark.parametrize("state", ["notNeeded", "ready", "restored", "stockCruiseOn"])
   def test_an_owned_or_stock_body_engages_without_comment(self, state):
     assert not _events_for(state).zp.has(EventNameZP.stockEcuNotReady)
 
@@ -100,7 +108,7 @@ class TestStockEcuNotReady:
 
   @pytest.mark.parametrize("state, standstill, expected", [
     ("starting", True, {"Longitudinal Enabling", "Stay stopped"}),
-    ("starting", False, {"Longitudinal Not Ready", "Stop to enable"}),  # the takeover needs a stop
+    ("starting", False, {"Longitudinal Enabling", "Wait"}),  # rolling with the moving takeover in flight
     ("parkToTakeOver", False, {"Longitudinal Not Ready", "Stop to enable"}),
     ("stockCruiseOn", False, {"Longitudinal Not Ready", "Turn off cruise"}),
     ("restoring", False, {"Longitudinal Disabling", "Wait a few seconds"}),
@@ -126,6 +134,11 @@ class TestStockEcuUnprompted:
     assert _update(car_events, "starting", standstill=True).zp.has(EventNameZP.stockEcuInitializing)
     assert not _update(car_events, "starting", standstill=False).zp.has(EventNameZP.stockEcuInitializing)
 
+  def test_uds_takeover_still_says_it(self):
+    car_events = _car_events()
+    assert _update(car_events, "starting", standstill=True).zp.has(EventNameZP.stockEcuInitializing)
+    assert _update(car_events, "starting", ButtonType.accelCruise, standstill=True).zp.has(EventNameZP.stockEcuNotReady)
+
   @pytest.mark.parametrize("state", ["notNeeded", "parkToTakeOver", "stockCruiseOn", "ready", "restoring", "restored", "failed"])
   def test_only_the_starting_state(self, state):
     assert not _update(_car_events(), state, standstill=True).zp.has(EventNameZP.stockEcuInitializing)
@@ -139,6 +152,13 @@ class TestStockEcuUnprompted:
     _update(car_events, "starting")
     assert _update(car_events, "ready").zp.has(EventNameZP.stockEcuReady)
 
+  def test_ready_with_the_stock_ecu_online_says_nothing(self):
+    # a stock ECU kept online: ready with AEB on, so no "AEB off"
+    car_events = _car_events()
+    _update(car_events, "starting", stock_ecu_off=False)
+    assert not _update(car_events, "ready", stock_ecu_off=False).zp.has(EventNameZP.stockEcuReady)
+    assert not _update(car_events, "ready", stock_ecu_off=False).zp.has(EventNameZP.stockEcuReady)
+
   def test_boot_straight_into_ready_is_still_told(self):
     # first frame of a session already owned (comma restart onroad adopting a quiet radar)
     assert _update(_car_events(), "ready").zp.has(EventNameZP.stockEcuReady)
@@ -146,8 +166,10 @@ class TestStockEcuUnprompted:
   def test_shape(self):
     initializing = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT]
     ready = EVENTS_ZP[EventNameZP.stockEcuReady][ET.PERMANENT]
-    for alert in (initializing, ready):
-      assert alert.audible_alert == AudibleAlert.none
+    assert initializing.audible_alert == AudibleAlert.none
+    assert ready.audible_alert == AudibleAlert.prompt
+    assert ready.priority >= EVENTS_ZP[EventNameZP.stockEcuNotReady][ET.PERMANENT](
+      structs.CarParams(), structs.CarState(), {'carStateSP': _car_state_sp("starting")}, False, 0, None).priority
     assert {initializing.alert_text_1, initializing.alert_text_2} == {"Longitudinal Enabling", "Stay stopped"}
     assert {ready.alert_text_1, ready.alert_text_2} == {"Longitudinal Ready", "Car's radar disabled"}
     assert ready.duration == int(2. / DT_CTRL)
@@ -186,6 +208,134 @@ class TestStockEcuUnprompted:
     assert AM.current_alert.alert_type == "stockEcuInitializing/permanent"
 
 
+class TestStockCruiseChimes:
+  """The car's own cruise on the stock radar plays nothing itself (route 0000012e): openpilot
+  mirrors its engagement with the sound-only engage and disengage chimes, once per edge."""
+
+  def test_engage_and_disengage_chime_once(self):
+    car_events = _car_events()
+    _update(car_events, "notNeeded")
+    assert _update(car_events, "stockCruiseOn").zp.has(EventNameZP.longitudinalEnableChime)
+    held = _update(car_events, "stockCruiseOn")
+    assert not held.zp.has(EventNameZP.longitudinalEnableChime) and not held.zp.has(EventNameZP.longitudinalDisableChime)
+    assert _update(car_events, "notNeeded").zp.has(EventNameZP.longitudinalDisableChime)
+    assert not _update(car_events, "notNeeded").zp.has(EventNameZP.longitudinalDisableChime)
+
+  def test_end_of_drive_hand_back_under_the_car_cruise_is_silent(self):
+    car_events = _car_events()
+    _update(car_events, "stockCruiseOn")
+    assert not _update(car_events, "restored").zp.has(EventNameZP.longitudinalDisableChime)
+
+  @pytest.mark.parametrize("state", ["notNeeded", "parkToTakeOver", "starting", "ready", "restoring", "restored", "failed"])
+  def test_other_states_are_silent(self, state):
+    car_events = _car_events()
+    _update(car_events, "notNeeded")
+    events_sp = _update(car_events, state)
+    assert not events_sp.zp.has(EventNameZP.longitudinalEnableChime) and not events_sp.zp.has(EventNameZP.longitudinalDisableChime)
+
+
+def _update_silenced(car_events: CarSpecificEventsSP, silenced: bool, state: str = "notNeeded", setting_off: bool = False):
+  CS_SP = messaging.new_message('carStateSP').carStateSP
+  CS_SP.zoompilot.stockEcu = state
+  CS_SP.zoompilot.stockEcuOff = silenced
+  CS_SP.zoompilot.aebSettingOff = setting_off
+  return car_events.update(structs.CarState(), Events(), CS_SP)
+
+
+class TestStockEcuHandedBack:
+  """The stock ECU back in its default session (Mazda AEB on again) is said once, with a chime."""
+
+  def test_said_once_on_the_edge(self):
+    car_events = _car_events()
+    assert not _update_silenced(car_events, False).zp.has(EventNameZP.stockEcuHandedBack)
+    assert not _update_silenced(car_events, True, "ready").zp.has(EventNameZP.stockEcuHandedBack)
+    assert _update_silenced(car_events, False, "restoring").zp.has(EventNameZP.stockEcuHandedBack)
+    assert not _update_silenced(car_events, False, "restoring").zp.has(EventNameZP.stockEcuHandedBack)
+
+  def test_not_said_while_the_driver_has_aeb_off(self):
+    car_events = _car_events()
+    _update_silenced(car_events, True, "ready", setting_off=True)
+    assert not _update_silenced(car_events, False, "restoring", setting_off=True).zp.has(EventNameZP.stockEcuHandedBack)
+
+  def test_shape(self):
+    alert = EVENTS_ZP[EventNameZP.stockEcuHandedBack][ET.PERMANENT]
+    assert (alert.alert_text_1, alert.alert_text_2) == ("AEB on", "radar back to car")
+    assert alert.audible_alert == AudibleAlert.prompt
+
+
+class TestAlphaLongNextStop:
+  """RES registered as a request for alpha long is said once, with a soft chime, while driving."""
+
+  def update(self, car_events, requested, standstill=False):
+    CS_SP = messaging.new_message('carStateSP').carStateSP
+    CS_SP.zoompilot.alphaLongRequested = requested
+    CS = structs.CarState()
+    CS.standstill = standstill
+    return car_events.update(CS, Events(), CS_SP)
+
+  def test_said_once_per_request(self):
+    car_events = _car_events()
+    assert not self.update(car_events, False).zp.has(EventNameZP.alphaLongNextStop)
+    assert self.update(car_events, True).zp.has(EventNameZP.alphaLongNextStop)
+    assert not self.update(car_events, True).zp.has(EventNameZP.alphaLongNextStop)
+    assert not self.update(car_events, True, standstill=True).zp.has(EventNameZP.alphaLongNextStop)
+    assert not self.update(car_events, True).zp.has(EventNameZP.alphaLongNextStop)  # same request
+    self.update(car_events, False)
+    assert self.update(car_events, True).zp.has(EventNameZP.alphaLongNextStop)  # a new one
+
+  def test_pressed_at_a_stop_is_said_on_pulling_away(self):
+    car_events = _car_events()
+    assert not self.update(car_events, True, standstill=True).zp.has(EventNameZP.alphaLongNextStop)
+    assert self.update(car_events, True).zp.has(EventNameZP.alphaLongNextStop)
+
+  def test_shape(self):
+    alert = EVENTS_ZP[EventNameZP.alphaLongNextStop][ET.PERMANENT]
+    assert (alert.alert_text_1, alert.alert_text_2) == ("Alpha long", "next stop, 2 s")
+    assert alert.audible_alert == AudibleAlert.prompt
+
+
+class TestSoundOnce:
+  """An AEB message interrupted by another alert (the car's cruise engage chime, a gear change)
+  comes back silent, not with a second chime (route 00000133, 163.3 s and 271.2 s)."""
+
+  @staticmethod
+  def entry(event, name):
+    alert = copy.copy(EVENTS_ZP[event][ET.PERMANENT])
+    alert.alert_type = f"{name}/permanent"
+    return alert
+
+  def run(self, ours):
+    from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+    chime = self.entry(EventNameZP.longitudinalEnableChime, "longitudinalEnableChime")
+    am, sounds = AlertManager(), []
+    for frame in range(ours.duration - 5):
+      am.add_many(frame, [ours] if frame == 0 else [chime] if frame == 50 else [])
+      am.process_alerts(frame, set())
+      if am.current_alert.alert_text_1 == ours.alert_text_1:
+        sounds.append(am.current_alert.audible_alert)
+    return sounds
+
+  @pytest.mark.parametrize("event", ["stockEcuReady", "stockEcuHandedBack", "alphaLongNextStop"])
+  def test_back_silent_after_an_interruption(self, event):
+    sounds = self.run(self.entry(getattr(EventNameZP, event), event))
+    assert sounds[0] == AudibleAlert.prompt and sounds[-1] == AudibleAlert.none
+    assert len(sounds) < self.entry(getattr(EventNameZP, event), event).duration - 5  # it was interrupted
+
+  def test_other_alerts_keep_their_sound(self):
+    ours = self.entry(EventNameZP.stockEcuHandedBack, "notSoundOnce")
+    ours.sound_once = False
+    sounds = self.run(ours)
+    assert sounds[-1] == AudibleAlert.prompt
+
+
+class TestStockEcuTextFits:
+  """mici sizes the first line by length: 12 characters or fewer is one line at its largest font.
+  The no-entry's big line there is the action (mici swaps the two), so it must stay that short."""
+
+  def test_actions_are_one_big_line(self):
+    # STOCK_ECU_ALERT_TEXT, stockEcuInitializing and stockEcuReady carry upstream's wording as it is (merge 2026-11-30)
+    for event in (EventNameZP.stockEcuHandedBack, EventNameZP.alphaLongNextStop):
+      assert len(EVENTS_ZP[event][ET.PERMANENT].alert_text_1) <= 12
 class TestStockCruiseFailed:
   """A stop that went ahead on a failed hand-back leaves stock cruise blocked until ignition:
   the next session says so for as long as it runs."""

@@ -201,6 +201,17 @@ class UIStateZP:
       brand = self.CP.brand
     return brand
 
+  def mazda_auto_hold_available(self) -> bool:
+    """The Auto Hold setting: a CX-5 2022 (the manual platform selection while offroad, CarParams otherwise),
+    with or without alpha long. The car side checks it again at the next drive initialization."""
+    platform = ""
+    if self.is_offroad():
+      bundle = self.params.get("CarPlatformBundle")
+      platform = bundle.get("platform", "") if isinstance(bundle, dict) else ""
+    if not platform and self.CP is not None:
+      platform = self.CP.carFingerprint
+    return platform == "MAZDA_CX5_2022"
+
   def _enforce_usb_port(self) -> None:
     """ADB and Jetlink both need the comma's USB port: the link
     on turns ADB off, and the developer panels grey its toggle out. Here, not

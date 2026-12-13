@@ -103,6 +103,14 @@ class CardExt:
     fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)
     fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
+    # the camera's own TJA still on after openpilot's press-offs, on the brands that press it (Mazda)
+    CS_SP.zoompilot.cameraTjaStuck = bool(getattr(self.car_state, "camera_tja_stuck", False))
+    # the stock ECU's own functions off or not yet back (Mazda: AEB), for the UI's marker and "AEB on"
+    CS_SP.zoompilot.stockEcuOff = bool(getattr(self.controller, "stock_ecu_off", False))
+    # the driver's own setting has AEB off (Mazda: Smart Brake Support), for the same marker
+    CS_SP.zoompilot.aebSettingOff = bool(getattr(self.car_state, "aeb_setting_off", False))
+    # alpha long asked for and not yet taken over, for the "next stop" line
+    CS_SP.zoompilot.alphaLongRequested = bool(getattr(self.controller, "alpha_long_requested", False))
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
