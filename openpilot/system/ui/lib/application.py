@@ -220,6 +220,7 @@ class GuiApplication(GuiApplicationExt):
     self._target_fps: int = _DEFAULT_FPS
     self._frame = 0
     self._window_close_requested = False
+    self._restart_requested = False
     self._nav_stack: list[Widget] = []
     self._nav_stack_ticks: list[Callable[[], None]] = []
     self._nav_stack_widgets_to_render = 1 if self.big_ui() else 2
@@ -266,6 +267,10 @@ class GuiApplication(GuiApplicationExt):
 
   def request_close(self):
     self._window_close_requested = True
+
+  def request_restart(self):
+    self._restart_requested = True
+    self.request_close()
 
   def init_window(self, title: str, fps: int = _DEFAULT_FPS):
     with self._startup_profile_context():
@@ -662,6 +667,10 @@ class GuiApplication(GuiApplicationExt):
           self._output_render_profile()
     except KeyboardInterrupt:
       pass
+
+    if self._restart_requested:
+      self.close()
+      raise SystemExit(os.EX_TEMPFAIL)
 
   def font(self, font_weight: FontWeight = FontWeight.NORMAL) -> rl.Font:
     return self._fonts[font_weight]

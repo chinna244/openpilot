@@ -33,3 +33,26 @@ class TestHasSpeedLimitCapability(OpenpilotTestCase):
     assert self._caps("honda")["has_speed_limit"] is False
     assert self._caps("hyundai")["has_speed_limit"] is False
     assert self._caps("hyundai", int(HyundaiFlagsSP.SPEED_LIMIT_AVAILABLE))["has_speed_limit"] is True
+
+
+class TestMazdaCx52022Capability(OpenpilotTestCase):
+  @staticmethod
+  def _caps(fingerprint="", bundle=None):
+    params = Params()
+    params.put("CarParamsPersistent", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint).to_bytes(), block=True)
+    params.put("CarParamsSPPersistent", custom.CarParamsSP.new_message().to_bytes(), block=True)
+    if bundle is None:
+      params.remove("CarPlatformBundle")
+    else:
+      params.put("CarPlatformBundle", bundle, block=True)
+    return generate_capabilities(params)
+
+  def test_is_a_car_field(self):
+    assert "mazda_cx5_2022" in CAR_CAPABILITY_FIELDS
+
+  def test_cx5_2022_only(self):
+    assert self._caps("MAZDA_CX5_2022")["mazda_cx5_2022"] is True
+    assert self._caps("MAZDA_CX9_2021")["mazda_cx5_2022"] is False
+    # the manual selection comes first, as on the device
+    assert self._caps("MAZDA_CX9_2021", {"brand": "mazda", "platform": "MAZDA_CX5_2022"})["mazda_cx5_2022"] is True
+    assert self._caps("MAZDA_CX5_2022", {"brand": "mazda", "platform": "MAZDA_CX9_2021"})["mazda_cx5_2022"] is False

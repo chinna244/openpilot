@@ -21,6 +21,7 @@ def _make_wm(mocker: Mocker, connections=None):
   wm._conn_monitor = mocker.MagicMock()
   wm._connections = dict(connections or {})
   wm._wifi_state = WifiState()
+  wm._tethering_mode = None
   wm._user_epoch = 0
   wm._callback_queue = []
   wm._need_auth = []

@@ -1,6 +1,7 @@
 from openpilot.selfdrive.ui.mici.layouts.settings.network import EsimNetworkButton, WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.esim_ui import EsimUI
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
+from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -16,6 +17,7 @@ class NetworkLayoutMici(NavScroller):
 
     self._wifi_manager = WifiManager()
     self._wifi_manager.set_active(False)
+    phone_bridge.start(self._wifi_manager)  # hotspot / metered changes from the phone settings app
     self._wifi_ui = WifiUIMici(self._wifi_manager)
 
     self._wifi_manager.add_callbacks(
@@ -48,6 +50,17 @@ class NetworkLayoutMici(NavScroller):
     txt_tethering = gui_app.texture("icons_mici/settings/network/tethering.png", 64, 54)
     self._tethering_password_btn = BigButton("tethering password", "", txt_tethering)
     self._tethering_password_btn.set_click_callback(tethering_password_clicked)
+
+    self._tethering_auto_btn = BigParamControl("auto hotspot", "SettingsWebHotspotAuto",
+                                               description="Hotspot turns on while driving or when the Jetson is woken, and off 10 min after.")
+
+    # ******** Hotspot band ********
+    def tethering_band_callback(value: str):
+      self._tethering_band_btn.set_enabled(False)
+      self._wifi_manager.set_tethering_band('a' if value == "5 GHz" else 'bg')
+
+    self._tethering_band_btn = BigMultiToggle("hotspot band", ["2.4 GHz", "5 GHz"], select_callback=tethering_band_callback,
+                                              description="2.4 GHz works with every device and reaches further. 5 GHz is faster.")
 
     # ******** Network Metered ********
     def network_metered_callback(value: str):
@@ -96,7 +109,9 @@ class NetworkLayoutMici(NavScroller):
       self._esim_button,
       self._network_metered_btn,
       self._tethering_toggle_btn,
+      self._tethering_auto_btn,
       self._tethering_password_btn,
+      self._tethering_band_btn,
       # /* Advanced settings
       self._roaming_btn,
       self._apn_btn,
@@ -116,6 +131,7 @@ class NetworkLayoutMici(NavScroller):
   def show_event(self):
     super().show_event()
     self._wifi_manager.set_active(True)
+    self._tethering_auto_btn.refresh()  # may have been changed from the phone
 
     # Process wifi and esim callbacks while at any point in the nav stack
     gui_app.add_nav_stack_tick(self._wifi_manager.process_callbacks)
@@ -146,8 +162,11 @@ class NetworkLayoutMici(NavScroller):
     # TODO: use real signals (like activated/settings changed, etc.) to speed up re-enabling buttons
     self._tethering_toggle_btn.set_enabled(True)
     self._tethering_password_btn.set_enabled(True)
-    self._network_metered_btn.set_enabled(lambda: not tethering_active and bool(self._wifi_manager.ipv4_address))
+    tethering_on_station = self._wifi_manager.tethering_on_station()
+    self._network_metered_btn.set_enabled(lambda: not tethering_on_station and bool(self._wifi_manager.ipv4_address))
     self._tethering_toggle_btn.set_checked(tethering_active)
+    self._tethering_band_btn.set_enabled(True)
+    self._tethering_band_btn.set_value("5 GHz" if self._wifi_manager.tethering_band == 'a' else "2.4 GHz")
 
     # Update network metered
     self._network_metered_btn.set_value(

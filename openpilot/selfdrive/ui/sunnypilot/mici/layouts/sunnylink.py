@@ -220,7 +220,7 @@ class SunnylinkLayoutMici(NavScroller):
         self._restore_in_progress = False
         gui_app.push_widget(BigConfirmationDialog(
           title="slide to restart", icon=gui_app.texture("icons_mici/settings/device/reboot.png", 64, 64),
-          confirm_callback=lambda: gui_app.request_close()))
+          confirm_callback=gui_app.request_restart))
 
     else:
       can_enable = self._sunnylink_enabled and not ui_state.is_onroad()

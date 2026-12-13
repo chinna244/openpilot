@@ -23,6 +23,21 @@ sections:
     widget: toggle
     blocked: true
     title: Enable SSH
+  - key: TailscaleEnabled
+    widget: toggle
+    blocked: true
+    title: Enable Tailscale
+    description: Remote SSH from anywhere through your own Tailscale account, while parked. Turn it on and log in on the
+      device under Developer > tailscale.
+    visibility:
+    - {type: capability, field: device_type, equals: mici}
+  - key: TailscaleSummary
+    widget: info
+    blocked: true
+    title: Tailscale Status
+    visibility:
+    - {type: capability, field: device_type, equals: mici}
+    - {type: param, key: TailscaleEnabled, equals: true}
   - key: JoystickDebugMode
     widget: toggle
     title: Joystick Debug Mode

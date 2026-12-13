@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 from opendbc.car.structs import car
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.widgets.tailscale import TailscaleButton
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -31,6 +32,10 @@ class DeveloperLayoutMiciSP(DeveloperLayoutMici):
     self._adb_toggle.set_enabled(lambda: ui_state.is_offroad() and not ui_state.adb_blocked)
     # the alpha switch lives in the alpha longitudinal panel
     self._scroller.items.remove(self._alpha_long_toggle)
+    # tailscale sits after ssh keys
+    self._scroller.add_widget(TailscaleButton())
+    items = self._scroller.items
+    items.insert(items.index(self._ssh_keys_btn) + 1, items.pop())
 
     # Mazda EPS back up / flash / restore (sunnypilot/system/eps_flash); epsflashd runs offroad only, and the page holds
     # the device offroad while it is open
