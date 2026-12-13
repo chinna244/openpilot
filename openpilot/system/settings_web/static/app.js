@@ -1330,6 +1330,7 @@ function cloudView(svc) {
       }
     } else {
       rows.push(infoRow("Upload while driving", x.onroad_uploads ? "On" : "Off"));
+      rows.push(infoRow("Upload status", x.upload_status));
     }
     if (c.login && c.login[svc]) { const lo = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--red)" }, `Remove ${name} login`)));
       lo.addEventListener("click", () => confirmSheet(`Remove ${name} login?`, "Cloud drives stop showing until you paste it again.", "Remove", async () => { await api("/api/cloud", { action: "token", service: svc, token: "" }).catch(() => {}); refreshCloud(); loadRemote(); }));

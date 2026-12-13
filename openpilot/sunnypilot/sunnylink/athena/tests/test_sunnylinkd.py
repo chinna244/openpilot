@@ -41,6 +41,7 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       "KonikUploadsEnabled": "1",
       "KonikDongleId": "attacker",
       "KonikUploadStatus": "fake success",
+      "CommaUploadStatus": "fake success",
       "KonikUploadControl": "fake requests",
       "KonikCurrentUpload": "fake progress",
       "KonikConnectionStatus": "fake connection",
@@ -49,6 +50,8 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
 
     sunnylinkd.saveParams(blocked_params)
 
+    assert len(self.saved_params) == 0
+    sunnylinkd.saveParams({"CommaUploadStatus": base64.b64encode(b"fake success").decode()})
     assert len(self.saved_params) == 0
 
   def test_secret_params_not_readable_or_writable(self):

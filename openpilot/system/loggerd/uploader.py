@@ -210,10 +210,16 @@ class Uploader:
     return success
 
 
+  def status(self, status: str) -> None:
+    if self.params.get("CommaUploadStatus") != status:
+      self.params.put("CommaUploadStatus", status, block=True)
+
   def step(self, network_type: int, metered: bool) -> bool | None:
     d = self.next_file_to_upload(metered)
     if d is None:
+      self.status("uploads up to date")
       return None
+    self.status("uploading to comma")
 
     name, key, fn = d
 
@@ -251,6 +257,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     offroad = params.get_bool("IsOffroad")
     network_type = sm['deviceState'].networkType if not force_wifi else NetworkType.wifi
     if network_type == NetworkType.none:
+      uploader.status("waiting for network")
       if allow_sleep:
         time.sleep(60 if offroad else 5)
       continue
@@ -261,6 +268,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     elif success:
       backoff = 0.1
     else:
+      uploader.status("upload failed; will retry")
       cloudlog.info("upload backoff %r", backoff)
       backoff = min(backoff*2, 120)
     if allow_sleep:
