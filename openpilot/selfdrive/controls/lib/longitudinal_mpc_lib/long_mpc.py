@@ -81,6 +81,22 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
   else:
     raise NotImplementedError("Longitudinal personality not supported")
 
+# City following: up to 25 mph the time gap is CITY_T_FOLLOW_FACTOR of the personality's (1.0 s on aggressive), back to the
+# full gap by 35 mph; STOP_DISTANCE is unchanged. Routes 00000184-0000019c and 00000008-00000014 at 20-30 mph: the driver
+# followed at 1.66 s (median), alpha long at 2.15 s. Closed-loop MPC on 36 logged city stretches: 1.92 -> 1.77 s; a lead
+# braking at -3.5 to a stop left 1.2 -> 1.1 m. Set Speed Assist lifts the model toward this MPC's answer while following.
+CITY_T_FOLLOW_BP = [11.2, 15.6]  # m/s, 25 to 35 mph
+CITY_T_FOLLOW_FACTOR = 0.8
+
+def get_city_T_FOLLOW(t_follow, v_ego):
+  return t_follow * float(np.interp(v_ego, CITY_T_FOLLOW_BP, [CITY_T_FOLLOW_FACTOR, 1.]))
+
+def get_fork_T_FOLLOW(personality, v_ego, stock_t_follow=None):
+  """fork: the city gap, or zoompilot's stock gap (stock_gap.py, where the car reports dash bars) when that is shorter:
+  the owner's choice 2026-12-13, less gap in town. The stock gap's longer settings (1.28-2.25 s) never widen it."""
+  city = get_city_T_FOLLOW(get_T_FOLLOW(personality), v_ego)
+  return city if stock_t_follow is None else min(stock_t_follow, city)
+
 def get_stopped_equivalence_factor(v_lead, brake=COMFORT_BRAKE):
   return (v_lead**2) / (2 * brake)
 
@@ -264,9 +280,10 @@ class LongitudinalMpc:
     for i in range(N):
       self.solver.cost_set(i, 'Zl', Zl)
 
-  def set_weights(self, prev_accel_constraint=True, personality=log.LongitudinalPersonality.standard):
+  def set_weights(self, prev_accel_constraint=True, personality=log.LongitudinalPersonality.standard, stop_jerk_scale=1.0):
     jerk_factor = get_jerk_factor(personality)
     a_change_cost = A_CHANGE_COST if prev_accel_constraint else 0
+    a_change_cost *= stop_jerk_scale if stop_jerk_scale in (0.32, 0.8) else 1.0  # Vision Force Stop, as StarPilot
     cost_weights = [X_EGO_OBSTACLE_COST, X_EGO_COST, V_EGO_COST, A_EGO_COST, jerk_factor * a_change_cost, jerk_factor * J_EGO_COST]
     constraint_cost_weights = [LIMIT_COST, LIMIT_COST, LIMIT_COST, DANGER_ZONE_COST]
     self.set_cost_weights(cost_weights, constraint_cost_weights)
@@ -330,9 +347,10 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None, stop_bonus=(0.0, 0.0)):
-    if t_follow is None:
-      t_follow = get_T_FOLLOW(personality)
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None, stop_bonus=(0.0, 0.0),
+             stop_line_m=None):
+    # fork: the city follow gap, or zoompilot's stock gap (t_follow, from the dash bars) where that is shorter
+    t_follow = get_fork_T_FOLLOW(personality, self.x0[1], t_follow)
 
     lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
     lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
@@ -346,6 +364,12 @@ class LongitudinalMpc:
 
     x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]
+    # Vision Force Stop's stop line, as StarPilot adds it: a standing obstacle with the standing distance added back
+    if stop_line_m is not None and np.isfinite(stop_line_m) and 0.0 <= stop_line_m <= 500.0:
+      stop_obstacle = stop_line_m + STOP_DISTANCE
+      if stop_obstacle < np.min(x_obstacles[0]):
+        self.source = LongitudinalPlanSource.cruise
+      x_obstacles = np.column_stack((x_obstacles, np.full(N + 1, stop_obstacle)))
 
     self.yref[:,:] = 0.0
     for i in range(N):
