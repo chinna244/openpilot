@@ -17,6 +17,8 @@ from openpilot.common.realtime import Ratekeeper, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.sunnypilot.mapd.live_map_data.osm_map_data import OsmMapData
+from openpilot.sunnypilot.mapd.live_map_data import turn_map
+from openpilot.sunnypilot.mapd import card_download
 from openpilot.common.hardware.hw import Paths
 from openpilot.sunnypilot.mapd import MAPD_PATH
 from openpilot.sunnypilot.mapd.mapd_installer import VERSION, update_installed_version
@@ -140,6 +142,11 @@ def main_thread():
     pass
   except PermissionError:
     cloudlog.exception(f"mapd: failed to make {Paths.mapd_root()}")
+
+  # the pre-turn map, per raw GPS fix (10 Hz; this loop is 1 Hz)
+  turn_map.start(f"{Paths.mapd_root()}/offline")
+  # card map state files from the owner's server, any time, Wi-Fi or cellular (card_download.py)
+  card_download.start()
 
   while True:
     show_alert = bool(get_files_for_cleanup() and params.get_bool("OsmLocal"))
