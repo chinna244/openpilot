@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import gzip
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -1691,6 +1692,109 @@ def cardmaps_state() -> dict:
           "offroad": parked(), "near_km": CD.NEAR_KM}
 
 
+# ---------- EPS firmware (Mazda): the developer page's flasher (sunnypilot/system/eps_flash), from Steering ----------
+# The phone only does what the C4's own page does: it writes EpsFlashCommand, shows EpsFlashStatus through eps_flash/view.py
+# (the same card text, steps and buttons), and while the page is open its poll holds the C4 offroad (EpsFlashPage, the
+# heartbeat hardwared honours while fresh, 3 s). A running session holds the C4 offroad by itself (EpsFlashSession), so a
+# phone that sleeps or drops mid-flash changes nothing on the car.
+EPS_COMMAND, EPS_STATUS, EPS_PAGE, EPS_LOCK = "EpsFlashCommand", "EpsFlashStatus", "EpsFlashPage", "EpsFlashLock"
+EPS_PAGE_GAP_S = 10.0   # a poll after a longer gap is a new opening: the flasher reads the EPS again, as on the C4
+EPS_FRESH_S = 3.0       # a page polled within this is open (hardwared's own heartbeat window)
+EPS_HOLD_MAX_S = 30 * 60  # as the C4's page (its screen timeout): an open page holds the C4 offroad this long, from the last job
+_eps_ids = itertools.count(int(time.monotonic() * 1000))
+_eps: dict = {"pages": {}}  # client id -> {"first": opening (or the last busy poll), "last": its last poll, "held": bool}
+
+
+def _eps_mazda() -> bool:
+  try:
+    from opendbc.car.structs import car as car_capnp
+    raw = params.get("CarParamsPersistent")
+    if raw:
+      with car_capnp.CarParams.from_bytes(raw) as cp:
+        return cp.brand == "mazda"
+  except Exception:
+    pass
+  return False
+
+
+def _eps_may_hold() -> bool:
+  """As the C4's page: offroad, or the car stopped in park (opening the page then takes the C4 offroad)."""
+  if params.get_bool("IsOffroad"):
+    return True
+  lv = APP.live if APP else None
+  return bool(lv) and time.monotonic() - lv["t"] < 2.0 and lv["speed"] < 0.1 and lv["gear"] == "park" and not lv["enabled"]
+
+
+def _eps_open(now: float) -> set:
+  """the pages that hold the C4 right now"""
+  return {c for c, r in _eps["pages"].items() if r["held"] and now - r["last"] < EPS_FRESH_S}
+
+
+def _eps_command(cmd: str) -> None:
+  params.put(EPS_COMMAND, {"cmd": cmd, "id": next(_eps_ids)})
+
+
+def _eps_status() -> dict | None:
+  st = params.get(EPS_STATUS)
+  return st if isinstance(st, dict) else None
+
+
+def epsflash_state(page: str | None = None) -> dict:
+  """page: the polling page's client id (the app's GET ?page=<id>); it holds the C4 offroad while it polls."""
+  from openpilot.sunnypilot.system.eps_flash import view
+  mazda = _eps_mazda()
+  now = time.monotonic()
+  st = _eps_status()
+  held = False
+  if page and mazda and _eps_may_hold():
+    rec = _eps["pages"].get(page)
+    if rec is None or now - rec["last"] > EPS_PAGE_GAP_S:   # a new opening
+      rec = _eps["pages"][page] = {"first": now, "last": now, "held": False}
+      _eps_command("identify")        # the page reads the EPS by itself; there is no read button
+    if view.busy(st):
+      rec["first"] = now              # a backup can outlast the limit: counted from the end of the job, as on the C4
+    # past the limit the page stays known (so polling on does not restart it) but holds nothing; reopening restarts it
+    rec["last"], rec["held"] = now, now - rec["first"] < EPS_HOLD_MAX_S
+    if rec["held"]:
+      params.put(EPS_PAGE, now)
+      held = True
+  elif page and page in _eps["pages"]:
+    _eps["pages"][page].update(last=now, held=False)   # this poll could not hold: the page's earlier hold no longer counts
+  opened = min((r["first"] for r in _eps["pages"].values()), default=now)
+  title, line = view.status(st, view.stale(st, now, opened))
+  return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold(), "title": title, "line": line, "busy": view.busy(st),
+          "firmware": view.firmware(st or {}), "steps": view.steps(st), "lock": params.get_bool(EPS_LOCK),
+          "buttons": [{"action": a, "enabled": en, "title": view.TITLES[a], "slider": view.SLIDER.get(a)} for a, en in view.buttons(st)],
+          "log": view.log_lines(st), "log_path": view.log_path_short((st or {}).get("log"))}
+
+
+def epsflash_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.system.eps_flash import view
+  a, page = body.get("action"), str(body.get("page") or "")
+  now = time.monotonic()
+  if a == "leave":                     # this page closed: the C4 goes back at once unless another page still holds it
+    _eps["pages"].pop(page, None)
+    if not _eps_open(now):
+      params.remove(EPS_PAGE)
+    return True, ""
+  if not _eps_mazda():
+    return False, "EPS firmware is for a Mazda"
+  if a not in view.ACTIONS or a == "log":
+    return False, "Unknown action"
+  st = _eps_status()
+  allowed = dict(view.buttons(st))
+  if not allowed.get(a):                # the same buttons, enabled by the same gates, as the C4's page shows right now
+    return False, "Not available right now"
+  # only from an open page that holds the C4 right now, on a live flasher status: never a request left from another time
+  # (a stopped job is always allowed to stop)
+  if a != "stop" and (page not in _eps_open(now) or not _eps_may_hold() or view.stale(st, now, now)):
+    return False, "Open the EPS page with the car parked"
+  if a in view.SLIDER and body.get("confirm") != a:
+    return False, "Confirm by holding the button"
+  _eps_command(a)
+  return True, {"stop": "Stopping", "backup": "Backup started"}.get(a, "Started")
+
+
 def _card_json_param(key: str) -> list:
   try:
     v = json.loads(params.get(key) or "[]")
@@ -2322,6 +2426,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, models_state())
       if path == "/api/cardmaps":
         return self._json(HTTPStatus.OK, cardmaps_state())
+      if path == "/api/epsflash":
+        # the hold and the EPS read only for the app itself (X-C4), never a link
+        pg = parse_qs(urlsplit(self.path).query).get("page", [""])[0] if self.headers.get("X-C4") == "1" else ""
+        return self._json(HTTPStatus.OK, epsflash_state(page=pg[:40] or None))
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/jetlink":
@@ -2475,6 +2583,10 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/api/cardmaps":
       with _write_lock:
         ok, msg = cardmaps_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path == "/api/epsflash":
+      with _write_lock:
+        ok, msg = epsflash_action(body)
       return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
     if path == "/api/maps":
       with _write_lock:

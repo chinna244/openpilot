@@ -591,6 +591,7 @@ function openPanel(panel, route) {
     const b = sectionBlock(s, [], panel.label, ro || !!s.attestation_required); v.append(b.el); fns.push(...b.fns);
   }
   if (ro) v.append(h("div", { class: "foot" }, "This page is view-only on the phone."));
+  if (panel.id === "steering") epsRow(v);
   pushView(v, fns, route);
 }
 function openVehicle(brand, data, route) {
@@ -1733,6 +1734,80 @@ function cardMapsView() {
   if (pushView(v, [], "#/d/cardmaps")) loop();
 }
 
+// Steering › EPS Firmware (Mazda): the C4's developer page (sunnypilot/system/eps_flash) on the phone. The C4's flasher does the work
+// and decides what is allowed (the same card text, steps and buttons as its page); while this page is open its poll holds the C4
+// offroad. A running backup or flash holds the C4 offroad by itself, so the phone may sleep or drop meanwhile.
+function holdSheet(label, onDone) { // an erase's one confirmation, as the C4's red slider: press and hold 2 s (a tap or a key never does it)
+  const HOLD_MS = 2000;
+  const fill = h("i", { style: "position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,69,58,.35)" });
+  const b = h("button", { class: "row tap", style: "position:relative;overflow:hidden;justify-content:center;color:var(--red);font-weight:600;touch-action:none;user-select:none;-webkit-user-select:none" },
+    fill, h("span", { style: "position:relative" }, label));
+  let timer = null, start = 0, raf = 0;
+  const stop = () => { clearTimeout(timer); timer = null; cancelAnimationFrame(raf); fill.style.width = "0"; };
+  const tick = () => { fill.style.width = `${Math.min(100, (performance.now() - start) / HOLD_MS * 100)}%`; if (timer) raf = requestAnimationFrame(tick); };
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); start = performance.now(); timer = setTimeout(() => { stop(); closeSheet(); onDone(); }, HOLD_MS); tick(); });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, stop);
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+  openSheet(h("div", {}, h("div", { class: "stitle", style: "color:var(--red)" }, label),
+    h("div", { class: "sdesc" }, "This erases and rewrites the steering ECU. Keep the ignition on and the charger connected until it finishes. Press and hold to confirm."),
+    h("div", { class: "card" }, b)));
+}
+function epsFlashView() {
+  const v = makeView("EPS Firmware", "Settings"); v.append(h("h1", {}, "EPS Firmware"));
+  const hero = h("div", { class: "hero" }), body = h("div", {}); v.append(hero, body);
+  let c = null, sig = "";
+  const pid = Math.random().toString(36).slice(2, 12); // this page's hold (another phone's page keeps its own)
+  const load = async () => { try { c = await api(`/api/epsflash?page=${pid}`); render(); } catch (e) { if (!c) hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  const act = async (b) => { try { const r = await api("/api/epsflash", { ...b, page: pid }); if (r.message) toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } sig = ""; load(); };
+  function logSheet() {
+    openSheet(h("div", {}, h("div", { class: "stitle" }, "Last operation"),
+      h("div", { class: "card" }, ...(c.log.length ? c.log : ["No log yet"]).map((l) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "desc" }, l))))),
+      c.log_path ? h("div", { class: "sdesc" }, `Full log on the C4: ${c.log_path}`) : null));
+  }
+  function render() {
+    const s2 = JSON.stringify(c); if (s2 === sig) return; sig = s2;
+    const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#0a84ff,#5e5ce6)", html: ICONS.steering }),
+      h("div", { class: "htitle" }, c.title || "EPS"), h("div", { class: "hsub" }, c.line || "")];
+    if (!c.mazda) kids.push(h("div", { class: "hmeta" }, "EPS firmware is for a Mazda."));
+    else if (c.lock) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "Steering stays off until the EPS firmware is finished or restored."));
+    if (c.mazda && !c.held) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, c.may_hold ? "Connecting to the flasher…" : "Stop the car and put it in park to use this page."));
+    else if (c.held && !c.busy) kids.push(h("div", { class: "hmeta" }, "The C4 stays offroad while this page is open."));
+    hero.replaceChildren(...kids);
+    const parts = [];
+    if (c.steps && c.steps.length) {
+      parts.push(h("div", { class: "group-title" }, "Progress"), h("div", { class: "card" }, ...c.steps.map(([label, mark, st]) =>
+        h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title", style: st === "fail" ? "color:var(--red)" : st === "done" ? "opacity:.55" : "" }, label)),
+          h("div", { class: "val", style: st === "fail" ? "color:var(--red)" : "" }, mark)))));
+    }
+    const btns = (c.buttons || []).map((b) => {
+      const danger = !!b.slider;
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: `color:${danger ? "var(--red)" : "var(--accent)"}` }, b.title.charAt(0).toUpperCase() + b.title.slice(1))));
+      r.disabled = b.action !== "log" && (!b.enabled || (!c.held && b.action !== "stop"));
+      r.addEventListener("click", () => {
+        if (b.action === "log") return logSheet();
+        if (b.slider) return holdSheet(`Hold to ${b.title}`, () => act({ action: b.action, confirm: b.action }));
+        if (b.action === "stop") return confirmSheet("Stop?", "The flasher stops at the next safe point.", "Stop", () => act({ action: "stop" }));
+        act({ action: b.action });
+      });
+      return r;
+    });
+    if (btns.length) parts.push(h("div", { class: "group-title" }, "Actions"), h("div", { class: "card" }, ...btns));
+    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 35 min, engine running or a charger on). Install, update and restore rewrite it: engine off, charger on, and the car must not be driven until it finishes. Greyed actions say why on the card above."));
+    body.replaceChildren(...parts);
+  }
+  const loop = async () => { if (!v.isConnected) { api("/api/epsflash", { action: "leave", page: pid }).catch(() => {}); return; } if (!document.hidden) await load(); setTimeout(loop, 1000); };
+  if (pushView(v, [], "#/d/epsflash")) loop();
+}
+function epsRow(v) { // Steering: the EPS Firmware row, on a Mazda
+  const card = h("div", { class: "card" }), title = h("div", { class: "group-title" }, "EPS Firmware");
+  title.style.display = card.style.display = "none"; v.append(title, card);
+  api("/api/epsflash").then((c) => {
+    if (!c.mazda) return;
+    const n = navRowEl(ICONS.steering, "#5e5ce6", "EPS Firmware", epsFlashView); n.sub.textContent = [c.title, c.line].filter(Boolean).join(" · ");
+    card.append(n.r); title.style.display = card.style.display = "";
+  }).catch(() => {});
+}
+
 const JET_WAKE_SECS = 90;  // a sleeping Jetson connects in about a minute; longer means it never answered
 function jetlinkView() {
   const v = makeView("Jetlink", "Settings"); v.append(h("h1", {}, "Jetlink"));
@@ -2608,6 +2683,7 @@ function openLink(hash) {
   if (hash === "#/d/logs") return logsView();
   if (hash === "#/d/battery") return batteryView();
   if (hash === "#/d/cardmaps") return cardMapsView();
+  if (hash === "#/d/epsflash") return epsFlashView();
   if (hash === "#/d/notify") return notifyView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
@@ -2695,7 +2771,7 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView }[m[2]] || logsView)();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
