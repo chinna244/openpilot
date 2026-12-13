@@ -3,7 +3,8 @@ from unittest import mock
 import pytest
 
 from openpilot.cereal import custom
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
+from openpilot.cereal import log
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE, get_fork_T_FOLLOW
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
 from openpilot.sunnypilot.selfdrive.controls.lib import radar_stop, stock_follow, stock_gap
 import openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner as planner_sp
@@ -85,8 +86,11 @@ class TestStockFollowPlanner:
   @pytest.mark.parametrize('bars', (1, 2, 3, 4))
   @pytest.mark.parametrize('speed', (10., 25.))
   def test_steady_follow_matches_stock_gap(self, bars, speed):
-    # the stock cruise's gap, on its own stop distance, behind a lead both sensors agree on
-    expected = stock_follow.STOCK_STOP_DISTANCE['mazda'] + stock_follow.stock_t_follow('mazda', bars, speed) * speed
+    # the stock cruise's gap, on its own stop distance, behind a lead both sensors agree on; fork: never longer than
+    # the city gap on the solver's STOP_DISTANCE (get_fork_T_FOLLOW, the owner's choice 2026-12-13)
+    city = get_fork_T_FOLLOW(log.LongitudinalPersonality.aggressive, speed)
+    expected = min(stock_follow.STOCK_STOP_DISTANCE['mazda'] + stock_follow.stock_t_follow('mazda', bars, speed) * speed,
+                   STOP_DISTANCE + city * speed)
     assert steady_follow(bars, speed)[-1, 6] == pytest.approx(expected, abs=0.25)
 
   @pytest.mark.parametrize('kwargs', [
@@ -95,7 +99,8 @@ class TestStockFollowPlanner:
   ], ids=['camera only', 'radar farther than the camera'])
   def test_solver_stop_distance_otherwise(self, kwargs):
     # without agreement the gap keeps the solver's STOP_DISTANCE, the buffer against a wrong radar match
-    expected = STOP_DISTANCE + stock_follow.stock_t_follow('mazda', 2, 25.) * 25.
+    # fork: at the shorter of the stock gap and the city gap (the maneuver runs aggressive: 1.25 s at 25 m/s)
+    expected = STOP_DISTANCE + get_fork_T_FOLLOW(log.LongitudinalPersonality.aggressive, 25., stock_follow.stock_t_follow('mazda', 2, 25.)) * 25.
     assert steady_follow(2, 25., **kwargs)[-1, 6] == pytest.approx(expected, abs=0.25)
 
   def test_unmeasured_brand_keeps_its_personality(self):
@@ -127,7 +132,8 @@ class TestStockFollowPlanner:
 class TestRadarStop:
   def test_agreed_lead_stops_at_the_stock_distance_from_creep(self):
     assert run_maneuver(**CREEP_TO_STOP)[-1, 6] == pytest.approx(stock_follow.STOCK_STOP_DISTANCE['mazda'], abs=0.1)
-    assert run_maneuver(radar=False, **CREEP_TO_STOP)[-1, 6] == pytest.approx(STOP_DISTANCE, abs=0.1)
+    # fork: 5.89 m camera-only, as develop's own stop shaping ends it (develop: 5.887 m)
+    assert run_maneuver(radar=False, **CREEP_TO_STOP)[-1, 6] == pytest.approx(STOP_DISTANCE, abs=0.15)
 
   @pytest.mark.parametrize('radar', [True, lambda t: t > 5.], ids=['matched', 'matched late'])
   @pytest.mark.parametrize('scenario', [STOP_BEHIND_LEAD, STOPPED_CAR], ids=['lead brakes to a stop', 'stopped car'])
@@ -138,7 +144,8 @@ class TestRadarStop:
     above = logs[:, 3] >= radar_stop.ROLL_IN_SPEED
     assert logs[above, 6] == pytest.approx(upstream[above, 6], abs=0.01)
     # then it rolls in to the closer stop, never off a standstill
-    assert stock_follow.STOCK_STOP_DISTANCE['mazda'] <= logs[-1, 6] < upstream[-1, 6] - 0.4
+    # fork: our firm stop already aims 4 m behind a lead (upstream's 6 m stop ends at 4.59 m here), so the room adds less
+    assert stock_follow.STOCK_STOP_DISTANCE['mazda'] <= logs[-1, 6] < upstream[-1, 6] - 0.3
     assert not ((logs[1:, 3] > 0.05) & (logs[:-1, 3] < 0.01)).any()
 
   @pytest.mark.parametrize('kwargs', [

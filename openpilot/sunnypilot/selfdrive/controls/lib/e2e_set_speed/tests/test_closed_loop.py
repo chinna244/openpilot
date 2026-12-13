@@ -6,8 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 Closed loop against a model fitted from our experimental-mode logs: it pulls toward its own
 pace at about -0.02 m/s^2 per m/s (43 ACC set-speed steps, tau ~50 s), with a 0.5 s actuator lag.
-The upper bound is upstream's cruise candidate, as in the planner with no lead, and the floor closes
-on the set speed at the approach pace.
+The upper bound is upstream's cruise candidate, as in the planner with no lead.
 """
 import numpy as np
 import pytest
@@ -17,9 +16,11 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL as DT
 from openpilot.selfdrive.controls.lib.longitudinal_planner import get_cruise_accel
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel, approach_ceiling
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import LIFT_FALL, RISE_JERK, E2ESetSpeedController
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed import controller as c
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_ceiling
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import ENGAGED, build_sm, plan_ramp
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import op_long_cruise_jerk
 
 V_PREF = 20.  # m/s, the model's own pace
 V_CRUISE = V_PREF + 6 * CV.MPH_TO_MS  # set 6 mph above it, the median gap in the logs
@@ -31,7 +32,7 @@ WANDER = ((0.065, 7.), (0.065, 13.), (0.065, 29.))  # (m/s^2, period s)
 
 
 def simulate(enabled, seconds=60., tau=50., brake_at=None, coast_at=None, plan_drop=4., v0=V_PREF, wander=False):
-  """Rows of (t, v_ego, a_model, e2e candidate, planner output). brake_at: the model brakes at -0.5 from then on.
+  """Rows of (t, v_ego, a_model, e2e candidate). brake_at: the model brakes at -0.5 from then on.
   coast_at: from then on the model eases off gently, inside the gain's band, toward a stop its plan
   shows plan_drop m/s under the current speed at the end of the horizon. wander: add WANDER."""
   ctl = E2ESetSpeedController(params=FakeParams(ExperimentalModeSetSpeed=enabled), dt=DT)
@@ -48,8 +49,9 @@ def simulate(enabled, seconds=60., tau=50., brake_at=None, coast_at=None, plan_d
     if coast_at is not None and t >= coast_at:
       a_model = -0.05
       plan_v = plan_ramp(v, plan_drop)
-    # the host passes last frame's cruise candidate at the approach pace, then builds this frame's
-    e2e = ctl.update(build_sm(v, plan_v=plan_v), a_model, min(a_cruise, approach_accel(v, V_CRUISE, STANDARD)), **ENGAGED)
+    # the host passes last frame's cruise candidate, then builds this frame's
+    # the planner passes its cruise target (output_v_target), which the floor approaches over TAU
+    e2e = ctl.update(build_sm(v, plan_v=plan_v), a_model, a_cruise, **ENGAGED, v_cruise=V_CRUISE)
     a_cruise = get_cruise_accel(V_CRUISE, v, a_cruise, out, DT)
     out = min(e2e, a_cruise)
     a_act += DT / ACTUATOR_TAU * (out - a_act)
@@ -80,9 +82,9 @@ def test_added_jerk_bounded():
   # the model never brakes in this run, so the lift never takes the gain's faster drop
   log = simulate(True)
   lift = log[:, 3] - log[:, 2]
-  assert -LIFT_FALL - 1e-6 <= (np.diff(lift) / DT).min() and lift.min() >= 0.
-  # the model's acceleration only falls as the car gains speed, so every rise is the lift's
-  assert (np.diff(log[:, 3]) / DT).max() <= RISE_JERK + 1e-6
+  jerk = np.diff(lift) / DT
+  assert -c.LIFT_FALL - 1e-6 <= jerk.min() and jerk.max() <= op_long_cruise_jerk(0.) + 1e-6
+  assert lift.min() >= 0.
 
 
 def test_yields_to_a_slowdown_within_half_a_second():
@@ -97,7 +99,8 @@ def test_coasts_toward_a_stop_the_plan_shows(plan_drop):
   # converged, then the model eases off gently for a stop its plan ends at: the lift lets it coast
   log = simulate(True, coast_at=45., plan_drop=plan_drop)
   after = log[log[:, 0] >= 45.]
-  assert np.allclose(after[:, 3], after[:, 2])
+  # the lift lets go; at 6 m/s this fork's plan-lead brake (PLB_ON) also brakes under the model
+  assert np.all(after[:, 3] <= after[:, 2] + 1e-9)
 
 
 def test_open_road_plan_keeps_the_lift():
@@ -120,16 +123,17 @@ def test_holds_the_set_speed_without_oscillating(wander):
   hold = log[log[:, 0] >= 40.]
   assert np.median(V_CRUISE - hold[:, 1]) < 0.1
   # the tones line up to -0.2 m/s^2 now and then, where the gain hands the slowdown to the model
-  assert (V_CRUISE - hold[:, 1]).max() < 0.3 and (hold[:, 1] - V_CRUISE).max() < 0.1
+  # with the cruise target passed the floor's TAU approach dips 0.306 at most, with or without #39266
+  assert (V_CRUISE - hold[:, 1]).max() < 0.32 and (hold[:, 1] - V_CRUISE).max() < 0.1
   # no throttle-brake changes of its own: steady, at most one; wandering, no more than the model's
   assert flips(hold[:, 4]) <= (flips(hold[:, 2]) if wander else 1)
 
 
 def test_closes_a_shortfall_without_overshoot():
-  # 5 m/s under the set speed: within 0.2 m/s in about 15 s, as stock ACC paces it, never past it,
-  # no harder than the ceiling
+  # 5 m/s under the set speed: within 0.2 m/s in 13.4 s on the floor's TAU approach (with or without #39266),
+  # never past it, no harder than the ceiling
   log = simulate(True, seconds=40., v0=V_CRUISE - 5.)
   within = log[np.abs(V_CRUISE - log[:, 1]) < 0.2, 0]
-  assert within[0] < 16.
+  assert within[0] < 14.
   assert log[:, 1].max() - V_CRUISE < 0.02  # 0.033 without the gap line
   assert log[:, 4].max() <= approach_ceiling(V_CRUISE - 5., STANDARD) + 1e-6

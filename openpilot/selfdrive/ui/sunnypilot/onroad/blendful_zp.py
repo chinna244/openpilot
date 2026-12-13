@@ -29,6 +29,7 @@ BLUE = rl.Color(*BLENDFUL_COLOR, 255)
 IDLE = rl.Color(150, 160, 168, 255)  # the line with no nudge: grey, so a nudge stands out
 IDLE_ALPHA = 0.45
 COLOR_FULL = 0.2  # m of push for full color; sqrt, so a 5 cm push is already halfway
+FULL_BAR = 1.0  # m of push for a full gauge (the base's readout bar, which sunnypilot removed)
 
 # TorqueBar._render keeps its geometry as locals: mirror any change to it here
 TORQUE_RADIUS = 1200  # px at scale 1
