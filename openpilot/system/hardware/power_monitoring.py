@@ -26,6 +26,7 @@ class PowerMonitoring:
     self.power_used_uWh = 0                     # Integrated power usage in uWh since going into offroad
     self.next_pulsed_measurement_time = None
     self.car_voltage_mV = 12e3                  # Low-passed version of peripheralState voltage
+    self.shutdown_reason = ""
     self.car_voltage_instant_mV = 12e3          # Last value of peripheralState voltage
     self.integration_lock = threading.Lock()
 
@@ -111,6 +112,20 @@ class PowerMonitoring:
       return 0 < param * 60 <= offroad_time
     return offroad_time > MAX_TIME_OFFROAD_S
 
+  def battery_voltage_below_threshold(self, car_voltage):
+    param = self.params.get("CustomShutdownVoltage", return_default=True)
+    try:
+      param = float(param) if param is not None else None
+    except (ValueError, TypeError):
+      param = None
+
+    try:
+      low_voltage_custom = param * 1e3 if param is not None and param > VBATT_PAUSE_CHARGING else VBATT_PAUSE_CHARGING * 1e3
+    except Exception:
+      low_voltage_custom = VBATT_PAUSE_CHARGING * 1e3
+
+    return car_voltage <= low_voltage_custom and (param is not None and param >= VBATT_PAUSE_CHARGING)
+
   # See if we need to shutdown
   def should_shutdown(self, ignition: bool, in_car: bool, offroad_timestamp: float | None, started_seen: bool):
     if offroad_timestamp is None:
@@ -119,11 +134,21 @@ class PowerMonitoring:
     now = time.monotonic()
     should_shutdown = False
     offroad_time = (now - offroad_timestamp)
-    low_voltage_shutdown = (self.car_voltage_mV < (VBATT_PAUSE_CHARGING * 1e3) and
+    low_voltage_shutdown = (self.battery_voltage_below_threshold(self.car_voltage_mV) and
                             offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S)
-    should_shutdown |= self.max_time_offroad_exceeded(offroad_time)
+    max_time_shutdown = self.max_time_offroad_exceeded(offroad_time)
+    should_shutdown |= max_time_shutdown
     should_shutdown |= low_voltage_shutdown
     should_shutdown |= (self.car_battery_capacity_uWh <= 0)
+    # why, for the phone notification sent before the power-off (only read once should_shutdown is True)
+    if low_voltage_shutdown:
+      self.shutdown_reason = f"car battery {self.car_voltage_mV / 1e3:.1f} V (limit {self.params.get('CustomShutdownVoltage', return_default=True)} V)"
+    elif max_time_shutdown:
+      self.shutdown_reason = f"parked {offroad_time / 3600:.0f} h" if offroad_time >= 3600 else f"parked {offroad_time / 60:.0f} min"
+    elif self.car_battery_capacity_uWh <= 0:
+      self.shutdown_reason = "car battery budget used up"
+    else:
+      self.shutdown_reason = "power off requested"  # ForcePowerDown
     should_shutdown &= not ignition
     should_shutdown &= (not self.params.get_bool("DisablePowerDown"))
     should_shutdown &= in_car

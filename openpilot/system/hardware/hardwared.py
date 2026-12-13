@@ -224,6 +224,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   off_ts: float | None = None
   started_ts: float | None = None
   started_seen = False
+  parked_prev = None
   startup_blocked_ts: float | None = None
   thermal_status = ThermalStatus.ok
 
@@ -451,6 +452,12 @@ def hardware_thread(end_event, hw_queue) -> None:
       if off_ts is None:
         off_ts = time.monotonic()
 
+    # the app's "turns off in": the same off_ts/started_seen the shutdown rules use (monotonic), written on change only
+    parked = {"off": off_ts, "started": started_seen}
+    if parked != parked_prev:
+      params.put("ParkedSince", parked)
+      parked_prev = parked
+
     # Offroad power monitoring
     voltage = None if peripheralState.pandaType == log.PandaState.PandaType.unknown else peripheralState.voltage
 
@@ -473,7 +480,8 @@ def hardware_thread(end_event, hw_queue) -> None:
     msg.deviceState.somPowerDrawW = som_power_draw
 
     # Check if we need to shut down
-    if ext.shutdown_ready(power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen), off_ts):
+    should_shutdown = power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen)
+    if ext.shutdown_ready(should_shutdown, off_ts, power_monitor.shutdown_reason, onroad_conditions["ignition"]):
       params.put_bool("DoShutdown", True, block=True)
 
     msg.deviceState.started = started_ts is not None and not offroad_mode
