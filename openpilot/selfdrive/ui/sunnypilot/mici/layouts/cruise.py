@@ -18,22 +18,28 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_moves_speed_limits
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO, car_shows_limit
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import TIER_PARAMS, tier_bounds
 
 SL_MODE_LABELS = [tr("off"), tr("info"), tr("warn"), tr("assist")]
-SL_SOURCE_LABELS = {AUTO: tr("auto"), Policy.car_state_only: tr("car"), Policy.map_data_only: tr("map")}
+SL_SOURCE_LABELS = [tr("car"), tr("map"), tr("car-first"), tr("map-first"), tr("combined"), tr("vision-first")]
 SL_MODE_OFF = 0
 SL_MODE_WARN = 2
 SL_MODE_ASSIST = 3
 ACC_LONG_PRESS_MAP = {1: 1, 2: 5, 3: 10}
 
+# SpeedLimitOffsetType values (index into the offset type toggle)
+OFFSET_NONE = 0
+OFFSET_FIXED = 1
+OFFSET_PERCENT = 2
+OFFSET_PER_SPEED = 3
+
+
 
 def _offset_unit():
   t = int(ui_state.params.get("SpeedLimitOffsetType", return_default=True))
-  if t == 2:
+  if t == OFFSET_PERCENT:
     return "%"
-  if t == 1:
+  if t in (OFFSET_FIXED, OFFSET_PER_SPEED):
     return speed_unit()
   return ""
 
@@ -41,6 +47,31 @@ def _offset_unit():
 def _offset_label(value):
   unit = _offset_unit()
   return f"{value}{unit}" if unit else tr("none")
+
+
+def _tier_label(value):
+  return f"{value}{speed_unit()}"
+
+
+def _tier_offset_label(lo, hi):
+  if lo is None:
+    speed_range = f"0–{hi} {speed_unit()}"
+  elif hi is None:
+    speed_range = f">{lo} {speed_unit()}"
+  else:
+    speed_range = f"{lo + 1}–{hi} {speed_unit()}"
+  return f"{speed_range} {tr('offset')}"
+
+
+def _tier_description(lo, hi):
+  """lo/hi are the range's bounds in the driver's unit; lo=None means 'up to hi', hi=None means 'over lo'."""
+  if lo is None:
+    rng = tr("Used when the speed limit is {} {} or lower.").format(hi, speed_unit())
+  elif hi is None:
+    rng = tr("Used when the speed limit is over {} {}.").format(lo, speed_unit())
+  else:
+    rng = tr("Used when the speed limit is over {} up to {} {}.").format(lo, hi, speed_unit())
+  return rng + "\n" + tr("Negative values go below the limit.")
 
 
 class CruiseLayoutMici(NavScroller):
@@ -65,10 +96,24 @@ class CruiseLayoutMici(NavScroller):
     self._scc_m_toggle = BigParamControlSP(tr("slow for curves: map"), "SmartCruiseControlMap",
                                            description=tr("Slows for curves in map data, then resumes your set speed.\n" +
                                                           "Download maps in sunnylink first."))
+    self._auto_hold_toggle = BigParamControlSP(tr("auto hold at every start (experimental)"), "MazdaAutoHold",
+                                               description=tr("Turns the car's Auto Hold on once per ignition, belted with doors closed.\n" +
+                                                              "While it holds the car, ignition off sets the parking brake.\n" +
+                                                              "Auto Hold also holds the car at every stop.\n" +
+                                                              "Takes effect at the next drive initialization."))
+    self._auto_hold_toggle.set_enabled(ui_state.is_offroad)
+    self._auto_hold_toggle.set_visible(ui_state.mazda_auto_hold_available)
     # stored value is the index into curve_speed_profile.SCALES
     self._curve_speed = BigMultiParamToggleSP(tr("curve speed"), "CurveSpeedProfile", [tr("gentle"), tr("normal"), tr("sporty")],
                                               description=tr("How fast slow for curves takes turns.\n" +
                                                              "Gentle slows more. Sporty slows less."))
+    self._vision_signs = BigParamControlSP(tr("camera signs"), "SpeedLimitVision",
+                                           description=tr("Reads speed limit signs with the road camera.\n" +
+                                                          "Combined and vision-first use it. Off: car and map only."))
+    self._vision_force_stop = BigParamControlSP(tr("stop at signs"), "VisionForceStop",
+                                                description=tr("Stops for STOP signs the camera reads, as StarPilot's Force Stop does.\n" +
+                                                               "Only under 40 mph, when the driving model also slows. Gas or RES to go.\n" +
+                                                               "Needs camera signs on. Street lights at night can read as STOP signs."))
     self._custom_acc_btn = BigButtonSP(tr("custom increments"))
     self._speed_limit_btn = BigButtonSP(tr("speed limit"))
 
@@ -77,7 +122,9 @@ class CruiseLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       *self._alpha_long.items,
+      self._auto_hold_toggle,
       self._scc_v_toggle, self._scc_m_toggle, self._curve_speed,
+      self._vision_signs, self._vision_force_stop,
       self._speed_limit_btn, self._custom_acc_btn,
     ])
 
@@ -99,19 +146,37 @@ class CruiseLayoutMici(NavScroller):
                                           description=tr("Assist: when the limit changes, press - or + to set your speed to match.\n" +
                                                          "Info and warn show the sign on a comma 3X only."))
     self._sl_mode.set_blocked_options(lambda: set() if ui_state.icbm_turn_on_allowed("SpeedLimitMode", True) else {SL_MODE_ASSIST})
-    self._sl_source = BigMultiParamToggleSP(tr("source"), "SpeedLimitPolicy", list(SL_SOURCE_LABELS.values()), values=list(SL_SOURCE_LABELS),
-                                            description=tr("Auto follows the limit your car shows, and the map where it shows none.\n" +
-                                                           "The map also slows you before a lower limit ahead.\n" +
-                                                           "Car or map uses only that one."))
-    # cars that report no limit always use the map
-    self._sl_source.set_visible(lambda: car_shows_limit(ui_state.CP, ui_state.CP_SP))
-    self._sl_offset_type = BigMultiParamToggleSP(tr("offset type"), "SpeedLimitOffsetType", [tr("none"), tr("fixed"), "%"], off_index=0,
+    self._sl_source = BigMultiParamToggleSP(tr("source"), "SpeedLimitPolicy", SL_SOURCE_LABELS,
+                                            description=tr("Car uses the signs your car reads. Map uses downloaded maps.\n" +
+                                                           "Car-first and map-first use the other when the first has none.\n" +
+                                                           "Combined uses the camera sign, else map, else car.\n" +
+                                                           "Vision-first uses the camera sign, else car, else map.\n" +
+                                                           "On a Mazda, car needs a nav SD card."))
+    self._sl_offset_type = BigMultiParamToggleSP(tr("offset type"), "SpeedLimitOffsetType",
+                                                 [tr("none"), tr("fixed"), "%", tr("per speed")], off_index=0,
                                                  description=tr("Adds an offset to the speed limit.\n" +
-                                                                "Fixed adds a set amount of speed. % adds a percentage of the limit."))
+                                                                "Fixed adds a set amount of speed. % adds a percentage of the limit.\n" +
+                                                                "Per speed sets a different amount for each speed limit range."))
     self._sl_offset_value = BigParamOption(tr("offset value"), "SpeedLimitValueOffset",
                                            min_value=-30, max_value=30, label_callback=_offset_label, picker_unit=_offset_unit,
                                            description=tr("The amount added to the speed limit. Negative values go below it."))
-    self._sl_view = self._speed_limit_btn.link_sub_panel([self._sl_mode, self._sl_source, self._sl_offset_type, self._sl_offset_value])
+    # single offset value is replaced by the per-tier values when the type is per speed
+    self._sl_offset_value.set_visible(lambda: self._offset_type_value() != OFFSET_PER_SPEED)
+
+    self._sl_tier_options = []
+    for param, (lo, hi) in zip(TIER_PARAMS, tier_bounds(ui_state.is_metric), strict=True):
+      option = BigParamOption(_tier_offset_label(lo, hi), param,
+                              min_value=-30, max_value=30, label_callback=_tier_label, picker_unit=speed_unit,
+                              description=_tier_description(lo, hi))
+      option.set_visible(lambda: self._offset_type_value() == OFFSET_PER_SPEED)
+      self._sl_tier_options.append(option)
+
+    self._sl_view = self._speed_limit_btn.link_sub_panel([self._sl_mode, self._sl_source, self._sl_offset_type,
+                                                          self._sl_offset_value, *self._sl_tier_options])
+
+  @staticmethod
+  def _offset_type_value() -> int:
+    return int(ui_state.params.get("SpeedLimitOffsetType", return_default=True) or 0)
 
   def show_event(self):
     super().show_event()
@@ -123,7 +188,10 @@ class CruiseLayoutMici(NavScroller):
 
     self._scc_v_toggle.refresh()
     self._scc_m_toggle.refresh()
+    self._auto_hold_toggle.refresh()
     self._curve_speed.refresh()
+    self._vision_signs.refresh()
+    self._vision_force_stop.refresh()
 
     cp_ready = ui_state.CP is not None and ui_state.CP_SP is not None
     has_long = cp_ready and ui_state.has_longitudinal_control
@@ -160,14 +228,15 @@ class CruiseLayoutMici(NavScroller):
     if sl_mode_idx == SL_MODE_OFF:
       self._speed_limit_btn.set_disabled()
     else:
-      sl_source = SL_SOURCE_LABELS.get(ui_state.params.get("SpeedLimitPolicy", return_default=True), SL_SOURCE_LABELS[AUTO])
+      sl_source_idx = ui_state.params.get("SpeedLimitPolicy", return_default=True) or 0
+      sl_source = SL_SOURCE_LABELS[min(sl_source_idx, len(SL_SOURCE_LABELS) - 1)]
       sl_offset_val = ui_state.params.get("SpeedLimitValueOffset", return_default=True) or 0
-      unit = "%" if offset_type == 2 else (speed_unit() if offset_type == 1 else "")
+      unit = "%" if offset_type == OFFSET_PERCENT else (speed_unit() if offset_type == OFFSET_FIXED else "")
       icbm = icbm_moves_speed_limits(has_long, has_icbm, sl_mode_idx)
-      badges = [(sl_mode, "on"), (tr("icbm"), "on" if icbm else "off")]
-      if car_shows_limit(ui_state.CP, ui_state.CP_SP):
-        badges.append((sl_source, "on"))
-      if unit:
+      badges = [(sl_mode, "on"), (tr("icbm"), "on" if icbm else "off"), (sl_source, "on")]
+      if offset_type == OFFSET_PER_SPEED:
+        badges.append((tr("per speed"), "on"))
+      elif unit:
         sign = "+" if sl_offset_val > 0 else ""
         badges.append((f"{sign}{sl_offset_val}{unit}", "on"))
       self._speed_limit_btn.set_badges(badges)
@@ -206,4 +275,7 @@ class CruiseLayoutMici(NavScroller):
     sl_on = self._sl_mode.value != SL_MODE_LABELS[SL_MODE_OFF]
     self._sl_source.set_superseded(not sl_on)
     self._sl_offset_type.set_superseded(not sl_on)
-    self._sl_offset_value.set_enabled(sl_on and offset_type != 0)  # 0 = off/none
+    self._sl_offset_value.set_enabled(sl_on and offset_type in (OFFSET_FIXED, OFFSET_PERCENT))
+    for option in self._sl_tier_options:
+      option.set_enabled(sl_on and offset_type == OFFSET_PER_SPEED)
+

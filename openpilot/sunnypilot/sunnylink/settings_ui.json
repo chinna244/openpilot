@@ -754,6 +754,31 @@
           ]
         },
         {
+          "id": "mazda",
+          "title": "Mazda",
+          "description": "",
+          "items": [
+            {
+              "key": "MazdaAutoHold",
+              "widget": "toggle",
+              "title": "Auto Hold at Every Start (Experimental)",
+              "description": "Turns the car's Auto Hold on once per ignition, when you are belted and the doors are closed, and tries again if the car refuses. While Auto Hold holds the car, turning the ignition off sets the parking brake. Auto Hold also holds the car at every stop. Takes effect at the next drive initialization.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "mazda_cx5_2022",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "id": "core_cruise_features",
           "title": "",
           "description": "",
@@ -788,6 +813,28 @@
                   "type": "capability",
                   "field": "has_longitudinal_control",
                   "equals": true
+                }
+              ]
+            },
+            {
+              "key": "InitialCruiseSpeedKph",
+              "widget": "option",
+              "title": "Initial Max Speed",
+              "description": "Max speed when engaging. If you are already driving faster, your current speed is used. Resume restores the previous max speed. Changes apply the next time you engage. Set in km/h (25 mph = 40 km/h, 45 mph = 72 km/h).",
+              "min": 40,
+              "max": 145,
+              "step": 1,
+              "unit": "km/h",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "pcm_cruise",
+                  "equals": false
                 }
               ]
             }
@@ -923,6 +970,25 @@
           ]
         },
         {
+          "id": "camera_vision",
+          "title": "Camera Vision",
+          "description": "Road camera reads speed limit and STOP signs",
+          "items": [
+            {
+              "key": "SpeedLimitVision",
+              "widget": "toggle",
+              "title": "Camera Sign Reading",
+              "description": "Read speed limit signs with the road camera; a sign holds until the road changes. Vision Priority uses the camera sign, else Car, else Map. Combined uses the camera sign, else Map, else Car."
+            },
+            {
+              "key": "VisionForceStop",
+              "widget": "toggle",
+              "title": "Stop at STOP Signs",
+              "description": "Stops for STOP signs the camera reads, as StarPilot's Force Stop does. Only under 40 mph and when the driving model also slows; press the gas or RES to go. Needs Camera Sign Reading on. Street lights at night can read as STOP signs."
+            }
+          ]
+        },
+        {
           "id": "speed_limits",
           "title": "Speed Limits",
           "description": "Speed limit detection and offset behavior",
@@ -1021,26 +1087,30 @@
                   "key": "SpeedLimitPolicy",
                   "widget": "multiple_button",
                   "title": "Speed Limit Source",
-                  "description": "Auto follows the limit your car shows, and the map where it shows none. The map also slows you before a lower limit ahead.",
                   "options": [
                     {
-                      "value": 2,
-                      "label": "Auto"
-                    },
-                    {
                       "value": 0,
-                      "label": "Car Only"
+                      "label": "Car State Only"
                     },
                     {
                       "value": 1,
-                      "label": "Map Only"
-                    }
-                  ],
-                  "visibility": [
+                      "label": "Map Data Only"
+                    },
                     {
-                      "type": "capability",
-                      "field": "has_speed_limit",
-                      "equals": true
+                      "value": 2,
+                      "label": "Car State Priority"
+                    },
+                    {
+                      "value": 3,
+                      "label": "Map Data Priority"
+                    },
+                    {
+                      "value": 5,
+                      "label": "Vision Priority"
+                    },
+                    {
+                      "value": 4,
+                      "label": "Combined"
                     }
                   ]
                 },
@@ -1060,6 +1130,10 @@
                     {
                       "value": 2,
                       "label": "Percentage"
+                    },
+                    {
+                      "value": 3,
+                      "label": "Per Speed"
                     }
                   ]
                 },
@@ -1080,6 +1154,159 @@
                       "key": "SpeedLimitOffsetType",
                       "op": ">",
                       "value": 0
+                    },
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": "<",
+                      "value": 3
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier1",
+                  "widget": "option",
+                  "title": "Per Speed - 0\u201325 mph (0\u201340 km/h)",
+                  "description": "Applies when the speed limit is up to 25 mph (up to 40 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier2",
+                  "widget": "option",
+                  "title": "Per Speed - 26\u201330 mph (41\u201350 km/h)",
+                  "description": "Applies when the speed limit is 26 to 30 mph (41 to 50 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier3",
+                  "widget": "option",
+                  "title": "Per Speed - 31\u201335 mph (51\u201360 km/h)",
+                  "description": "Applies when the speed limit is 31 to 35 mph (51 to 60 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier4",
+                  "widget": "option",
+                  "title": "Per Speed - 36\u201340 mph (61\u201370 km/h)",
+                  "description": "Applies when the speed limit is 36 to 40 mph (61 to 70 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier5",
+                  "widget": "option",
+                  "title": "Per Speed - 41\u201345 mph (71\u201380 km/h)",
+                  "description": "Applies when the speed limit is 41 to 45 mph (71 to 80 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier6",
+                  "widget": "option",
+                  "title": "Per Speed - 46\u201355 mph (81\u2013100 km/h)",
+                  "description": "Applies when the speed limit is 46 to 55 mph (81 to 100 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
+                    }
+                  ]
+                },
+                {
+                  "key": "SpeedLimitOffsetTier7",
+                  "widget": "option",
+                  "title": "Per Speed - over 55 mph (over 100 km/h)",
+                  "description": "Applies when the speed limit is over 55 mph (over 100 km/h).",
+                  "min": -30,
+                  "max": 30,
+                  "step": 1,
+                  "unit": {
+                    "metric": "km/h",
+                    "imperial": "mph"
+                  },
+                  "visibility": [
+                    {
+                      "type": "param_compare",
+                      "key": "SpeedLimitOffsetType",
+                      "op": ">",
+                      "value": 2
                     }
                   ]
                 }
@@ -2039,6 +2266,101 @@
                   "label": "30h (Default)"
                 }
               ]
+            },
+            {
+              "key": "CustomShutdownVoltage",
+              "widget": "option",
+              "title": "Minimum Battery Voltage",
+              "description": "Device will shutdown if the car battery reaches the set voltage. < 11.8V disables the minimum battery voltage check.",
+              "options": [
+                {
+                  "value": 11.7,
+                  "label": "Always On"
+                },
+                {
+                  "value": 11.8,
+                  "label": "11.8V (Default)"
+                },
+                {
+                  "value": 11.9,
+                  "label": "11.9V"
+                },
+                {
+                  "value": 12.0,
+                  "label": "12.0V"
+                },
+                {
+                  "value": 12.1,
+                  "label": "12.1V"
+                },
+                {
+                  "value": 12.2,
+                  "label": "12.2V"
+                },
+                {
+                  "value": 12.3,
+                  "label": "12.3V"
+                },
+                {
+                  "value": 12.4,
+                  "label": "12.4V"
+                },
+                {
+                  "value": 12.5,
+                  "label": "12.5V"
+                },
+                {
+                  "value": 12.6,
+                  "label": "12.6V"
+                },
+                {
+                  "value": 12.7,
+                  "label": "12.7V"
+                },
+                {
+                  "value": 12.8,
+                  "label": "12.8V"
+                }
+              ]
+            },
+            {
+              "key": "EnableSunnylinkUploader",
+              "widget": "toggle",
+              "title": "Enable sunnylink uploader (infrastructure test)",
+              "description": "Enable sunnylink uploader to allow zoompilot to upload your driving data to sunnylink servers. (Only for highest tiers, and does NOT bring ANY benefit to you yet. We are just testing data volume.)"
+            }
+          ]
+        },
+        {
+          "id": "network",
+          "title": "Network",
+          "description": "Cellular data",
+          "items": [
+            {
+              "key": "GsmMetered",
+              "widget": "toggle",
+              "title": "Cellular Metered",
+              "description": "Prevent large uploads over the cellular connection.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
+            },
+            {
+              "key": "GsmRoaming",
+              "widget": "toggle",
+              "title": "Enable Roaming",
+              "description": "Allow cellular data roaming.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
             }
           ]
         },
@@ -2069,10 +2391,77 @@
           "description": "Control software updates",
           "items": [
             {
+              "key": "UpdaterState",
+              "widget": "info",
+              "title": "Updater Status"
+            },
+            {
+              "key": "UpdaterCheckResult",
+              "widget": "info",
+              "title": "Updater Message"
+            },
+            {
+              "key": "UpdaterCurrentDescription",
+              "widget": "info",
+              "title": "Current Version"
+            },
+            {
+              "key": "UpdaterCurrentProven",
+              "widget": "info",
+              "title": "Current Version Drove Clean"
+            },
+            {
+              "key": "UpdaterNewDescription",
+              "widget": "info",
+              "title": "New Version"
+            },
+            {
+              "key": "UpdaterRollbackDescription",
+              "widget": "info",
+              "title": "Roll Back Goes To"
+            },
+            {
+              "key": "UpdateRequest",
+              "widget": "multiple_button",
+              "title": "Update Action",
+              "description": "Check looks for a new version. Download fetches it now. Install reboots into the downloaded version. Roll back reboots into the last version that drove clean (engaged 2+ minutes with no error) and skips the version you leave until a newer one is pushed. Install and Roll back reboot the device, so select Confirm within 60 seconds after them (Updater Message says when). The device acts when the choice changes; to repeat the same choice, pick Ready first. Refresh the page to see new status. While updates are disabled only Roll back works.",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "Ready"
+                },
+                {
+                  "value": 1,
+                  "label": "Check"
+                },
+                {
+                  "value": 2,
+                  "label": "Download"
+                },
+                {
+                  "value": 3,
+                  "label": "Install"
+                },
+                {
+                  "value": 4,
+                  "label": "Roll back"
+                },
+                {
+                  "value": 5,
+                  "label": "Confirm"
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
               "key": "DisableUpdates",
               "widget": "toggle",
               "title": "Disable Updates",
-              "description": "When enabled, software updates will be off. This requires a reboot to take effect.",
+              "description": "When enabled, software updates will be off. Takes effect within a few seconds, no reboot needed.",
               "enablement": [
                 {
                   "type": "offroad_only"
@@ -2118,6 +2507,38 @@
               "widget": "toggle",
               "blocked": true,
               "title": "Enable SSH"
+            },
+            {
+              "key": "TailscaleEnabled",
+              "widget": "toggle",
+              "blocked": true,
+              "title": "Enable Tailscale",
+              "description": "Remote SSH from anywhere through your own Tailscale account, while parked. Turn it on and log in on the device under Developer > tailscale.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                }
+              ]
+            },
+            {
+              "key": "TailscaleSummary",
+              "widget": "info",
+              "blocked": true,
+              "title": "Tailscale Status",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "device_type",
+                  "equals": "mici"
+                },
+                {
+                  "type": "param",
+                  "key": "TailscaleEnabled",
+                  "equals": true
+                }
+              ]
             },
             {
               "key": "JoystickDebugMode",
@@ -2343,7 +2764,7 @@
               "key": "LaneTurnDesire",
               "widget": "toggle",
               "title": "Use Lane Turn Desires",
-              "description": "If you are driving at 20 mph (32 km/h) or below and have your blinker on, the car will plan a turn in that direction at the nearest drivable path. This prevents situations (like at red lights) where the car might plan the wrong turn direction."
+              "description": "Below the selected speed, the turn signal can cue the model before you steer. The car must be moving and the speed plan must allow it to continue."
             },
             {
               "key": "LaneTurnValue",

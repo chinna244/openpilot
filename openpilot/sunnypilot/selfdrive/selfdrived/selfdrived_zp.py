@@ -14,6 +14,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode, read_
 ButtonType = structs.CarState.ButtonEvent.Type
 EventName = log.OnroadEvent.EventName
 EventNameZP = custom.OnroadEventZP.EventName
+StockEcuState = custom.CarStateZP.StockEcuState
 
 # selfdrived runs at 100 Hz
 DISTANCE_LONG_PRESS = 50  # frames the distance button is held to switch Set Speed Assist
@@ -53,6 +54,7 @@ class SelfdrivedZP:
     # press or longitudinal is not ready
     self.gap_release_steps = False
     self.distance_farther_prev = False
+    self.car_cruise = False
     # the stock cruise follows the wheel's distance buttons itself (carStateSP.zoompilot.stockGapBars
     # seen this session): the dash is the one setting and the buttons step nothing here
     self.stock_gap = False
@@ -72,7 +74,10 @@ class SelfdrivedZP:
     gap_bars = int(CS_SP.zoompilot.stockGapBars) if self.CP.openpilotLongitudinalControl else 0
     self.stock_gap = self.stock_gap or gap_bars > 0
     self.gap_release_steps = self.long_ready and not self.stock_gap
-    if self.long_ready:
+    # fork: the car's own cruise driving (radar teardown, stockCruiseOn): its distance button is the car's, not
+    # openpilot's personality. The race's dash bars (stock_gap) are the other case where the car owns the gap.
+    self.car_cruise = self.car_cruise_on(CS_SP)
+    if self.long_ready and not self.car_cruise:
       gap_released = any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents)
       if CS.cruiseState.available:
         update_manual_button_timers(CS, self.gap_timers)
@@ -113,6 +118,17 @@ class SelfdrivedZP:
 
     icbm.update_activation(CS_SP)
     return personality
+
+  def car_cruise_on(self, CS_SP) -> bool:
+    """The car's own cruise engaged on its own radar (Mazda stockCruiseOn): the distance button
+    sets that cruise's gap, so openpilot's personality and the long-press Set Speed Assist switch
+    leave it alone and show nothing. A press held into it is dropped, not counted on after."""
+    on = CS_SP.zoompilot.stockEcu == StockEcuState.stockCruiseOn
+    if on:
+      self.gap_timers[ButtonType.gapAdjustCruise] = 0
+      self.speed_assist_switched = False
+      self.gap_release_steps = False
+    return on
 
   def _read_speed_assist(self, events_sp) -> None:
     """Announces a switch made elsewhere (the UI's quick toggles and settings, sunnylink)."""

@@ -34,6 +34,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import Butto
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.model_events import ModelEventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.selfdrived_zp import SelfdrivedZP
+from openpilot.sunnypilot.common.ignition import get_ignition_state
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -47,6 +48,7 @@ PandaType = log.PandaState.PandaType
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 EventName = log.OnroadEvent.EventName
+EventNameZP = custom.OnroadEventZP.EventName
 ButtonType = car.CarState.ButtonEvent.Type
 SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
@@ -54,6 +56,17 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
+
+# Key-off in Park: the panda drops CAN ignition 20-70 ms before the car's CAN goes quiet, and hardwared takes the device
+# offroad on that same edge. The canError that follows is the shutdown itself, so its alert is hidden for a short window.
+# The event is kept: it still disengages and still holds commIssue back.
+KEY_OFF_ALERT_GRACE_S = 3.0
+KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/")
+GearShifter = car.CarState.GearShifter
+
+
+def key_off_in_park(CS, enabled: bool, ignition_on: bool) -> bool:
+  return CS.gearShifter == GearShifter.park and CS.vEgo < 0.1 and not enabled and not ignition_on
 
 
 class SelfdriveD:
@@ -136,8 +149,10 @@ class SelfdriveD:
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
+    self.key_off_frame: int | None = None
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
+    self.steer_help_cnt = 0
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
     self.events_prev = []
@@ -156,7 +171,8 @@ class SelfdriveD:
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', *ModelEventsSP.OPTIONAL_PROCESSES}
+    # speed_limit_vision is optional: its crash must not disengage (the resolver falls back to car and map)
+    self.ignored_processes = {'mapd', 'speed_limit_vision', *ModelEventsSP.OPTIONAL_PROCESSES}
     self.model_events = ModelEventsSP()
 
     # Determine startup event
@@ -285,6 +301,10 @@ class SelfdriveD:
         set_offroad_alert("Offroad_DriverMonitoringUncertain", True)
         self.dm_uncertain_alerted = True
       self.events_sp.add_from_msg(self.sm['longitudinalPlanSP'].events)
+
+    # Stop-sign hold banner (display only): gone the frame the driver presses the gas or brake
+    if self.sm['longitudinalPlanSP'].zoompilot.stopSignHold and CS.standstill and not CS.gasPressed and not CS.brakePressed:
+      self.events_sp.zp.add(EventNameZP.stopSignHold)
 
     # Add car events, ignore if CAN isn't valid
     if CS.canValid:
@@ -494,7 +514,13 @@ class SelfdriveD:
         self.events.add(EventName.cruiseMismatch)
 
     # Send a "steering required alert" if saturation count has reached the limit
-    if CS.steeringPressed:
+    # Mazda: a light push in the direction openpilot is steering (below the 15 steeringPressed
+    # threshold) is the driver helping the turn; count it so the saturation alert stops
+    if self.CP.brand == 'mazda':
+      steer_cmd = self.sm['carControl'].actuators.torque
+      helping = abs(steer_cmd) > 0.05 and abs(CS.steeringTorque) >= 8 and (CS.steeringTorque > 0) == (steer_cmd > 0)
+      self.steer_help_cnt = min(max(self.steer_help_cnt + (1 if helping else -1), 0), 11)
+    if CS.steeringPressed or self.steer_help_cnt > 5:
       self.last_steering_pressed_frame = self.sm.frame
     recent_steer_pressed = (self.sm.frame - self.last_steering_pressed_frame)*DT_CTRL < 2.0
     controlstate = self.sm['controlsState']
@@ -604,6 +630,14 @@ class SelfdriveD:
 
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
+
+    if key_off_in_park(CS, self.enabled, get_ignition_state(self.sm['pandaStates'])):
+      if self.key_off_frame is None:
+        self.key_off_frame = self.sm.frame
+      if (self.sm.frame - self.key_off_frame) * DT_CTRL < KEY_OFF_ALERT_GRACE_S:
+        alerts = [a for a in alerts if not a.alert_type.startswith(KEY_OFF_HIDDEN_ALERTS)]
+    else:
+      self.key_off_frame = None
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)

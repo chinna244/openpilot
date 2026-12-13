@@ -3,6 +3,7 @@ import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
+from openpilot.selfdrive.ui.mici.onroad import aeb_off_icon
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
@@ -82,6 +83,9 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * SHADOW_ALPHA * alpha)), True)
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
 
+# the model icon sits small in the top-right corner, like a dashcam's eGPU badge
+MODEL_SOURCE_MARGIN = 12  # px
+
 
 class HudRenderer(Widget):
   def __init__(self):
@@ -96,7 +100,6 @@ class HudRenderer(Widget):
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
-    self._chestnut_fade_time: float = 0
 
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
@@ -114,6 +117,7 @@ class HudRenderer(Widget):
     self._txt_chestnut_green: rl.Texture = gui_app.texture('icons_mici/chestnut_green.png', 48, 36)
     self._txt_chestnut_orange: rl.Texture = gui_app.texture('icons_mici/chestnut_orange.png', 61, 36)
     self._chestnut_icon: rl.Texture | None = None
+    self._txt_aeb_off: rl.Texture = aeb_off_icon.load_texture()
     self._status = StatusFade(0.1)
     self._wheel_critical_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._wheel_angle_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
@@ -161,8 +165,6 @@ class HudRenderer(Widget):
       self._show_personality = False
     if self._engaged and not engaged:
       self._set_speed_changed_time = 0
-    if engaged != self._engaged:
-      self._chestnut_fade_time = rl.get_time() if engaged else 0
     self._engaged = engaged
     self.set_speed = set_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
@@ -188,7 +190,14 @@ class HudRenderer(Widget):
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
     self._draw_steering_wheel(rect)
 
+    self._draw_aeb_off(rect)
+
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
+    """Top right for as long as the state lasts: green while the big model drives, grey pulsing while it
+    loads, orange when it failed. Fades out under an alert, which takes the top of the screen."""
+    if not ui_state.received_since_started('selfdriveState'):
+      return
+
     loading = ui_state.chestnut_state == ChestnutState.LOADING
     if loading:
       icon = self._txt_chestnut
@@ -202,16 +211,27 @@ class HudRenderer(Widget):
     else:
       return
 
-    if icon is not self._chestnut_icon:
-      self._chestnut_fade_time = rl.get_time()
-      self._chestnut_icon = icon
-    visible = loading or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE
-    alpha = self._chestnut_alpha_filter.update(visible)
+    alpha = self._chestnut_alpha_filter.update(self._can_draw_top_icons)
     if alpha < 1e-2:
       return
 
-    pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
+    pos = rl.Vector2(rect.x + rect.width - MODEL_SOURCE_MARGIN - icon.width, rect.y + MODEL_SOURCE_MARGIN)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
+
+  def _aeb_off_rect(self, rect: rl.Rectangle) -> rl.Rectangle:
+    """Its spot this frame: the bottom-right corner."""
+    w, h = aeb_off_icon.SIZE
+    return rl.Rectangle(rect.x + rect.width - 10 - w, rect.y + rect.height - 14 - h, w, h)
+
+  def _draw_aeb_off(self, rect: rl.Rectangle) -> None:
+    """Amber AEB-off marker for as long as AEB is off or not yet counted as back, or the driver's
+    own setting has it off. Bottom right, mirroring the wheel: clear of the torque arc, the turn
+    intent and MAX."""
+    zp = ui_state.sm['carStateSP'].zoompilot
+    if not (zp.stockEcuOff or zp.aebSettingOff):
+      return
+    rl.draw_texture_pro(self._txt_aeb_off, rl.Rectangle(0, 0, self._txt_aeb_off.width, self._txt_aeb_off.height),
+                        self._aeb_off_rect(rect), rl.Vector2(0, 0), 0.0, rl.WHITE)
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     engaged = self._status.weight(UIStatus.ENGAGED) + self._status.weight(UIStatus.LAT_ONLY)

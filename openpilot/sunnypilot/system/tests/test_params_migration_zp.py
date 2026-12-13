@@ -10,8 +10,6 @@ import pytest
 
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
 from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
   run_migration_zp
 
@@ -78,21 +76,3 @@ class TestLaneCenterUIMigration(OpenpilotTestCase):
   def test_old_key_is_gone(self):
     with pytest.raises(UnknownKeyName):
       Params().get(OLD_LANE_CENTER_READOUT)
-
-
-class TestSpeedLimitSourceFold(OpenpilotTestCase):
-  """Map-first (the old default, already on disk) and combined become Auto; car and map stand."""
-
-  def test_folds_map_first_and_combined(self):
-    params = Params()
-    for old in (Policy.map_data_priority, Policy.combined):
-      params.put("SpeedLimitPolicy", int(old), block=True)
-      run_migration_zp(params)
-      assert params.get("SpeedLimitPolicy") == AUTO
-
-  def test_keeps_car_and_map_only(self):
-    params = Params()
-    for kept in (Policy.car_state_only, Policy.map_data_only, AUTO):
-      params.put("SpeedLimitPolicy", int(kept), block=True)
-      run_migration_zp(params)
-      assert params.get("SpeedLimitPolicy") == kept

@@ -51,6 +51,22 @@ sections:
     - $ref: '#/macros/longitudinal'
     enablement:
     - $ref: '#/macros/longitudinal'
+- id: mazda
+  title: Mazda
+  description: ''
+  items:
+  - key: MazdaAutoHold
+    widget: toggle
+    title: Auto Hold at Every Start (Experimental)
+    description: Turns the car's Auto Hold on once per ignition, when you are belted and the doors are closed, and tries again
+      if the car refuses. While Auto Hold holds the car, turning the ignition off sets the parking brake. Auto Hold also holds
+      the car at every stop. Takes effect at the next drive initialization.
+    visibility:
+    - type: capability
+      field: mazda_cx5_2022
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: core_cruise_features
   title: ''
   description: ''
@@ -74,6 +90,22 @@ sections:
       label: Relaxed
     enablement:
     - $ref: '#/macros/longitudinal'
+  - key: InitialCruiseSpeedKph
+    widget: option
+    title: Initial Max Speed
+    description: Max speed when engaging. If you are already driving faster, your current speed is used. Resume restores the
+      previous max speed. Changes apply the next time you engage. Set in km/h (25 mph = 40 km/h, 45 mph = 72 km/h).
+    min: 40
+    max: 145
+    step: 1
+    unit: km/h
+    visibility:
+    - type: capability
+      field: has_longitudinal_control
+      equals: true
+    - type: capability
+      field: pcm_cruise
+      equals: false
 - id: custom_acc_increments
   title: Custom ACC Speed Intervals
   description: ''
@@ -143,6 +175,21 @@ sections:
       - type: param
         key: CustomAccIncrementsEnabled
         equals: true
+- id: camera_vision
+  title: Camera Vision
+  description: Road camera reads speed limit and STOP signs
+  items:
+  - key: SpeedLimitVision
+    widget: toggle
+    title: Camera Sign Reading
+    description: Read speed limit signs with the road camera; a sign holds until the road changes. Vision Priority
+      uses the camera sign, else Car, else Map. Combined uses the camera sign, else Map, else Car.
+  - key: VisionForceStop
+    widget: toggle
+    title: Stop at STOP Signs
+    description: Stops for STOP signs the camera reads, as StarPilot's Force Stop does. Only under 40 mph and when
+      the driving model also slows; press the gas or RES to go. Needs Camera Sign Reading on. Street lights at night
+      can read as STOP signs.
 - id: speed_limits
   title: Speed Limits
   description: Speed limit detection and offset behavior
@@ -200,19 +247,19 @@ sections:
     - key: SpeedLimitPolicy
       widget: multiple_button
       title: Speed Limit Source
-      description: Auto follows the limit your car shows, and the map where it shows none. The map also slows you before
-        a lower limit ahead.
-      visibility:
-      - type: capability
-        field: has_speed_limit
-        equals: true
       options:
-      - value: 2
-        label: Auto
       - value: 0
-        label: Car Only
+        label: Car State Only
       - value: 1
-        label: Map Only
+        label: Map Data Only
+      - value: 2
+        label: Car State Priority
+      - value: 3
+        label: Map Data Priority
+      - value: 5
+        label: Vision Priority
+      - value: 4
+        label: Combined
     - key: SpeedLimitOffsetType
       widget: multiple_button
       title: Speed Limit Offset Type
@@ -223,6 +270,8 @@ sections:
         label: Fixed
       - value: 2
         label: Percentage
+      - value: 3
+        label: Per Speed
     - key: SpeedLimitValueOffset
       widget: option
       title: Speed Limit Offset Value
@@ -237,6 +286,115 @@ sections:
         key: SpeedLimitOffsetType
         op: '>'
         value: 0
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '<'
+        value: 3
+    - key: SpeedLimitOffsetTier1
+      widget: option
+      title: Per Speed - 0–25 mph (0–40 km/h)
+      description: Applies when the speed limit is up to 25 mph (up to 40 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier2
+      widget: option
+      title: Per Speed - 26–30 mph (41–50 km/h)
+      description: Applies when the speed limit is 26 to 30 mph (41 to 50 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier3
+      widget: option
+      title: Per Speed - 31–35 mph (51–60 km/h)
+      description: Applies when the speed limit is 31 to 35 mph (51 to 60 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier4
+      widget: option
+      title: Per Speed - 36–40 mph (61–70 km/h)
+      description: Applies when the speed limit is 36 to 40 mph (61 to 70 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier5
+      widget: option
+      title: Per Speed - 41–45 mph (71–80 km/h)
+      description: Applies when the speed limit is 41 to 45 mph (71 to 80 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier6
+      widget: option
+      title: Per Speed - 46–55 mph (81–100 km/h)
+      description: Applies when the speed limit is 46 to 55 mph (81 to 100 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
+    - key: SpeedLimitOffsetTier7
+      widget: option
+      title: Per Speed - over 55 mph (over 100 km/h)
+      description: Applies when the speed limit is over 55 mph (over 100 km/h).
+      min: -30
+      max: 30
+      step: 1
+      unit:
+        metric: km/h
+        imperial: mph
+      visibility:
+      - type: param_compare
+        key: SpeedLimitOffsetType
+        op: '>'
+        value: 2
 - id: smart_cruise
   title: Smart Cruise Control
   description: ''

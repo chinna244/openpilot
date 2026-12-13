@@ -266,6 +266,10 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   struct SpeedLimit {
     resolver @0 :Resolver;
     assist @1 :Assist;
+    # ramp advisory offers (reverted 2026-11-26); kept so the ordinals are never reused
+    rampSpeedDEPRECATED @2 :Float32;
+    rampIdDEPRECATED @3 :UInt64;
+    rampExpiresMonoTimeDEPRECATED @4 :UInt64;
 
     struct Resolver {
       speedLimit @0 :Float32;
@@ -291,6 +295,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       none @0;
       car @1;
       map @2;
+      vision @3;
     }
 
     enum AssistState {
@@ -502,10 +507,69 @@ struct GpsLocationSP @0xcb9fd56c7057593a {
   fused @8 :Bool;  # false while passing the raw fix through
 }
 
+# chinna244: the speed-limit sign the road camera reads (sunnypilot/speed_limit_vision, StarPilot's reader). Display only.
 struct CustomReserved11 @0xc2243c65e0340384 {
+  speedLimit @0 :Float32;            # m/s, the confirmed sign; 0 when none is held
+  confidence @1 :Float32;            # of speedLimit, 0 to 1
+  candidateSpeedLimit @2 :Float32;   # m/s, the latest single read, confirmed or not
+  candidateConfidence @3 :Float32;
+  supportCount @4 :Int32;            # reads in the last 2 s that agree with speedLimit
+  status @5 :Text;                   # StarPilot's status line: Scanning, Candidate, Holding, Idle, a missing model
+  frameProcessTime @6 :Float32;      # s, the last inference pass
+  inferenceInterval @7 :Float32;     # s, the wait the reader picked between passes
+  # STOP signs from the joint detector (StarPilot traffic_signs_us_detector), one sample per detector pass
+  stopValid @8 :Bool;                # this sample's frame went through the STOP head
+  stopObservedMonoTime @9 :UInt64;   # ns, monotonic, when the frame was received
+  stopFrameEofTime @10 :UInt64;      # ns, the camera frame's end of frame (boot clock)
+  stopFrameId @11 :UInt32;
+  stopImageWidth @12 :UInt16;
+  stopImageHeight @13 :UInt16;
+  stopConfidences @14 :List(Float32);  # up to 4 boxes, >= 0.6
+  stopBoxes @15 :List(Int32);          # x1, y1, x2, y2 per box, frame pixels
+  # ramp advisory sign reads (reverted 2026-11-26); kept so the ordinals are never reused
+  rampAdvisoryMphDEPRECATED @16 :UInt8;
+  rampAdvisorySideDEPRECATED @17 :Int8;
+  rampAdvisoryMonoTimeDEPRECATED @18 :UInt64;
 }
 
+# zoompilot: the pre-turn map (sunnypilot/mapd/live_map_data/turn_map.py, a 10 Hz thread in mapd_manager). Per raw GPS
+# fix, the road it matched in the offline OSM tiles and the junctions ahead along it, for the planner's pre-turn
+# slowdown (sunnypilot/selfdrive/controls/lib/pre_turn.py). The service is customReserved12.
 struct CustomReserved12 @0x9ccdc8676701b412 {
+  fixMonoTime @0 :UInt64;          # ns, logMonoTime of the GPS fix this match is for
+  latitude @1 :Float64;
+  longitude @2 :Float64;
+  bearingDeg @3 :Float32;
+  speed @4 :Float32;               # m/s, the fix's
+  horizontalAccuracy @5 :Float32;  # m; 0 when the receiver gave none
+  matched @6 :Bool;                # a road within 15 m along the bearing
+  ambiguous @7 :Bool;              # another unconnected road matched as well
+  roadClass @8 :Text;              # offline.capnp HighwayClass name of the matched road
+  roadOneWay @9 :Bool;
+  roadLanes @10 :UInt8;            # 0 = untagged
+  junctions @11 :List(Junction);   # along the matched road, nearest first, up to 300 m
+  # the card map (live_map_data/card_map.py): the road and junctions above are the card's when cardMatched, else OSM's
+  cardMatched @12 :Bool;
+  cardStopDistance @13 :Float32 = -1;  # m from the fix to the card stop-sign node ahead (this link or its straight continuation); -1 none
+  cardStopLatitude @14 :Float64;   # that node (the sign's identity for the card stop slowdown); 0 with no sign
+  cardStopLongitude @15 :Float64;
+  cardLimitAhead @16 :Float32;          # mph, the card's limit ahead (card_map.CardGraph.limit_ahead); 0 none within 1000 m or no answer
+  cardLimitAheadDistance @17 :Float32;  # m from the fix to it
+
+  struct Junction {
+    distance @0 :Float32;          # m from the fix along the road
+    latitude @1 :Float64;
+    longitude @2 :Float64;
+    branches @3 :List(Branch);
+  }
+
+  struct Branch {
+    angle @0 :Float32;             # deg relative to the travel direction, + = right
+    roadClass @1 :Text;
+    enter @2 :Bool;                # false: a one-way pointing toward the junction (cannot be entered)
+    lanes @3 :UInt8;
+    oneWay @4 :Bool;
+  }
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {
@@ -523,7 +587,21 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
 struct CustomReserved17 @0xa30662f84033036c {
 }
 
+# zoompilot: the Jetson's USB GPS fix, from the JetLink telemetry modeld receives (jetlink_adapter/gps.py).
+# The service is customReserved18. ubloxd publishes it as gpsLocationExternal only while the comma's own
+# GNSS has no trustworthy fix (system/ubloxd/gps_arbiter.py); pigeond aids the ublox with it.
 struct CustomReserved18 @0xc86a3d38d13eb3ef {
+  latitude @0 :Float64;
+  longitude @1 :Float64;
+  altitude @2 :Float64;            # m above the WGS84 ellipsoid (as a ublox reports), 0 when the receiver gave none
+  speed @3 :Float32;               # m/s over ground
+  bearingDeg @4 :Float32;          # true course, NaN when the receiver gave none
+  hdop @5 :Float32;                # NaN when the receiver gave none
+  satelliteCount @6 :UInt8;
+  fixQuality @7 :UInt8;            # NMEA GGA quality: 1 GPS, 2 DGPS/SBAS, 4/5 RTK
+  fixType @8 :UInt8;               # NMEA GSA: 2 2D, 3 3D, 0 unknown
+  unixTimestampMillis @9 :Int64;   # the receiver's UTC for the fix
+  ageMs @10 :UInt32;               # the fix's age on the Jetson when the reply was written
 }
 
 # zoompilot: the liveTorqueParametersSP message (torqued_ext), on the last of sunnypilot's
@@ -626,6 +704,14 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsCalInvalid @20;
     angleEpsProtocol @21;
     angleEpsFlashLocked @22;
+    # fork (renumbered after upstream's on the 2026-12 clean branch)
+    stockEcuHandedBack @23;
+    alphaLongNextStop @24;
+    cameraLkasFault @25;
+    cameraLkasFaultOnset @26;
+    cameraLkasResumed @27;
+    cameraTjaStuck @28;
+    stopSignHold @29;
   }
 }
 
@@ -741,6 +827,17 @@ struct CarStateZP @0xc879af11c43cb400 {
     passive @1;
     active @2;
   }
+  # The stock ECU's own functions (Mazda: AEB) are off or not yet counted as back: its default
+  # session left (requested away, silenced, mid hand-back) or restarting after a hand-back.
+  stockEcuOff @8 :Bool;
+  # The driver's own setting has the car's AEB off (Mazda: Smart Brake Support off).
+  aebSettingOff @9 :Bool;
+  # The driver asked for alpha long (Mazda: RES before the car's own cruise ran); the radar is
+  # taken at the next stop.
+  alphaLongRequested @10 :Bool;
+  # Mazda: the camera's own TJA stayed on through openpilot's camera-only press-offs while
+  # openpilot steers (opendbc mads.update_camera_tja); its steering stays blocked by the panda.
+  cameraTjaStuck @11 :Bool;
 
   enum StockEcuState {
     notNeeded @0;
@@ -765,6 +862,11 @@ struct CarStateZP @0xc879af11c43cb400 {
     vCap @1 :Float32;
     lastIntent @2 :CruiseIntent;
     announceCounter @3 :UInt32;     # bumps when an activation must raise the alert
+    rampPromptSpeedDEPRECATED @4 :Float32;  # ramp advisory offers (reverted 2026-11-26); kept so the ordinals stay
+    # m/s, the arbiter's target (limit + offset) a prompt press is judged against; it follows the limit as it
+    # settles (LIMIT_SETTLE), also mid-prompt. Zero without a limit or arbiter (pcm SLA machine). The prompt
+    # text and arrow name this, not the resolver's live value.
+    offerTarget @5 :Float32;
 
     enum CruiseIntent {
       none @0;
@@ -798,6 +900,13 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   # personality's), and the m of STOP_DISTANCE given back behind leads radar and camera agree on
   stockGapTFollow @4 :Float32;
   stockGapRoom @5 :Float32;
+  # fork: stopped and held at a confirmed stop sign until the gas or RES (Vision Force Stop); banner only
+  stopSignHold @6 :Bool;
+  # fork: pre-turn slowdown (sunnypilot/selfdrive/controls/lib/pre_turn.py): its accel cap this frame and why it is or is not braking
+  preTurnActive @7 :Bool;       # a cap is applied (the plan is min(plan, preTurnAccel))
+  preTurnAccel @8 :Float32;     # m/s^2, the cap; 0 when none
+  preTurnState @9 :Text;        # idle, waiting, armed, dead:<why>; with the reason when armed and not braking
+  preTurnDistance @10 :Float32;  # m to the target junction; -1 when none
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.

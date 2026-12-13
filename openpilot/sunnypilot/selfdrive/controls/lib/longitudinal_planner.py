@@ -19,10 +19,9 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET, OP_LONG_RELEASE_JERK_X, op_long_cruise_jerk
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_RELEASE_JERK_X, op_long_a_budget, op_long_cruise_jerk
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.zoompilot import make_smart_cruise_control
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.assist_mirror import SpeedLimitAssistMirror
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
@@ -44,7 +43,7 @@ class NoCurveSpeed:
   def reset(self):
     pass
 
-  def update(self, model, roll) -> float:
+  def update(self, model, roll, v_ego) -> float:
     return 0.0
 
 
@@ -62,7 +61,7 @@ class LongitudinalPlannerSP:
     self.scc = make_smart_cruise_control(CP)
     self.CP = CP
     self.CP_SP = CP_SP
-    self.resolver = SpeedLimitResolver(CP, CP_SP)
+    self.resolver = SpeedLimitResolver(CP)
     # cars whose setpoint only the driver can move run the SLA machine here; everywhere
     # else it runs in card (the cruise arbiter, next to the buttons and the setpoint) and
     # gets mirrored (speed_limit.helpers.pcm_machine_owns_sla). On Mazda alpha long the owner
@@ -130,7 +129,8 @@ class LongitudinalPlannerSP:
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
       LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
-      LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
+      # the mirror ramps a lower cap for the plan only; the pcm machine has no ramp
+      LongitudinalPlanSource.speedLimitAssist: (getattr(self.sla, 'plan_v_target', self.sla.output_v_target), self.sla.output_a_target),
     }
 
     self.source = min(targets, key=lambda k: targets[k][0])
@@ -161,16 +161,20 @@ class LongitudinalPlannerSP:
     self.a_cruise_prev, self.v_ego = self.a_cruise, CS.vEgo
     return self.output_v_target, self.output_a_target
 
-  def update_cruise_accel(self, a_cruise: float) -> float:
+  def update_cruise_accel(self, a_cruise: float, unlimited: bool = False) -> float:
     """Upstream caps the cruise candidate at A_CRUISE_MIN, gentle for a set-speed drop, and SLA
     coasts down to a lower limit the same way. SCC brakes for a curve through the same candidate by
     lowering v_cruise, planned on its own budget: while it is the target, rebuild the candidate from
     it with that budget as the floor. Its a_target is not a plan to take (the map passes a_ego through).
-    Positive accel is released faster than brake is built, and never past one cruise step below zero."""
+    Positive accel is released faster than brake is built, and never past one cruise step below zero.
+    unlimited: what the target asks this cycle, without the jerk limit (the gas handover's ask)."""
     if self.source not in SCC_SOURCES:
       return a_cruise
     j = op_long_cruise_jerk(self.v_ego) * DT_MDL
-    a_limiter = np.clip(self.output_v_target - self.v_ego, -OP_LONG_A_BUDGET, ACCEL_MAX)
+    budget = op_long_a_budget(self.source == LongitudinalPlanSource.sccVision)
+    a_limiter = np.clip(self.output_v_target - self.v_ego, -budget, ACCEL_MAX)
+    if unlimited:
+      return min(a_cruise, float(a_limiter))
     a_low = self.a_cruise_prev - j
     if self.a_cruise_prev > 0.:
       a_low = min(a_low, max(self.a_cruise_prev - OP_LONG_RELEASE_JERK_X * j, -j))
@@ -186,12 +190,12 @@ class LongitudinalPlannerSP:
     steer_lat_accel = sm['controlsState'].curvature * sm['carState'].vEgo ** 2
     # chill mode's answer: the MPC candidate as the host takes it from this frame's solution (a lead,
     # or its synthetic one far ahead), and last frame's cruise candidate (the host builds this
-    # frame's after the e2e candidate), capped at the approach pace
+    # frame's after the e2e candidate)
     a_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                 action_t=self.CP.longitudinalActuatorDelay + DT_MDL)
-    a_chill = min(float(a_mpc), self.a_cruise, approach_accel(self.v_ego, self.output_v_target,
-                                                                sm['selfdriveState'].personality.raw))
-    a_e2e = self.e2e_set_speed.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel)
+    a_chill = min(float(a_mpc), self.a_cruise)
+    # output_v_target is this frame's cruise target after SCC and SLA, which the lift's floor approaches
+    a_e2e = self.e2e_set_speed.update(sm, a_model, a_chill, is_e2e, reset_state, steer_lat_accel, self.output_v_target)
     if not is_e2e:
       return ACCEL_MAX, False
     return a_e2e, should_stop_model
@@ -229,7 +233,7 @@ class LongitudinalPlannerSP:
     longitudinalPlanSP = plan_sp_send.longitudinalPlanSP
     longitudinalPlanSP.longitudinalPlanSource = self.source
     longitudinalPlanSP.vTarget = float(self.output_v_target)
-    longitudinalPlanSP.aTarget = float(self.output_a_target)
+    longitudinalPlanSP.aTarget = float(getattr(self, 'a_target_published', self.output_a_target))
     longitudinalPlanSP.events = self.events_sp.to_msg()
 
     # Smart Cruise Control
@@ -282,5 +286,16 @@ class LongitudinalPlannerSP:
     zoompilot.sccVAheadMin = float(getattr(self.scc.vision, 'v_ahead_min', 0.))
     zoompilot.stockGapTFollow = float(self.stock_gap.t_follow or 0.)
     zoompilot.stockGapRoom = float(self.stock_gap.room)
+    # banner only: the host planner's Vision Force Stop holds at a confirmed stop sign until the gas or RES
+    force_stop_plan = getattr(self, 'force_stop_plan', None)
+    zoompilot.stopSignHold = bool(force_stop_plan is not None and force_stop_plan.sign_hold and sm['carState'].standstill)
+    # the pre-turn slowdown (host planner's pre_turn, pre_turn.py)
+    pre_turn = getattr(self, 'pre_turn', None)
+    if pre_turn is not None:
+      dbg = pre_turn.dbg
+      zoompilot.preTurnActive = pre_turn.cap is not None
+      zoompilot.preTurnAccel = float(pre_turn.cap) if pre_turn.cap is not None else 0.
+      zoompilot.preTurnState = str(dbg.get('state', 'idle')) + (f":{dbg['reason']}" if dbg.get('reason') else '')
+      zoompilot.preTurnDistance = float(dbg['tgt_d']) if dbg.get('tgt_d') is not None else -1.
 
     pm.send('longitudinalPlanSP', plan_sp_send)

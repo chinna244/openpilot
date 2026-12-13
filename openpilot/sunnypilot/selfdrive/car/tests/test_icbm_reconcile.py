@@ -17,6 +17,7 @@ from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.cruise import VCruiseHelper, IMPERIAL_INCREMENT
 from openpilot.common.realtime import DT_CTRL
+from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import CONFIRM_FOLLOW_PERIOD
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import RECONCILE_SETTLE_TIME
 
 ButtonEvent = car.CarState.ButtonEvent
@@ -54,6 +55,7 @@ class TestSetpointReconcile:
     LP_SP.speedLimit.resolver.speedLimit = limit_kph * CV.KPH_TO_MS
     LP_SP.speedLimit.resolver.speedLimitFinalLast = limit_kph * CV.KPH_TO_MS
     LP_SP.speedLimit.resolver.speedLimitLastValid = limit_kph > 0
+    LP_SP.speedLimit.resolver.speedLimitValid = limit_kph > 0
     CC_SP = custom.CarControlSP()
     CC_SP.intelligentCruiseButtonManagement.state = icbm_state
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, LP_SP)
@@ -66,7 +68,7 @@ class TestSetpointReconcile:
     arb = self.v_cruise_helper.cruise_arbiter
     arb.enabled = True
     arb.state = getattr(custom.LongitudinalPlanSP.SpeedLimit.AssistState, sla_state)
-    arb._speed_limit_prev = arb._speed_limit  # regime setup is not a limit-change edge
+    arb._slf_prev = arb._slf  # regime setup is not a limit-change edge
 
   def run_frames(self, CS, n=1, enabled=True):
     for _ in range(n):
@@ -259,6 +261,38 @@ class TestSetpointReconcile:
     self.run_frames(make_car_state(dash_kph=dash_kph), n=20)
     assert self.v_cruise_helper.v_cruise_kph == pytest.approx(expected_kph, abs=0.1)
 
+  def test_engage_tap_released_before_the_ecu_reports_adopts_the_dash(self):
+    """Route 0000000b 25.3 s: SET+ released at 25.32 s, the ECU's 19 mph landed at 25.35 s. Engaged without a
+    baseline, nothing adopted one; once an SLA cap let go the plan targeted V_CRUISE_MAX and ICBM walked 35 -> 55."""
+    def cs(dash_kph, events=None):
+      CS = make_car_state(dash_kph=dash_kph, button_events=events)
+      CS.cruiseState.enabled = dash_kph > 0
+      return CS
+    self.run_frames(cs(0.), n=5, enabled=False)
+    self.run_frames(cs(0., [ButtonEvent(type=ButtonType.accelCruise, pressed=True)]), n=1, enabled=False)
+    self.run_frames(cs(0., [ButtonEvent(type=ButtonType.accelCruise, pressed=False)]), n=1, enabled=True)
+    assert self.v_cruise_helper.v_cruise_kph == 255  # engaged, the ECU has not reported yet
+    self.run_frames(cs(25 * MPH), n=1, enabled=True)  # the ECU's set speed lands (19 on the car; this floor is 20)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(25 * MPH, abs=0.1)
+    # and it is an ordinary baseline from there: the dash moving without a press is not adopted
+    self.run_frames(cs(35 * MPH), n=200, enabled=True)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(25 * MPH, abs=0.1)
+
+  def test_no_adoption_without_a_set_speed(self):
+    CS = make_car_state(dash_kph=0.)
+    self.run_frames(CS, n=10, enabled=True)
+    assert self.v_cruise_helper.v_cruise_kph == 255
+
+  @pytest.mark.parametrize("button", [ButtonType.accelCruise, ButtonType.decelCruise])
+  def test_a_press_before_the_ecu_reports_does_not_invent_a_setpoint(self, button):
+    """Stepping an unset baseline clipped it to V_CRUISE_MAX (90 mph) for good; the press waits for the dash."""
+    self.run_frames(make_car_state(dash_kph=0.), n=5, enabled=False)
+    self.run_frames(make_car_state(dash_kph=0.), n=5, enabled=True)
+    self.press(button, dash_kph=0.)
+    assert self.v_cruise_helper.v_cruise_kph == 255
+    self.run_frames(make_car_state(dash_kph=30 * MPH), n=1)  # the ECU reports, cruise not yet enabled (radar guard)
+    assert self.v_cruise_helper.v_cruise_kph == pytest.approx(30 * MPH, abs=0.1)
+
   # an upward SLA confirm on an ICBM car (route 0000011c--161281e6cf seg 27, t=1676-1684)
 
   def tap(self, button_type, dash_mph, step, gap_frames, gas=True):
@@ -266,6 +300,11 @@ class TestSetpointReconcile:
     self.press(button_type, dash_mph * MPH, gas=gas, hold=3)
     self.run_frames(make_car_state(dash_kph=(dash_mph + step) * MPH, gas_pressed=gas), n=gap_frames)
     return dash_mph + step
+
+  def past_confirm_follow(self, dash_mph):
+    # a press toward the target within CONFIRM_FOLLOW_PERIOD of a confirm keeps the session (the fork's confirm
+    # follow); the dismisses below come after it
+    self.run_frames(make_car_state(dash_kph=dash_mph * MPH, gas_pressed=True), n=int(CONFIRM_FOLLOW_PERIOD / DT_CTRL))
 
   def confirm_up(self, baseline_mph, limit_mph):
     # engaged and settled at the baseline under a higher limit: the prompt opens after the
@@ -304,6 +343,7 @@ class TestSetpointReconcile:
     """Confirmed 36 -> 44 on the gas, where the servo cannot walk the dash; a + tap then
     dismisses. The setpoint must follow the ECU's step from the dash, not keep the limit."""
     dash = self.confirm_up(36, 44)
+    self.past_confirm_follow(dash)
     dash = self.tap(ButtonType.accelCruise, dash, 1, 120)
     assert dash == 38
     assert not self.v_cruise_helper.cruise_arbiter.session_active
@@ -325,5 +365,6 @@ class TestSetpointReconcile:
     give-back stops at the pre-confirm value and the servo restores to it."""
     self.confirm_up(36, 44)
     self.run_frames(make_car_state(dash_kph=30 * MPH, gas_pressed=True), n=20)
+    self.past_confirm_follow(30)
     self.tap(ButtonType.accelCruise, 30, 1, 120)
     assert self.v_cruise_helper.v_cruise_kph == pytest.approx(36 * MPH, abs=0.1)

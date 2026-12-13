@@ -25,6 +25,18 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CarParamsPersistent", {PERSISTENT, BYTES}},
     {"CarParamsPrevRoute", {PERSISTENT, BYTES}},
     {"CompletedTrainingVersion", {PERSISTENT, STRING, "0"}},
+    {"KonikUploadsEnabled", {PERSISTENT, BOOL, "0"}},
+    {"KonikDongleId", {PERSISTENT | DONT_LOG, STRING}},
+    {"KonikUploadStatus", {CLEAR_ON_MANAGER_START, STRING}},
+    {"CommaUploadStatus", {CLEAR_ON_MANAGER_START, STRING}},
+    {"KonikUploadControl", {PERSISTENT | DONT_LOG, JSON}},
+    {"KonikCurrentUpload", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"KonikConnectionStatus", {CLEAR_ON_MANAGER_START, STRING}},
+    {"KonikLastAthenaPingTime", {CLEAR_ON_MANAGER_START, INT}},
+    {"TailscaleEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"TailscaleLogout", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"TailscaleState", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"TailscaleSummary", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, STRING}},
     {"ControlsReady", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"CurrentBootlog", {PERSISTENT, STRING}},
     {"CurrentRoute", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, STRING}},
@@ -36,6 +48,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DongleId", {PERSISTENT, STRING}},
     {"DoReboot", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DoShutdown", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"ShutdownNotice", {CLEAR_ON_MANAGER_START, JSON}},
+    {"ShutdownNoticeSent", {CLEAR_ON_MANAGER_START, STRING}},
+    {"ParkedSince", {CLEAR_ON_MANAGER_START, JSON}},
     {"DoUninstall", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DriverTooDistracted", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"DriverLockoutCount", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, INT, "0"}},
@@ -119,9 +134,27 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RecordFront", {PERSISTENT | BACKUP, BOOL}},
     {"RecordFrontLock", {PERSISTENT, BOOL}},  // for the internal fleet
     {"SecOCKey", {PERSISTENT | DONT_LOG | BACKUP, STRING}},
+    {"SettingsWebAddress", {CLEAR_ON_MANAGER_START, STRING}},
+    {"SettingsWebDataUsage", {PERSISTENT, JSON}},
+    {"SettingsWebWifiUsage", {PERSISTENT, JSON}},  // like SettingsWebDataUsage, for wlan0 (not while it is the hotspot)
+    {"SettingsWebTimeZone", {PERSISTENT, STRING}},  // phone time zone (IANA name) for data-usage days; the C4 clock is UTC
+    {"SettingsWebHotspotOn", {PERSISTENT, BOOL}},  // last hotspot switch (C4 screen or phone), turned back on at boot
+    {"SettingsWebHotspotAuto", {PERSISTENT, BOOL, "1"}},  // hotspot on while driving / Jetson woken, off 10 min after (phone_bridge)
+    {"SettingsWebCommaToken", {PERSISTENT | DONT_LOG, STRING}},
+    {"SettingsWebKonikToken", {PERSISTENT | DONT_LOG, STRING}},
+    {"SettingsWebNetRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},  // may hold the hotspot password
+    {"SettingsWebNetStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Notifications", {PERSISTENT, JSON}},
     {"ShowDebugInfo", {PERSISTENT, BOOL}},
     {"RouteCount", {PERSISTENT, INT, "0"}},
+    {"JetlinkWebPassword", {PERSISTENT | DONT_LOG, STRING}},
+    {"JetlinkWifiMac", {PERSISTENT, STRING}},
+    {"CardMapServer", {PERSISTENT | DONT_LOG, STRING}},  // card map downloads (sunnypilot/mapd/card_download.py): base URL
+    {"CardMapAuth", {PERSISTENT | DONT_LOG, STRING}},  // user:password for CardMapServer
+    {"CardMapStates", {PERSISTENT, STRING}},  // JSON list of state codes chosen in the app
+    {"CardMapAuto", {PERSISTENT, BOOL, "1"}},  // also download the state the C4 is in and its neighbours
+    {"CardMapCheckNow", {CLEAR_ON_MANAGER_START, BOOL}},  // the app asks for a check now
+    {"CardMapSkip", {PERSISTENT, STRING}},  // JSON list of state codes removed in the app: auto never fetches them
     {"SnoozeUpdate", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SshEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TermsVersion", {PERSISTENT, STRING}},
@@ -140,6 +173,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"UpdaterState", {CLEAR_ON_MANAGER_START, STRING}},
     {"UpdaterTargetBranch", {CLEAR_ON_MANAGER_START, STRING}},
     {"UpdaterLastFetchTime", {PERSISTENT, TIME}},
+    {"UpdateRequest", {PERSISTENT, INT, "0"}},
+    {"UpdaterProvenCommit", {PERSISTENT, STRING}},
+    {"UpdaterSkipCommit", {PERSISTENT, STRING}},
+    {"UpdaterRollback", {PERSISTENT, BOOL}},
+    {"UpdaterCurrentProven", {CLEAR_ON_MANAGER_START, STRING}},
+    {"UpdaterCheckResult", {PERSISTENT, STRING}},
+    {"UpdaterCommitList", {PERSISTENT, JSON}},
+    {"UpdaterTargetCommit", {PERSISTENT, STRING}},
+    {"UpdaterRollbackDescription", {CLEAR_ON_MANAGER_START, STRING}},
     {"UptimeOffroad", {PERSISTENT, FLOAT, "0.0"}},
     {"UptimeOnroad", {PERSISTENT, FLOAT, "0.0"}},
     {"ChestnutActive", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
@@ -175,6 +217,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CustomAccIncrementsEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"CustomAccLongPressIncrement", {PERSISTENT | BACKUP, INT, "5"}},
     {"CustomAccShortPressIncrement", {PERSISTENT | BACKUP, INT, "1"}},
+    {"CustomShutdownVoltage", {PERSISTENT | BACKUP, FLOAT, "11.8"}},
     {"DeviceBootMode", {PERSISTENT | BACKUP, INT, "0"}},
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
@@ -190,6 +233,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"IsReleaseSpBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"LastGPSPositionFused", {PERSISTENT, STRING}},
     {"LeadDepartAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"MapboxToken", {PERSISTENT | DONT_LOG, STRING}},
     {"MaxTimeOffroad", {PERSISTENT | BACKUP, INT, "1800"}},
     {"ModelRunnerTypeCache", {CLEAR_ON_ONROAD_TRANSITION, INT}},
     {"OffroadMode", {CLEAR_ON_MANAGER_START, BOOL}},
@@ -296,8 +340,19 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Speed Limit
     {"SpeedLimitMode", {PERSISTENT | BACKUP, INT, "1"}},
     {"SpeedLimitOffsetType", {PERSISTENT | BACKUP, INT, "0"}},
-    {"SpeedLimitPolicy", {PERSISTENT | BACKUP, INT, "2"}},
+    {"SpeedLimitPolicy", {PERSISTENT | BACKUP, INT, "3"}},
     {"SpeedLimitValueOffset", {PERSISTENT | BACKUP, INT, "0"}},
+    {"SpeedLimitVision", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"VisionForceStop", {PERSISTENT | BACKUP, BOOL, "0"}},
+
+    // Per-speed offsets, in the driver's unit (ranges: TIER_LIMITS_* in speed_limit/common.py)
+    {"SpeedLimitOffsetTier1", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier2", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier3", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier4", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier5", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier6", {PERSISTENT | BACKUP, INT, "5"}},
+    {"SpeedLimitOffsetTier7", {PERSISTENT | BACKUP, INT, "5"}},
 
     // Smart Cruise Control
     {"MapTargetVelocities", {CLEAR_ON_ONROAD_TRANSITION, STRING}},
@@ -330,6 +385,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneChangeSmoothing", {PERSISTENT | BACKUP, INT, "0"}},
     {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
+    {"MazdaAutoHold", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
     {"MazdaEpsAngleSpeedLead", {PERSISTENT, BOOL, "0"}},  // angle EPS trial switch: the model is told up to 0.10 s more delay, ramped in from 42 to 45 km/h (1; needs MazdaEpsAnglePlanLead), read when lagd starts; simulated only
     {"MazdaEpsAnglePlanLead", {PERSISTENT, BOOL, "1"}},  // angle EPS trial switch: the model is told the EPS delay plus 0.15 s (1) or the EPS delay alone (0), read at car start

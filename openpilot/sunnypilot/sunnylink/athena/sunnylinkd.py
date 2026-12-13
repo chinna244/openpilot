@@ -44,6 +44,7 @@ PARAM_KEY = regex(r'[A-Za-z0-9_]+')
 # values are base64, except PLAIN_TEXT_PARAMS: a strict base64 rule rejected the whole map download
 # request. No control characters.
 PARAM_VALUE = regex(r'[^\x00-\x1f\x7f]*')
+BASE64 = regex(r'[A-Za-z0-9+/]*={0,2}')
 # startLocalProxy sends the sunnylink token to this uri: only sunnypilot/sunnylink hosts (ssh.sunnypilot.ai)
 SUNNYLINK_PROXY_URI = regex(r'wss://([a-z0-9-]+\.)*(sunnypilot|sunnylink)\.ai(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?')
 HANDLER_THREADS = int(os.getenv('HANDLER_THREADS', "4"))
@@ -57,6 +58,18 @@ params = Params()
 # Parameters that should never be remotely modified
 BLOCKED_PARAMS = {
   "AdbEnabled",
+  "KonikUploadsEnabled",  # Backup consent is local-only
+  "KonikDongleId",        # Managed by the separate Konik registration
+  "KonikUploadStatus",    # Managed by the backup worker
+  "CommaUploadStatus",    # Managed by the comma uploader
+  "KonikUploadControl",
+  "KonikCurrentUpload",
+  "KonikConnectionStatus",
+  "KonikLastAthenaPingTime",
+  "TailscaleEnabled",  # remote access: turned on and logged in on the device only
+  "TailscaleLogout",
+  "TailscaleState",    # holds the login URL
+  "TailscaleSummary",
   "CompletedSunnylinkConsentVersion",
   "CompletedTrainingVersion",
   "EpsFlashCommand",  # EPS flashing is started from the device's own page only (sunnypilot/system/eps_flash)
@@ -73,6 +86,11 @@ BLOCKED_PARAMS = {
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
 }
+
+# Phone app logins / hotspot request: never sent to or written from sunnylink
+SECRET_PARAMS = {"SettingsWebCommaToken", "SettingsWebKonikToken", "JetlinkWebPassword", "SettingsWebNetRequest", "SettingsWebNetStatus",
+                 "MapboxToken"}
+BLOCKED_PARAMS |= SECRET_PARAMS
 
 # Written by the device alone: a remote write of the key goes to the request it stands for
 REDIRECTED_PARAMS = {
@@ -255,7 +273,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys]
+    param_keys_validated = [key for key in params_keys if key in available_keys and key not in SECRET_PARAMS]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in param_keys_validated:
       value = get_param_as_byte(key)
@@ -294,6 +312,11 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       continue
     if key in PLAIN_TEXT_PARAMS:
       value = base64.b64encode(value.encode()).decode()
+
+    # skip a value that is not base64 (sunnylink sends OsmLocationTitle as plain text) instead of rejecting the whole call
+    if not BASE64(value):
+      cloudlog.warning(f"sunnylinkd.saveParams.not_base64: skipped parameter '{key}'")
+      continue
 
     try:
       if key in ONROAD_CYCLE_PARAMS:

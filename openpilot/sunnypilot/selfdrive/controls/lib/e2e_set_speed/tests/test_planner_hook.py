@@ -15,7 +15,6 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDX
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, LongitudinalPlanSource
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_experimental_gate import build_planner, build_sm
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.approach import approach_accel
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit
 
 MODEL_ACCEL = 0.
@@ -23,7 +22,7 @@ MODEL_ACCEL = 0.
 
 def lead_mpc(mpc, accel: float) -> None:
   """The MPC holding a lead's gap at a steady accel, below the cruise candidate."""
-  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0)):
+  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0), stop_line_m=None):
     mpc.v_solution = mpc.x0[1] + accel * T_IDXS_MPC
     mpc.a_solution = np.full(len(T_IDXS_MPC), accel)
     mpc.j_solution = np.zeros(len(T_IDXS_MPC) - 1)
@@ -34,7 +33,7 @@ def lead_mpc(mpc, accel: float) -> None:
 def no_lead_mpc(mpc) -> None:
   """The MPC with no lead chases its synthetic fast lead: the logged candidate sits near +2 m/s^2
   (p50 1.98), far above anything the floor asks for. Stub that rather than depend on the solver."""
-  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0)):
+  def update(model, radarstate, personality=None, t_follow=None, stop_bonus=(0.0, 0.0), stop_line_m=None):
     mpc.v_solution = mpc.x0[1] + 2. * T_IDXS_MPC
     mpc.a_solution = np.full(len(T_IDXS_MPC), 2.)
     mpc.j_solution = np.zeros(len(T_IDXS_MPC) - 1)
@@ -86,11 +85,11 @@ def test_off_is_upstream():
 def test_on_raises_the_e2e_candidate():
   planner = run_planner(True)
   assert planner.e2e_set_speed.inhibit == Inhibit.none
-  # the model holding at 0 under the set speed: lifted at the approach pace, below the cruise law's
-  approach = approach_accel(planner.v_ego, planner.output_v_target, planner_sm()['selfdriveState'].personality.raw)
-  assert planner.e2e_set_speed.lift == pytest.approx(approach)
-  assert planner.output_a_target == pytest.approx(approach)
-  assert planner.a_cruise > 1. > approach
+  # the model holding at 0 under the set speed: lifted toward chill's answer, held to the ceiling for
+  # 20 m/s (0.7 m/s^2, local tuning)
+  assert planner.e2e_set_speed.lift == pytest.approx(0.7)
+  assert planner.output_a_target == pytest.approx(0.7)
+  assert planner.a_cruise > 1.
 
 
 def test_behind_a_lead_follows_as_chill():
@@ -114,6 +113,18 @@ def test_plan_reports_the_floor():
   assert report.inhibit == Inhibit.none
   assert report.boost == pytest.approx(planner.e2e_set_speed.lift)
   assert (report.gain, report.fade) == (1., 1.)
+
+
+def test_throttle_probability_reaches_the_floor():
+  planner = run_planner(True, frames=0)
+  sm = planner_sm()
+  model = sm['modelV2'].as_builder()
+  model.meta.disengagePredictions.gasPressProbs = [0.9, 0.25, 0.1]
+  sm['modelV2'] = model.as_reader()
+  for _ in range(200):
+    planner.update(sm)
+  assert planner.e2e_set_speed.gain == pytest.approx(0.25)
+  assert planner.e2e_set_speed.lift == pytest.approx(0.25 * 0.7, rel=1e-3)
 
 
 def test_boost_only_with_assist_off():
