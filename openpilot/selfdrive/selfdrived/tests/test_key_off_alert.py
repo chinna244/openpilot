@@ -1,4 +1,4 @@
-"""Key-off in Park hides the canError alert for a short window; the event itself is untouched."""
+"""Key-off in Park hides the canError and controlsMismatch alerts for a short window; the events themselves are untouched."""
 from types import SimpleNamespace
 
 import pytest
@@ -110,3 +110,46 @@ def test_window_restarts_after_leaving_park():
   assert "canError/immediateDisable" in step(r, cs())
   step(r, cs(GearShifter.drive, 0.0))  # condition false -> window resets
   assert step(r, cs()) == ["commIssue/softDisable"]
+
+
+def test_controls_mismatch_hidden_at_key_off():
+  # route 00000023 t=279: the panda went to noOutput in Park, ignition off, as selfdrived was still running
+  r = rig(alerts=("controlsMismatch/immediateDisable", "canError/immediateDisable"))
+  assert step(r, cs()) == []
+  r.sm.frame = int(sd.KEY_OFF_ALERT_GRACE_S / DT_CTRL)
+  assert "controlsMismatch/immediateDisable" in step(r, cs())
+
+
+@pytest.mark.parametrize("case", ["driving", "engaged", "ignition on"])
+def test_controls_mismatch_shown_outside_key_off(case):
+  r = rig(alerts=("controlsMismatch/immediateDisable",), enabled=case == "engaged")
+  if case == "ignition on":
+    r.sm.pandas = [panda(ign_can=True)]
+  shown = step(r, cs(GearShifter.drive, 20.0) if case == "driving" else cs())
+  assert "controlsMismatch/immediateDisable" in shown
+
+
+def test_lateral_mismatch_stays_shown():
+  r = rig(alerts=("controlsMismatchLateral/immediateDisable",))
+  assert "controlsMismatchLateral/immediateDisable" in step(r, cs())
+
+
+
+def test_lateral_mismatch_from_events_sp_stays_shown():
+  # its real path: MADS raises it through events_sp, which is never filtered
+  r = rig(alerts=())
+  r.events_sp = _Events(["controlsMismatchLateral/immediateDisable"])
+  assert "controlsMismatchLateral/immediateDisable" in step(r, cs())
+
+
+def test_controls_mismatch_no_entry_hidden_at_key_off():
+  r = rig(alerts=("controlsMismatch/noEntry",))
+  assert step(r, cs()) == []
+
+
+def test_a_mismatch_after_the_window_is_shown():
+  r = rig(alerts=())
+  step(r, cs())                                    # key-off: the window starts with nothing to hide
+  r.sm.frame = int(sd.KEY_OFF_ALERT_GRACE_S / DT_CTRL) + 1
+  r.events = _Events(["controlsMismatch/immediateDisable"])
+  assert "controlsMismatch/immediateDisable" in step(r, cs())

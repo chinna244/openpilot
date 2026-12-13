@@ -59,9 +59,11 @@ IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 # Key-off in Park: the panda drops CAN ignition 20-70 ms before the car's CAN goes quiet, and hardwared takes the device
 # offroad on that same edge. The canError that follows is the shutdown itself, so its alert is hidden for a short window.
-# The event is kept: it still disengages and still holds commIssue back.
+# So is controlsMismatch: on that edge the panda goes to noOutput before selfdrived stops (routes 00000023 t=279,
+# 00000020, 0000001e, 0000001c). The events are kept: they still disengage and still hold commIssue back.
+# MADS lateral's own mismatch (controlsMismatchLateral) stays shown.
 KEY_OFF_ALERT_GRACE_S = 3.0
-KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/")
+KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/", "controlsMismatch/")
 GearShifter = car.CarState.GearShifter
 
 
