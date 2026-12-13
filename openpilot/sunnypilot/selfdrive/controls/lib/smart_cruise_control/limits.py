@@ -20,13 +20,21 @@ from opendbc.sunnypilot.car.icbm_actuation_profile import get_actuation_profile
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.speed_profile import required_decel
 
-# openpilot long's cruise candidate: v_cruise minus the planner's filtered speed (#39589, which
-# dropped #39266's 1 s smoothing), clipped to [A_CRUISE_MIN, max], with a jerk clip from
-# J_CRUISE_VALS. SCC's rebuild of it in a bend (LongitudinalPlannerSP.update_cruise_accel) takes
-# the gap to the measured speed. Mirrored from selfdrive/controls/lib/longitudinal_planner.py, which
+# openpilot long's cruise candidate: v_cruise - v_ego smoothed over 1 s (#39266), clipped to
+# [A_CRUISE_MIN, max], with a jerk clip from J_CRUISE_VALS. SCC's rebuild of it in a bend
+# (LongitudinalPlannerSP.update_cruise_accel) takes the gap unsmoothed, so curve braking starts
+# without the 1 s lag. Mirrored from selfdrive/controls/lib/longitudinal_planner.py, which
 # cannot be imported from here (it imports the SP overlay, which imports this package);
 # tests/test_limits.py pins these to the upstream source.
 OP_LONG_A_BUDGET = 1.2
+# Smart Cruise Control vision's braking cap on openpilot long: its plan candidate is clipped to this while it is
+# the target; it still plans and commits on OP_LONG_A_BUDGET, so it slows for the same curves as before, only less
+# hard. Map curves and SLA keep OP_LONG_A_BUDGET. All drives from 2026-11-25 (11.6 h engaged): the driver pressed the
+# gas over 25 of 97 SCC-V slowdowns, 24 of them braking past 0.8. Replay of the 96 events: braking past 0.8 78 -> 69,
+# the speed at the sharpest point +2 mph at most, peak lateral acceleration +0.18 m/s2 at most; all drives: no new
+# SCC-V slowdowns, SCC-V braking past both 0.8 and the model 56 -> 38. Taking 0.8 as the planning budget too made
+# SCC-V commit to milder curves: 23 new slowdowns, 4 of them holding a 12-13 mph turn exit the model pulled out of.
+SCC_V_OP_LONG_A_BUDGET = 0.8
 # upstream's A_CRUISE_MIN: a set-speed drop coasts down. SLA takes it too; only curves brake at the budget.
 OP_LONG_COAST_A = 0.5
 _OP_LONG_J_BP = [0., 10., 25., 40.]
@@ -111,6 +119,11 @@ def get_planning_limits(CP: structs.CarParams) -> PlanningLimits:
   profile = get_actuation_profile(CP.brand)
   return PlanningLimits(a_budget=profile.stock_a_budget, t_lead=_STOCK_RESPONSE_T, op_long=False,
                         walk_rate=profile.walk_rate or profile.tap_rate_hz, track_gap=profile.track_gap)
+
+
+def op_long_a_budget(vision: bool) -> float:
+  """The budget the cruise candidate is clipped to while an SCC source is the target."""
+  return SCC_V_OP_LONG_A_BUDGET if vision else OP_LONG_A_BUDGET
 
 
 def publish_ramp(a_des: float, a_prev: float, lim: PlanningLimits, v_ego: float, dt: float = DT_MDL,

@@ -43,7 +43,9 @@ def params():
 def sm_for(v, kappa):
   cs = messaging.new_message('controlsState')
   cs.controlsState.curvature = float(kappa)
-  return {'modelV2': model_for_road(v, lambda s: kappa).modelV2, 'controlsState': cs.controlsState,
+  car_state = messaging.new_message('carState')
+  car_state.carState.vEgo = float(v)  # this fork's Mazda vision controller also reads carState.vEgo
+  return {'modelV2': model_for_road(v, lambda s: kappa).modelV2, 'controlsState': cs.controlsState, 'carState': car_state.carState,
           'vehicleParameters': vehicle_params()}
 
 

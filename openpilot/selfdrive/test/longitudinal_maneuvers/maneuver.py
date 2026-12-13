@@ -1,9 +1,11 @@
+from collections import defaultdict
+
 import numpy as np
 
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from opendbc.car.structs import car
-from openpilot.cereal import custom, log
+from openpilot.cereal import custom, log, messaging
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -12,6 +14,13 @@ from openpilot.selfdrive.controls.radard import KalmanParams, RADAR_TO_CAMERA, T
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 LEAD_STEPS = (np.asarray(ModelConstants.LEAD_T_IDXS) / DT_MDL).astype(int)
+
+
+
+class PlantSM(dict):
+  """The planner's SubMaster: every service valid and alive."""
+  valid = alive = defaultdict(lambda: True)
+  logMonoTime = defaultdict(int)  # never received, as a real SubMaster has it
 
 
 class Maneuver:
@@ -105,10 +114,11 @@ class Maneuver:
       'carStateSP': custom.CarStateSP(),
       'liveMapDataSP': custom.LiveMapDataSP(),
       'gpsLocation': log.GpsLocationData(),
+      'customReserved11': messaging.new_message('customReserved11').customReserved11,
     }
 
   def _step(self, i):
-    self.planner.update(self._make_messages(i))
+    self.planner.update(PlantSM(self._make_messages(i)))
     a_ego = self.planner.output_a_target
     if self.planner.output_should_stop:
       a_ego = min(-0.5, a_ego)

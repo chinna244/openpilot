@@ -29,7 +29,7 @@ class TestCurveSpeedSwap(OpenpilotTestCase):
   def test_no_offset_when_scc_vision_on(self):
     planner = _planner(True, True)
     LongitudinalPlannerSP._update_curve_speed(planner)
-    self.assertEqual(planner.curve_speed.update(None, 0.0), 0.0)
+    self.assertEqual(planner.curve_speed.update(None, 0.0, 0.0), 0.0)
 
   def test_toggle_back_restores_upstream(self):
     planner = _planner(True, True)

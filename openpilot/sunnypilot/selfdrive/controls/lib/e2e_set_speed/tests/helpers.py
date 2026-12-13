@@ -19,28 +19,36 @@ def plan_ramp(v_ego: float, drop: float) -> np.ndarray:
   return v_ego - drop * np.minimum(T_IDXS, 10.) / 10.
 
 
-def build_sm(v_ego: float, plan_v=None, yaw_rate=0., gas=False, brake=False, should_stop=False,
-             hard_brake=False, force_decel=False, lane_change=False, lead=None, blinker=False) -> dict:
+def build_sm(v_ego: float, plan_v=None, yaw_rate=0., curvature=0., gas=False, brake=False, should_stop=False,
+             hard_brake=False, force_decel=False, lane_change=False, throttle_prob=1., lead=None, steer_deg=0.,
+             blinker=False) -> dict:
   """Readers for the four services the controller reads. plan_v and yaw_rate take a scalar or a
-  33-point trajectory on the model's T_IDXS. lead: (dRel, vRel) of a present leadOne, or
-  a dict of its fields."""
+  33-point trajectory on the model's T_IDXS. lead: (dRel, vRel) of a present leadOne, a dict of its
+  fields, or True for a present one at rest relative to us."""
   cs = messaging.new_message('carState')
   cs.carState.vEgo = v_ego
   cs.carState.gasPressed = gas
   cs.carState.brakePressed = brake
+  cs.carState.steeringAngleDeg = steer_deg
   cs.carState.leftBlinker = blinker
 
   md = messaging.new_message('modelV2')
   vel = np.full(len(T_IDXS), v_ego) if plan_v is None else np.broadcast_to(np.asarray(plan_v, dtype=float), T_IDXS.shape)
   md.modelV2.velocity.x = vel.tolist()
+  # positions integrate the plan's speeds, as the model's own do
+  md.modelV2.position.x = np.concatenate(([0.], np.cumsum(np.diff(T_IDXS) * (vel[1:] + vel[:-1]) / 2.))).tolist()
   md.modelV2.orientationRate.z = np.broadcast_to(np.asarray(yaw_rate, dtype=float), T_IDXS.shape).tolist()
+  md.modelV2.action.desiredCurvature = curvature
   md.modelV2.action.shouldStop = should_stop
   md.modelV2.meta.hardBrakePredicted = hard_brake
+  md.modelV2.meta.disengagePredictions.gasPressProbs = [1., throttle_prob, 1.]
   md.modelV2.meta.laneChangeState = log.LaneChangeState.laneChangeStarting if lane_change else log.LaneChangeState.off
 
   rs = messaging.new_message('radarState')
-  if lead is not None:
-    if not isinstance(lead, dict):
+  if lead is not None and lead is not False:
+    if lead is True:
+      lead = {}
+    elif not isinstance(lead, dict):
       lead = {'dRel': float(lead[0]), 'vRel': float(lead[1])}
     rs.radarState.leadOne = {'present': True, **lead}
 
