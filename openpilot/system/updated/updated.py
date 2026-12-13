@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import sys
 import os
 import re
 import datetime
@@ -8,6 +7,7 @@ import shutil
 import signal
 import fcntl
 import threading
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -29,6 +29,14 @@ OVERLAY_MERGED = os.path.join(STAGING_ROOT, "merged")
 FINALIZED = os.path.join(STAGING_ROOT, "finalized")
 
 OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
+
+# the build kept for Roll back, swapped in by launch_chffrplus.sh
+PREVIOUS = os.getenv("UPDATER_PREVIOUS", "/data/openpilot_previous")
+
+# Versions page (mici settings): recent commits of the target branch, any of which can be pinned as the update target
+COMMIT_LIST_LEN = 15
+# the first commit with the update controls; going to an older one leaves no way back but SSH
+UPDATE_CONTROLS_COMMIT = "b15b994e94ebf14971c30b3caa8ff794db9e6196"
 
 # do not allow to engage after this many hours onroad and this many routes
 HOURS_NO_CONNECTIVITY_MAX = 27
@@ -64,6 +72,121 @@ class WaitTimeHelper:
 
   def sleep(self, t: float) -> None:
     self.ready_event.wait(timeout=t)
+
+class UpdateRequest:
+  NONE = 0
+  CHECK = 1
+  DOWNLOAD = 2
+  INSTALL = 3
+  ROLLBACK = 4
+  CONFIRM = 5
+
+def rollback_blocker() -> str:
+  """Why launch_chffrplus.sh would refuse to roll back, or "" when it can."""
+  if not os.path.isdir(PREVIOUS):
+    return "no previous version"
+  # LFS client off and LFS files left out: with it on, git status runs lfs.py on LFS files it sees as changed (the qrcode
+  # .npz fixtures are committed raw but marked LFS), which rewrites objects in .git, and launch_chffrplus.sh then skips
+  # every staged update as "modified"
+  if run(["git", "--no-optional-locks", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
+          "status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude,attr:filter=lfs)"], BASEDIR).strip():
+    return "local changes on the device"
+  if AGNOS:
+    agnos = run(["bash", "-c", "unset AGNOS_VERSION && source launch_env.sh && echo -n $AGNOS_VERSION"], PREVIOUS).strip()
+    if agnos != HARDWARE.get_os_version():
+      return f"needs AGNOS {agnos}"
+  return ""
+
+# Install and Roll back reboot, so sunnylink asks for Confirm next (the web shows no confirmation of its own, and
+# selecting the same option twice may send nothing while the page still shows it)
+CONFIRM_S = 60.
+armed: dict[str, float] = {}  # label of the armed request -> when it was selected
+
+# the device never writes UpdateRequest back: sunnylink rejects a change when the device changed the value
+# since the page loaded, so a reset to Ready made the next choice (Confirm) fail. A new choice is a change.
+seen_request = UpdateRequest.NONE
+
+def handle_update_request(params, wait_helper: WaitTimeHelper) -> None:
+  """Acts when the Check / Download / Install / Roll back / Confirm choice in sunnylink changes."""
+  global seen_request
+  request = params.get("UpdateRequest", return_default=True)
+  if request == seen_request:
+    return
+  seen_request = request
+  if request == UpdateRequest.NONE:
+    return
+  cloudlog.info(f"update request {request}")
+
+  def message(text: str) -> None:
+    params.put("UpdaterCheckResult", f"{datetime.datetime.now(datetime.UTC):%b %d %H:%M} UTC: {text}", block=True)
+
+  if request == UpdateRequest.CHECK:
+    wait_helper.check_now(signal.SIGUSR1, None)
+    return
+  if request == UpdateRequest.DOWNLOAD:
+    wait_helper.update_now(signal.SIGHUP, None)
+    return
+
+  if request == UpdateRequest.CONFIRM:
+    label, armed_t = armed.popitem() if armed else ("", 0.)
+    if not label or time.monotonic() - armed_t > CONFIRM_S:
+      message("nothing to confirm, select Install or Roll back first")
+      return
+  elif request == UpdateRequest.INSTALL:
+    label = "Install"
+  elif request == UpdateRequest.ROLLBACK:
+    label = "Roll back"
+  else:
+    return
+
+  # checked again on Confirm: the state may have changed in the meantime
+  if not params.get_bool("IsOffroad"):
+    cloudlog.warning("ignoring install / roll back request while onroad")
+  elif label == "Install" and not params.get_bool("UpdateAvailable"):
+    message("nothing downloaded to install")
+  elif label == "Roll back" and (blocker := rollback_blocker()):
+    cloudlog.warning(f"not rolling back: {blocker}")
+    message(f"roll back not possible: {blocker}")
+  elif request != UpdateRequest.CONFIRM:
+    armed.clear()
+    armed[label] = time.monotonic()
+    message(f"select Confirm within {CONFIRM_S:.0f} s to {label.lower()}, the device reboots")
+  else:
+    message(f"{label} confirmed, rebooting")
+    if label == "Roll back":
+      params.put_bool("UpdaterRollback", True, block=True)
+    params.put_bool("DoReboot", True, block=True)
+
+def check_result(updater, skip_commit: str | None) -> str:
+  """What the last check found, kept after the state goes back to idle (sunnylink shows it)."""
+  new_commit = updater.target_commit
+  if updater.pinned_commit:
+    latest = updater.branches[updater.target_branch]
+    found = f"pinned to {new_commit[:7]}" + (", running it" if updater.up_to_date else "") + f" (latest {latest[:7]})"
+  elif updater.up_to_date:
+    found = "up to date"
+  elif not new_commit:
+    found = f"branch {updater.target_branch} not found"
+  elif new_commit == skip_commit:
+    found = f"{new_commit[:7]} available but rolled back, skipped"
+  else:
+    found = f"new version {new_commit[:7]} available"
+  return f"{datetime.datetime.now(datetime.UTC):%b %d %H:%M} UTC: {found}"
+
+def watch_update_requests(params, wait_helper: WaitTimeHelper) -> None:
+  global seen_request
+  seen_request = params.get("UpdateRequest", return_default=True)  # a choice left from before this start is not acted on
+  disabled = params.get_bool("DisableUpdates")
+  while True:
+    try:
+      handle_update_request(params, wait_helper)
+      # wake the main loop out of its long sleep when DisableUpdates changes, so it applies right away
+      if params.get_bool("DisableUpdates") != disabled:
+        disabled = not disabled
+        wait_helper.ready_event.set()
+    except Exception:
+      cloudlog.exception("update request failed")
+    time.sleep(1)
 
 def write_time_to_param(params, param) -> None:
   t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
@@ -240,16 +363,32 @@ class Updater:
   def update_ready(self) -> bool:
     consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
     if consistent_file.is_file():
-      hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
+      # compare against the staged copy, not the remote: a staged copy of the running version is no update
+      hash_mismatch = self.get_commit_hash(BASEDIR) != self.get_commit_hash(FINALIZED)
+      branch_mismatch = self.get_branch(BASEDIR) != self.get_branch(FINALIZED)
       on_target_branch = self.get_branch(FINALIZED) == self.target_branch
       return ((hash_mismatch or branch_mismatch) and on_target_branch)
     return False
 
   @property
+  def pinned_commit(self) -> str:
+    """A commit chosen on the Versions page, "" to follow the branch's latest."""
+    return self.params.get("UpdaterTargetCommit") or ""
+
+  @property
+  def target_commit(self) -> str:
+    """What updating goes to: the pinned commit, else the target branch's latest (check_for_update fills branches)."""
+    return self.pinned_commit or self.branches[self.target_branch]
+
+  @property
+  def up_to_date(self) -> bool:
+    """The running version is the update target."""
+    return self.get_branch(BASEDIR) == self.target_branch and self.get_commit_hash(BASEDIR) == self.target_commit
+
+  @property
   def update_available(self) -> bool:
     if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
+      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.target_commit
       branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
       return hash_mismatch or branch_mismatch
     return False
@@ -310,6 +449,16 @@ class Updater:
     self.params.put("UpdaterNewReleaseNotes", parse_release_notes(FINALIZED), block=True)
     self.params.put_bool("UpdateAvailable", self.update_ready, block=True)
 
+    # Roll back status: the running build drove clean (proven.py), and what Roll back would go to
+    proven = self.params.get("UpdaterProvenCommit")
+    self.params.put("UpdaterCurrentProven", "proven good" if proven and proven == self.get_commit_hash(BASEDIR) else "not proven yet", block=True)
+    previous = get_description(PREVIOUS)
+    if previous:
+      previous += " (unproven)" if os.path.isfile(f"{PREVIOUS}_unproven") else " (proven good)"
+      if blocker := rollback_blocker():
+        previous += f" - not possible: {blocker}"
+    self.params.put("UpdaterRollbackDescription", previous or "none", block=True)
+
     # Handle user prompt
     for alert in ("Offroad_UpdateFailed", "Offroad_ConnectivityNeeded", "Offroad_ConnectivityNeededPrompt"):
       set_offroad_alert(alert, False)
@@ -355,6 +504,31 @@ class Updater:
     else:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
+    try:
+      self.params.put("UpdaterCommitList", self.commit_list(), block=True)
+    except Exception:
+      cloudlog.exception("updater.commit_list")
+
+  def commit_list(self) -> list[dict]:
+    """The target branch's recent commits for the Versions page: fetches only objects, checks nothing out."""
+    branch = self.target_branch
+    run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
+    log = run(["git", "log", f"-{COMMIT_LIST_LEN}", "--format=%H%x1f%ct%x1f%s", "FETCH_HEAD"], OVERLAY_MERGED)
+    # a pin from another branch (the target branch changed) would check out the wrong history: follow the branch again
+    pinned = self.pinned_commit
+    if pinned and subprocess.run(["git", "merge-base", "--is-ancestor", pinned, "FETCH_HEAD"], cwd=OVERLAY_MERGED,
+                                 capture_output=True).returncode != 0:
+      cloudlog.warning(f"pinned commit {pinned[:7]} is not on {branch}, following its latest")
+      self.params.remove("UpdaterTargetCommit")
+    commits = []
+    for line in log.splitlines():
+      sha, ts, title = line.split("\x1f", 2)
+      has_controls = subprocess.run(["git", "merge-base", "--is-ancestor", UPDATE_CONTROLS_COMMIT, sha], cwd=OVERLAY_MERGED,
+                                    capture_output=True).returncode == 0
+      commits.append({"sha": sha, "date": datetime.datetime.fromtimestamp(int(ts)).strftime("%b %d"), "title": title,
+                      "update_controls": has_controls})
+    return commits
+
   def fetch_update(self) -> None:
     cloudlog.info("attempting git fetch inside staging overlay")
 
@@ -375,8 +549,10 @@ class Updater:
     cloudlog.info("git reset in progress")
     # Check out without running the installed LFS client, the new checkout installs its own below
     nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
+    # a commit pinned on the Versions page, else the branch's latest
+    target = self.pinned_commit or "FETCH_HEAD"
     cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
+      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, target],
       ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
       ["git", *nolfs, "reset", "--hard"],
       ["git", "clean", "-xdff"],
@@ -407,10 +583,6 @@ def main() -> None:
   os.setpgrp()
   params = Params()
 
-  if params.get_bool("DisableUpdates"):
-    cloudlog.warning("updates are disabled by the DisableUpdates param")
-    sys.exit(0)
-
   with open(LOCK_FILE, 'w') as ov_lock_fd:
     try:
       fcntl.flock(ov_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -428,6 +600,7 @@ def main() -> None:
     updater = Updater()
     update_failed_count = 0 # TODO: Load from param?
     wait_helper = WaitTimeHelper()
+    threading.Thread(target=watch_update_requests, args=(params, wait_helper), daemon=True).start()
 
     # invalidate old finalized update
     set_consistent_flag(False)
@@ -437,19 +610,45 @@ def main() -> None:
 
     # Run the update loop
     first_run = True
+    disabled = False
     while True:
       wait_helper.ready_event.clear()
+
+      # DisableUpdates is read every loop, so turning it off or on needs no reboot
+      if params.get_bool("DisableUpdates"):
+        if not disabled:
+          cloudlog.warning("updates are disabled by the DisableUpdates param")
+          set_consistent_flag(False)
+          params.put_bool("UpdateAvailable", False, block=True)
+          params.put_bool("UpdaterFetchAvailable", False, block=True)
+          params.put("UpdateFailedCount", 0, block=True)
+          for alert in ("Offroad_UpdateFailed", "Offroad_ConnectivityNeeded", "Offroad_ConnectivityNeededPrompt"):
+            set_offroad_alert(alert, False)
+          params.put("UpdaterState", "updates disabled", block=True)
+          disabled = True
+        wait_helper.user_request = UserRequest.NONE
+        wait_helper.sleep(10)
+        continue
+      if disabled:
+        disabled = first_run = False
+        params.put("UpdaterState", "idle", block=True)
 
       # Attempt an update
       exception = None
       try:
-        # TODO: reuse overlay from previous updated instance if it looks clean
-        init_overlay()
-
         # ensure we have some params written soon after startup
         updater.set_params(False, update_failed_count, exception)
 
-        if not system_time_valid() or first_run:
+        # init_overlay stamps .overlay_init with the clock, and a C4 boots with its clock at the AGNOS build date until
+        # NTP, the cell network or GPS sets it: a stamp from that clock makes launch_chffrplus.sh skip the staged update
+        if not system_time_valid():
+          wait_helper.sleep(10)
+          continue
+
+        # TODO: reuse overlay from previous updated instance if it looks clean
+        init_overlay()
+
+        if first_run:
           first_run = False
           wait_helper.sleep(60)
           continue
@@ -459,6 +658,7 @@ def main() -> None:
         # check for update
         params.put("UpdaterState", "checking...", block=True)
         updater.check_for_update()
+        params.put("UpdaterCheckResult", check_result(updater, params.get("UpdaterSkipCommit")), block=True)
 
         # download update
         last_fetch = params.get("UpdaterLastFetchTime")
@@ -468,6 +668,12 @@ def main() -> None:
           cloudlog.info("skipping fetch, connection metered")
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
+        elif not user_requested_fetch and updater.target_commit == params.get("UpdaterSkipCommit"):
+          cloudlog.info("skipping fetch, this commit was rolled back")
+        elif not user_requested_fetch and updater.up_to_date:
+          # a staged copy of what is running would only reboot into the same version and rebuild it
+          cloudlog.info("skipping fetch, already running the latest version")
+          set_consistent_flag(False)
         else:
           updater.fetch_update()
           write_time_to_param(params, "UpdaterLastFetchTime")
@@ -487,6 +693,8 @@ def main() -> None:
         OVERLAY_INIT.unlink(missing_ok=True)
 
       try:
+        if exception is not None:
+          params.put("UpdaterCheckResult", f"{datetime.datetime.now(datetime.UTC):%b %d %H:%M} UTC: update failed, will retry", block=True)
         params.put("UpdaterState", "idle", block=True)
         update_successful = (update_failed_count == 0)
         updater.set_params(update_successful, update_failed_count, exception)
