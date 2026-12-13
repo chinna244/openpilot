@@ -86,6 +86,7 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
 
   // save the header
   kj::Array<capnp::byte> header;
+  int poll_timeouts = 0;
 
   while (!exit) {
     int rc = poll(&pfd, 1, 1000);
@@ -98,8 +99,17 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
       continue;
     } else if (rc == 0) {
       LOGE("encoder dequeue poll timeout");
+      // frames were queued but the hardware returned none for 5 s: the encoder is hung and
+      // never recovers in-process, so exit and let manager restart encoderd (not the livestream one)
+      if (e->extras.empty()) {
+        poll_timeouts = 0;
+      } else if (++poll_timeouts >= 5 && !e->encoder_info.is_live) {
+        LOGE("%s: encoder hung with %zu frames pending, exiting", e->encoder_info.publish_name, e->extras.size());
+        _exit(1);
+      }
       continue;
     }
+    poll_timeouts = 0;
 
     if (env_debug_encoder >= 2) {
       printf("%20s poll %x at %.2f ms\n", e->encoder_info.publish_name, pfd.revents, millis_since_boot());

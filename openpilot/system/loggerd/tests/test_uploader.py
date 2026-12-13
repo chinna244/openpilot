@@ -4,6 +4,7 @@ import logging
 import json
 from pathlib import Path
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.uploader import clear_locks, main, Uploader, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
@@ -91,6 +92,15 @@ class TestUploader(UploaderTestCase):
       assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
+
+  def test_status_shows_uploading_and_up_to_date(self, mocker):
+    params = Params()
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    assert uploader.step(0, False) is None
+    assert params.get("CommaUploadStatus") == "uploads up to date"
+    self.gen_files(lock=False, boot=False)
+    mocker.patch.object(uploader, "upload", side_effect=lambda *args: params.get("CommaUploadStatus") == "uploading to comma")
+    assert uploader.step(0, False) is True
 
   def test_upload_with_wrong_xattr(self):
     self.gen_files(lock=False, xattr=b'0')

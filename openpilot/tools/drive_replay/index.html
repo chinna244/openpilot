@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mazda drive replay</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font-family: system-ui, sans-serif;
+    color: #eeeae4;
+    background: #121211;
+    --surface: #1c1c1b;
+    --line: #383631;
+    --muted: #b3aca2;
+    --accent: #ffad61;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  header, main { width: min(100% - 40px, 1570px); margin-inline: auto; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 21px 0 16px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(1.2rem, 2.2vw, 1.65rem); font-weight: 650; }
+  h2 { font-size: .95rem; font-weight: 650; }
+  button, select { font: inherit; color: inherit; background: #2b2926; border: 1px solid var(--line); border-radius: 7px; }
+  button { cursor: pointer; }
+  button:disabled, select:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, select:focus-visible, input:focus-visible, svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  #sync { color: var(--muted); font-size: .82rem; text-align: right; }
+  #sync.ready { color: #b2d4a4; }
+  #banner { padding: 10px 14px; margin-bottom: 14px; border-radius: 8px; background: #472b1d; color: #ffe0bf; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 370px); gap: 16px; align-items: start; }
+  .player, aside { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); }
+  .stage { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; isolation: isolate; background: #080808; }
+  video { display: block; width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
+  #hud {
+    position: absolute; inset: 14px auto auto 14px; display: grid; gap: 2px; min-width: 106px;
+    padding: 10px 13px; border: 1px solid #ffffff38; border-radius: 10px; background: #131311eb;
+    pointer-events: none; font-variant-numeric: tabular-nums;
+  }
+  #hud-speed { font-size: clamp(1rem, 3vw, 1.7rem); font-weight: 720; }
+  #hud-lead { color: #e2d6c6; font-size: .8rem; }
+  .transport { padding: 12px 15px 14px; }
+  .rail { position: relative; height: 15px; margin-inline: 7px; }
+  .marker {
+    position: absolute; top: 2px; width: 10px; height: 10px; padding: 0; transform: translateX(-50%);
+    background: var(--accent); border: 1px solid #161514; border-radius: 50%;
+  }
+  .marker[data-kind="lead"] { background: #8cd0d4; }
+  .marker[data-kind="alert"] { border-radius: 2px; background: #ff8383; }
+  #seek { display: block; width: 100%; margin: 1px 0 11px; accent-color: var(--accent); cursor: pointer; }
+  .controls { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .controls button, .controls select { padding: 7px 12px; }
+  #play { min-width: 72px; background: var(--accent); color: #20160c; font-weight: 700; }
+  #clock { margin-right: auto; color: var(--muted); font-size: .87rem; font-variant-numeric: tabular-nums; }
+  .readout { padding: 14px; }
+  .readout h2 { margin-bottom: 6px; }
+  dl { margin: 0; }
+  dl > div { display: grid; grid-template-columns: 1fr 1.28fr; gap: 8px; border-top: 1px solid var(--line); padding: 7px 0; }
+  dt { color: var(--muted); font-size: .82rem; }
+  dd { margin: 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .na { color: #e7b57e; }
+  .age { display: block; margin-top: 2px; color: var(--muted); font-size: .76rem; }
+  .tabs { display: flex; border-top: 1px solid var(--line); padding: 7px 14px 0; gap: 7px; }
+  .tabs button { padding: 6px 12px; }
+  .tabs [aria-selected="true"] { border-color: #9c6b43; color: var(--accent); }
+  .panel { padding: 12px 14px 14px; }
+  #event-list { list-style: none; padding: 0; margin: 0; max-height: 280px; overflow: auto; }
+  .event-link { display: grid; grid-template-columns: 45px 1fr; gap: 9px; width: 100%; padding: 8px; text-align: left; margin-bottom: 5px; }
+  .event-link time { color: var(--accent); font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .event-link span { overflow-wrap: anywhere; }
+  .description { color: var(--muted); font-size: .8rem; line-height: 1.45; }
+  #notes { padding: 11px 0 16px; }
+  .graph { margin: 0 0 10px; }
+  .graph figcaption { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: .78rem; margin-bottom: 4px; }
+  .graph figcaption span::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; background: var(--series); }
+  .graph svg { display: block; width: 100%; height: auto; aspect-ratio: 320/96; background: #171716; border-radius: 6px; cursor: crosshair; touch-action: pan-y; }
+  .graph svg text { fill: var(--muted); font-size: 8px; }
+  .gridline { stroke: #3a3833; stroke-width: 1; }
+  .playhead { stroke: #eeeae4; stroke-width: 1; }
+  .c4-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 14px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+  .c4-bar select, .c4-bar button { padding: 6px 10px; }
+  #drive { flex: 1 1 260px; min-width: 0; }
+  #play-drive { background: var(--accent); color: #20160c; font-weight: 700; }
+  .seg-nav { display: inline-flex; gap: 4px; }
+  #c4-status { flex-basis: 100%; color: var(--muted); font-size: .85rem; }
+  @media (max-width: 820px) {
+    header, main { width: calc(100% - 24px); }
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .stage { aspect-ratio: 16/10; }
+    #hud { padding: 6px 9px; inset: 8px auto auto 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mazda drive replay</h1>
+  <span id="sync" role="status">Loading recording</span>
+</header>
+<main>
+  <section id="c4-bar" class="c4-bar" aria-label="Drives on the C4" hidden>
+    <label for="drive">Drive</label>
+    <select id="drive"></select>
+    <button id="play-drive" type="button" disabled>Play drive</button>
+    <span class="seg-nav">
+      <button id="prev-seg" type="button" aria-label="Previous segment" disabled>◀</button>
+      <select id="segment" aria-label="Segment"></select>
+      <button id="next-seg" type="button" aria-label="Next segment" disabled>▶</button>
+    </span>
+    <button id="retry" type="button" hidden>Retry</button>
+    <span id="c4-status" role="status"></span>
+  </section>
+  <p id="banner" role="alert" hidden></p>
+  <div class="layout">
+    <section class="player" aria-label="Road video">
+      <div class="stage">
+        <video id="v" preload="auto" muted playsinline aria-label="Recorded road camera"></video>
+        <div id="hud" aria-hidden="true"><span id="hud-speed">—</span><span id="hud-lead">—</span></div>
+      </div>
+      <div class="transport">
+        <div class="rail" id="event-rail" aria-label="Events on timeline"></div>
+        <input id="seek" type="range" min="0" max="0" step="0.001" value="0" aria-label="Replay position" disabled>
+        <div class="controls">
+          <button id="play" type="button" disabled>Play</button>
+          <span id="clock">0:00 / 0:00</span>
+          <select id="rate" aria-label="Playback speed">
+            <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+            <option value="1.5">1.5×</option><option value="2">2×</option>
+          </select>
+          <button id="hud-toggle" type="button" aria-pressed="true">HUD</button>
+        </div>
+      </div>
+    </section>
+    <aside aria-label="Replay details">
+      <section class="readout" aria-labelledby="telemetry-title">
+        <h2 id="telemetry-title">At the playhead</h2>
+        <dl>
+          <div><dt>Video time</dt><dd id="mt">—</dd></div>
+          <div><dt>Frame log time</dt><dd id="ft">—</dd></div>
+          <div><dt>Vehicle speed</dt><dd id="speed">—</dd></div>
+          <div><dt>Lead</dt><dd id="lead">—</dd></div>
+          <div><dt>Planner request</dt><dd id="plan">—</dd></div>
+          <div><dt>Controller command</dt><dd id="command">—</dd></div>
+        </dl>
+      </section>
+      <div class="tabs" role="tablist" aria-label="Replay detail view">
+        <button id="events-tab" role="tab" type="button" aria-selected="true" aria-controls="events-panel">Events</button>
+        <button id="graphs-tab" role="tab" type="button" aria-selected="false" aria-controls="graphs-panel" tabindex="-1">Graphs</button>
+      </div>
+      <section class="panel" id="events-panel" role="tabpanel" aria-labelledby="events-tab">
+        <p id="events-empty" class="description">Loading recorded events</p>
+        <ol id="event-list"></ol>
+      </section>
+      <section class="panel" id="graphs-panel" role="tabpanel" aria-labelledby="graphs-tab" hidden>
+        <p id="graphs-empty" class="description" hidden>No synchronized samples available.</p>
+        <div id="charts"></div>
+      </section>
+    </aside>
+  </div>
+  <p id="notes" class="description"></p>
+</main>
+<script>
+"use strict";
+const FRAME_EPS = 0.002;  // same tolerance as frame_at() in drive_replay.py
+const END_SLACK = 0.1;
+const $ = (id) => document.getElementById(id);
+const video = $("v");
+const seekBar = $("seek");
+const fields = ["speed", "lead", "plan", "command"];
+const chartLeft = 35, chartRight = 312, chartTop = 10, chartBottom = 74;
+const colors = { speed: "#ffad61", lead: "#8cd0d4", plan: "#ffad61", command: "#aab2ff" };
+let telemetry;
+let frameIndex;
+const playheads = [];
+
+function frameAt(media, time) {
+  if (!media.length || !(time >= media[0] - FRAME_EPS) || time > media.at(-1) + END_SLACK) return -1;
+  let low = 0, high = media.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (media[middle] <= time + FRAME_EPS) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
+function displayedTime(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  return Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+}
+
+function showError(message) {
+  $("banner").textContent = message;
+  $("banner").hidden = false;
+}
+
+function seekTo(time) {
+  if (Number.isFinite(video.duration)) video.currentTime = Math.min(video.duration, Math.max(0, time));
+}
+
+function renderTransport() {
+  const time = video.currentTime;
+  seekBar.value = time;
+  seekBar.setAttribute("aria-valuetext", displayedTime(time) + " of " + displayedTime(video.duration));
+  $("clock").textContent = displayedTime(time) + " / " + displayedTime(video.duration);
+  for (const cursor of playheads) {
+    const x = chartLeft + (chartRight - chartLeft) * (time / video.duration);
+    cursor.setAttribute("x1", x);
+    cursor.setAttribute("x2", x);
+    cursor.ownerSVGElement.setAttribute("aria-valuenow", time.toFixed(3));
+    cursor.ownerSVGElement.setAttribute("aria-valuetext", seekBar.getAttribute("aria-valuetext"));
+  }
+}
+
+function setVal(id, text, sample) {
+  const el = $(id);
+  el.textContent = text;
+  el.classList.toggle("na", !sample || Boolean(sample.na));
+  if (sample?.age_ms != null) {
+    const age = document.createElement("span");
+    age.className = "age";
+    age.textContent = "Sample " + sample.age_ms + " ms old";
+    el.append(age);
+  }
+}
+
+function writeSample(id, sample, text) {
+  setVal(id, sample.na ? "Unavailable (" + sample.na + ")" : text, sample);
+}
+
+function clearVals(reason) {
+  frameIndex = undefined;
+  $("ft").textContent = "—";
+  $("hud-speed").textContent = "—";
+  $("hud-lead").textContent = "—";
+  for (const field of fields) setVal(field, reason);
+}
+
+function render(mediaTime) {
+  renderTransport();
+  if (video.seeking) return;
+  $("mt").textContent = Number.isFinite(mediaTime) ? mediaTime.toFixed(3) + " s" : "—";
+  if (!telemetry?.meta.sync_ok) {
+    clearVals(telemetry ? "Sync unavailable" : "Loading");
+    return;
+  }
+  const index = frameAt(telemetry.media_s, mediaTime);
+  if (index === frameIndex) return;
+  const row = telemetry.frames[index];
+  if (!row) {
+    clearVals(index >= 0 ? "Frame not in encode index" : "No frame at this time");
+    return;
+  }
+  frameIndex = index;
+  $("ft").textContent = row.t_rel_s.toFixed(3) + " s (mono " + (row.t_ns / 1e9).toFixed(3) + ")";
+  const speed = row.speed.na ? "" : row.speed.mph.toFixed(1) + " mph";
+  const lead = row.lead.na ? "" : row.lead.present ? row.lead.dist_m.toFixed(1) + " m" : "No lead";
+  writeSample("speed", row.speed, speed);
+  writeSample("lead", row.lead, lead);
+  writeSample("plan", row.plan, row.plan.na ? "" : row.plan.a_target.toFixed(2) + " m/s²");
+  writeSample("command", row.command, row.command.na ? "" : row.command.active ?
+    row.command.accel.toFixed(2) + " m/s²" : "Longitudinal inactive");
+  $("hud-speed").textContent = speed || "—";
+  $("hud-lead").textContent = lead || "—";
+}
+
+function addEvent(list, kind, label, time) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  const stamp = document.createElement("time");
+  const title = document.createElement("span");
+  button.type = "button";
+  button.className = "event-link";
+  stamp.textContent = displayedTime(time);
+  title.textContent = label;
+  button.append(stamp, title);
+  button.addEventListener("click", () => seekTo(time));
+  item.append(button);
+  list.append(item);
+
+  const marker = document.createElement("button");
+  marker.type = "button";
+  marker.className = "marker";
+  marker.dataset.kind = kind;
+  marker.style.left = (time / video.duration * 100) + "%";
+  marker.title = displayedTime(time) + " · " + label;
+  marker.setAttribute("aria-label", marker.title);
+  marker.addEventListener("click", () => seekTo(time));
+  $("event-rail").append(marker);
+}
+
+function renderEvents() {
+  const list = $("event-list");
+  list.replaceChildren();
+  $("event-rail").replaceChildren();
+  const previous = {};
+  const track = (key, value, time, label) => {
+    if (value === undefined || value === null) {
+      delete previous[key];
+      return;
+    }
+    if (key in previous && previous[key] !== value && label) addEvent(list, key, label, time);
+    previous[key] = value;
+  };
+  if (telemetry.meta.sync_ok) {
+    telemetry.frames.forEach((row, index) => {
+      const time = telemetry.media_s[index];
+      const lead = row?.lead.na ? undefined : row?.lead.present;
+      const command = row?.command.na ? undefined : row?.command.active;
+      const alert = row?.alert?.na ? undefined : row?.alert?.text;
+      track("lead", lead, time, lead ? "Lead acquired" : "Lead lost");
+      track("command", command, time, command ? "Longitudinal control active" : "Longitudinal control inactive");
+      track("alert", alert, time, alert);
+    });
+  }
+  $("events-empty").hidden = list.children.length > 0;
+  $("events-empty").textContent = telemetry.meta.sync_ok ? "No recorded changes in this segment." : "No synchronized events available.";
+}
+
+function svgElement(tag, attributes = {}) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
+function addChart(title, series) {
+  const values = series.flatMap(([, , select]) => telemetry.frames.map(select).filter(Number.isFinite));
+  if (!values.length) return;
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const range = high - low || 1;
+  const figure = document.createElement("figure");
+  figure.className = "graph";
+  const caption = document.createElement("figcaption");
+  const plot = svgElement("svg", {viewBox: "0 0 320 96", tabindex: 0, role: "slider", "aria-valuemin": 0,
+    "aria-valuemax": video.duration.toFixed(3), "aria-label": title + " graph. Click or drag to seek, or use the arrow keys."});
+  for (const [position, value] of [[chartTop, low + range], [chartBottom, low]]) {
+    plot.append(svgElement("line", {x1: chartLeft, x2: chartRight, y1: position, y2: position, class: "gridline"}));
+    const label = svgElement("text", {x: 3, y: position + 3});
+    label.textContent = Number(value.toFixed(1));
+    plot.append(label);
+  }
+  const xAt = (time) => chartLeft + (chartRight - chartLeft) * time / video.duration;
+  for (const [key, label, select] of series) {
+    const legend = document.createElement("span");
+    legend.style.setProperty("--series", colors[key]);
+    legend.textContent = label;
+    caption.append(legend);
+    let path = "";
+    let connected = false;
+    telemetry.frames.forEach((row, index) => {
+      const value = select(row);
+      if (!Number.isFinite(value)) {
+        connected = false;
+        return;
+      }
+      const x = xAt(telemetry.media_s[index]).toFixed(2);
+      const y = (chartBottom - (value - low) / range * (chartBottom - chartTop)).toFixed(2);
+      path += (connected ? "L" : "M") + x + " " + y;
+      connected = true;
+    });
+    plot.append(svgElement("path", {d: path, fill: "none", stroke: colors[key], "stroke-width": 1.6}));
+  }
+  const cursor = svgElement("line", {y1: chartTop, y2: chartBottom, class: "playhead"});
+  playheads.push(cursor);
+  plot.append(cursor);
+  const seekFromPointer = (event) => {
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(plot.getScreenCTM().inverse());
+    seekTo((point.x - chartLeft) / (chartRight - chartLeft) * video.duration);
+  };
+  plot.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    plot.setPointerCapture(event.pointerId);
+    seekFromPointer(event);
+  });
+  plot.addEventListener("pointermove", (event) => { if (plot.hasPointerCapture(event.pointerId)) seekFromPointer(event); });
+  plot.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    seekTo(video.currentTime + (event.key === "ArrowRight" ? 1 : -1));
+  });
+  for (const [x, anchor, time] of [[chartLeft, "start", 0], [chartRight, "end", video.duration]]) {
+    const tick = svgElement("text", {x, y: 89, "text-anchor": anchor});
+    tick.textContent = displayedTime(time);
+    plot.append(tick);
+  }
+  figure.append(caption, plot);
+  $("charts").append(figure);
+}
+
+function renderDetails() {
+  if (!telemetry || !Number.isFinite(video.duration) || video.duration <= 0) return;
+  renderEvents();
+  $("charts").replaceChildren();
+  playheads.length = 0;
+  if (telemetry.meta.sync_ok) {
+    addChart("Vehicle speed in mph", [["speed", "Speed (mph)", (row) => row?.speed.mph]]);
+    addChart("Lead distance in meters", [["lead", "Lead distance (m)", (row) => row?.lead.dist_m]]);
+    addChart("Longitudinal acceleration in meters per second squared", [
+      ["plan", "Planner (m/s²)", (row) => row?.plan.a_target],
+      ["command", "Controller (m/s²)", (row) => row?.command.accel],
+    ]);
+  }
+  $("graphs-empty").hidden = playheads.length > 0;
+  renderTransport();
+}
+
+const names = ["events", "graphs"];
+for (const name of names) {
+  const tab = $(name + "-tab");
+  tab.addEventListener("click", () => {
+    for (const other of names) {
+      $(other + "-tab").setAttribute("aria-selected", String(name === other));
+      $(other + "-tab").tabIndex = name === other ? 0 : -1;
+      $(other + "-panel").hidden = name !== other;
+    }
+  });
+  tab.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = $(names[event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - names.indexOf(name)] + "-tab");
+    next.click();
+    next.focus();
+  });
+}
+
+$("hud-toggle").addEventListener("click", () => {
+  const hud = $("hud");
+  hud.hidden = !hud.hidden;
+  $("hud-toggle").setAttribute("aria-pressed", String(!hud.hidden));
+});
+$("play").addEventListener("click", () => {
+  if (mode === "c4" && !video.getAttribute("src")) { playDrive(); return; }
+  if (video.paused) video.play().catch(() => showError("Playback could not start."));
+  else video.pause();
+});
+$("rate").addEventListener("change", () => { video.playbackRate = Number($("rate").value); });
+seekBar.addEventListener("input", () => seekTo(Number(seekBar.value)));
+video.addEventListener("loadedmetadata", () => {
+  seekBar.max = video.duration;
+  seekBar.disabled = false;
+  $("play").disabled = false;
+  video.playbackRate = Number($("rate").value);  // a new clip resets the rate
+  renderDetails();
+  if (wantPlay) {
+    wantPlay = false;
+    video.play().catch(() => showError("Playback could not start."));
+  }
+});
+video.addEventListener("seeking", () => {
+  renderTransport();
+  $("mt").textContent = video.currentTime.toFixed(3) + " s";
+  clearVals("Seeking…");
+});
+for (const event of ["seeked", "pause", "loadeddata", "timeupdate"]) {
+  video.addEventListener(event, () => render(video.currentTime));
+}
+for (const event of ["play", "pause", "ended"]) {
+  video.addEventListener(event, () => { $("play").textContent = video.paused ? "Play" : "Pause"; });
+}
+video.addEventListener("error", () => {
+  if (!video.getAttribute("src")) return;  // C4 mode clears the source between clips
+  showError("Video failed to load in this browser.");
+  $("events-empty").textContent = "No events: the video did not load.";
+  $("graphs-empty").hidden = false;
+});
+if ("requestVideoFrameCallback" in video) {
+  const onFrame = (_now, data) => {
+    render(data.mediaTime);
+    video.requestVideoFrameCallback(onFrame);
+  };
+  video.requestVideoFrameCallback(onFrame);
+}
+
+function applyTelemetry(data) {
+  telemetry = data;
+  const meta = data.meta;
+  $("sync").textContent = meta.sync_ok ? meta.matched_frames + "/" + meta.video_frames + " frames synced" : "Sync unavailable";
+  $("sync").classList.toggle("ready", meta.sync_ok);
+  if (!meta.sync_ok) showError("Sync unavailable. " + meta.sync_reason + ". Synchronized data is withheld.");
+  $("notes").textContent = meta.log_kind.toUpperCase() + " · Frame time uses the recorded camera timestamp. " + meta.notes.join(" ");
+  renderDetails();
+  render(video.currentTime);
+}
+
+function telemetryFailed(message) {
+  $("sync").textContent = "Telemetry unavailable";
+  $("events-empty").hidden = false;
+  $("events-empty").textContent = "No recorded events available.";
+  clearVals("Unavailable");
+  showError(message);
+}
+
+// Drop everything from the previous clip at once so no stale value, event or graph survives a segment change.
+function resetClip(status) {
+  telemetry = undefined;
+  frameIndex = undefined;
+  $("event-list").replaceChildren();
+  $("event-rail").replaceChildren();
+  $("charts").replaceChildren();
+  playheads.length = 0;
+  $("events-empty").hidden = false;
+  $("events-empty").textContent = "Loading recorded events";
+  $("graphs-empty").hidden = true;
+  $("banner").hidden = true;
+  $("notes").textContent = "";
+  $("sync").textContent = status;
+  $("sync").classList.remove("ready");
+  seekBar.disabled = true;
+  seekBar.max = 0;
+  seekBar.value = 0;
+  $("clock").textContent = "0:00 / 0:00";
+  clearVals("Loading");
+}
+
+// ---------------------------------------------------------------- C4 mode
+let mode = "local";
+let drives = [];
+let current = null;    // {route, seg} of the requested clip
+let clipToken = 0;     // newer selections invalidate older responses
+let clipAbort = null;
+let wantPlay = false;
+let retryAction = null;
+let prefetchAbort = null;  // HEAD that warms the next segment of the same drive on the server
+
+function cancelPrefetch() {
+  if (prefetchAbort) prefetchAbort.abort();
+  prefetchAbort = null;
+}
+
+const clipBase = (route, seg) => "/api/clip/" + encodeURIComponent(route) + "/" + seg + "/";
+
+// Stop the loaded clip entirely: late responses, auto-advance and prefetch of the old selection can no longer act.
+function unloadClip(status) {
+  clipToken++;
+  if (clipAbort) clipAbort.abort();
+  clipAbort = null;
+  cancelPrefetch();
+  current = null;
+  wantPlay = false;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  resetClip(status);
+}
+
+function prefetchNext() {
+  if (!current || current.prefetched) return;
+  current.prefetched = true;
+  const drive = driveById(current.route);
+  const next = drive ? drive.segments[drive.segments.indexOf(current.seg) + 1] : undefined;
+  if (next === undefined) return;  // last segment: never look into another drive
+  cancelPrefetch();
+  prefetchAbort = new AbortController();
+  // HEAD: the server prepares the clip in RAM; no JSON is downloaded. Failure is ignored (rollover retries normally).
+  fetch(clipBase(drive.route, next) + "telemetry.json", {method: "HEAD", signal: prefetchAbort.signal}).catch(() => {});
+}
+
+const driveById = (route) => drives.find((d) => d.route === route);
+
+function driveLabel(d) {
+  const when = d.mtime ? new Date(d.mtime * 1000).toLocaleString() : "unknown time";
+  return when + " · " + d.segments.length + " segment" + (d.segments.length === 1 ? "" : "s") + " · " + d.route;
+}
+
+function setC4Status(text, retry = null) {
+  $("c4-status").textContent = text;
+  retryAction = retry;
+  $("retry").hidden = !retry;
+}
+
+function fillSegments(drive, seg) {
+  const select = $("segment");
+  select.replaceChildren(...(drive ? drive.segments.map((n) => new Option("Segment " + n, String(n))) : []));
+  if (drive) select.value = String(seg ?? drive.segments[0]);
+  updateNav();
+}
+
+function updateNav() {
+  const drive = driveById($("drive").value);
+  const index = drive ? drive.segments.indexOf(Number($("segment").value)) : -1;
+  $("prev-seg").disabled = !drive || index <= 0;
+  $("next-seg").disabled = !drive || index < 0 || index >= drive.segments.length - 1;
+  $("segment").disabled = !drive;
+}
+
+function isPlaying() { return wantPlay || !video.paused; }
+
+async function loadDrives() {
+  setC4Status("Connecting to the C4…");
+  $("play-drive").disabled = true;
+  let response, data;
+  try {
+    response = await fetch("/api/drives");
+    data = await response.json();
+  } catch {
+    setC4Status("C4 unreachable. Check that it is powered and on the network.", loadDrives);
+    return;
+  }
+  if (!response.ok) {
+    setC4Status("C4 unavailable: " + (data.detail || data.error || response.status), loadDrives);
+    return;
+  }
+  drives = data.drives;
+  const previous = $("drive").value;
+  $("drive").replaceChildren(...drives.map((d) => new Option(driveLabel(d), d.route)));
+  if (!drives.length) {
+    fillSegments(null);
+    setC4Status(data.onroad ? "The C4 is driving or not confirmed offroad. Drives appear once the car is parked." : "No completed drives are stored on the C4.", loadDrives);
+    return;
+  }
+  $("drive").value = driveById(previous) ? previous : drives[0].route;  // default: newest drive
+  fillSegments(driveById($("drive").value));
+  if (data.onroad) {
+    setC4Status("The C4 is driving or not confirmed offroad. Replay waits until the car is parked.", loadDrives);
+    return;
+  }
+  $("play-drive").disabled = false;
+  if (!video.getAttribute("src")) $("play").disabled = false;  // Play starts the selected drive
+  setC4Status("Selected: " + driveLabel(driveById($("drive").value)) + ". Press Play drive.");
+}
+
+async function loadClip(route, seg, play) {
+  const token = ++clipToken;
+  if (clipAbort) clipAbort.abort();
+  clipAbort = new AbortController();
+  cancelPrefetch();
+  const drive = driveById(route);
+  current = {route, seg};
+  wantPlay = play;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  resetClip("Preparing segment " + seg);
+  $("play").disabled = true;
+  $("drive").value = route;
+  fillSegments(drive, seg);
+  const where = "segment " + seg + " (" + (drive.segments.indexOf(seg) + 1) + " of " + drive.segments.length + ")";
+  setC4Status("Loading " + where + " of " + driveLabel(drive) + " from the C4…");
+  const base = clipBase(route, seg);
+  let response, data;
+  try {
+    response = await fetch(base + "telemetry.json", {signal: clipAbort.signal});
+    data = await response.json();
+  } catch {
+    if (token !== clipToken) return;
+    setC4Status("Lost the connection to the C4 while loading " + where + ".", () => loadClip(route, seg, play));
+    telemetryFailed("Could not load this segment from the C4.");
+    return;
+  }
+  if (token !== clipToken) return;  // a later selection owns the screen now
+  if (!response.ok) {
+    const onroad = response.status === 409;
+    setC4Status(onroad ? "The C4 is driving or not confirmed offroad. Replay waits until the car is parked." :
+      "Segment unavailable: " + (data.detail || data.error || response.status), () => loadClip(route, seg, play));
+    telemetryFailed(onroad ? "The C4 is not confirmed offroad." : "This segment could not be prepared.");
+    return;
+  }
+  applyTelemetry(data);
+  video.src = base + "video.mp4";
+  setC4Status("Now playing " + where + " · " + driveLabel(drive));
+}
+
+function playDrive() {
+  const drive = driveById($("drive").value);
+  if (drive) loadClip(drive.route, Number($("segment").value), true);
+}
+
+function stepSegment(delta) {
+  const drive = driveById($("drive").value);
+  if (!drive) return;
+  const from = current && current.route === drive.route ? current.seg : Number($("segment").value);
+  const next = drive.segments[drive.segments.indexOf(from) + delta];
+  if (next === undefined) return;
+  if (current) loadClip(drive.route, next, isPlaying());
+  else fillSegments(drive, next);
+}
+
+function initC4() {
+  mode = "c4";
+  $("c4-bar").hidden = false;
+  $("sync").textContent = "No segment loaded";
+  $("events-empty").textContent = "Choose a drive and press Play drive.";
+  clearVals("No segment loaded");
+  $("drive").addEventListener("change", () => {
+    const drive = driveById($("drive").value);
+    unloadClip("No segment loaded");  // the old drive stops loading, playing and auto-advancing
+    $("events-empty").textContent = "Choose a drive and press Play drive.";
+    clearVals("No segment loaded");
+    fillSegments(drive);
+    $("play").disabled = $("play-drive").disabled;  // Play starts the newly selected drive
+    if (drive) setC4Status("Selected: " + driveLabel(drive) + ". Press Play drive.");
+  });
+  video.addEventListener("playing", prefetchNext);
+  $("segment").addEventListener("change", () => {
+    const drive = driveById($("drive").value);
+    if (drive && current) loadClip(drive.route, Number($("segment").value), isPlaying());
+    else updateNav();
+  });
+  $("play-drive").addEventListener("click", playDrive);
+  $("prev-seg").addEventListener("click", () => stepSegment(-1));
+  $("next-seg").addEventListener("click", () => stepSegment(1));
+  $("retry").addEventListener("click", () => { if (retryAction) retryAction(); });
+  video.addEventListener("ended", () => {
+    const drive = current && driveById(current.route);
+    const next = drive && drive.segments[drive.segments.indexOf(current.seg) + 1];
+    if (next !== undefined && next !== null) loadClip(drive.route, next, true);  // stays inside this drive
+    else {
+      wantPlay = false;
+      setC4Status("End of drive. Choose another drive and press Play drive.");
+    }
+  });
+  loadDrives();
+}
+
+function loadLocal() {
+  video.src = "/video.mp4";
+  fetch("/telemetry.json").then((response) => {
+    if (!response.ok) throw Error("Telemetry unavailable");
+    return response.json();
+  }).then(applyTelemetry).catch(() => telemetryFailed("Could not load telemetry for this recording."));
+}
+
+fetch("/mode.json").then((response) => response.json()).then((data) => {
+  if (data.mode === "c4") initC4();
+  else loadLocal();
+}).catch(() => telemetryFailed("Could not reach the replay server."));
+</script>
+</body>
+</html>
