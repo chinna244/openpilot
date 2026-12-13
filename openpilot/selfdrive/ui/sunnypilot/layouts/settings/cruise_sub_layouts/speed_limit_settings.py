@@ -1,3 +1,4 @@
+
 """
 Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 
@@ -12,8 +13,8 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import OffsetType as SpeedLimitOffsetType
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import TIER_PARAMS, tier_bounds
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import car_shows_limit
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets import get_highlighted_description
 from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, option_item_sp, simple_button_item_sp, LineSeparatorSP
@@ -22,7 +23,7 @@ from openpilot.system.ui.widgets.network import NavButton
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 SPEED_LIMIT_MODE_BUTTONS = [tr("Off"), tr("Info"), tr("Warning"), tr("Assist")]
-SPEED_LIMIT_OFFSET_TYPE_BUTTONS = [tr("None"), tr("Fixed"), tr("%")]
+SPEED_LIMIT_OFFSET_TYPE_BUTTONS = [tr("None"), tr("Fixed"), tr("%"), tr("Per Speed")]
 
 SPEED_LIMIT_MODE_DESCRIPTIONS = [
   tr("Off: No speed limit features."),
@@ -38,7 +39,9 @@ SPEED_LIMIT_OFFSET_DESCRIPTIONS = [
   tr("None: No Offset"),
   tr("Fixed: Adds a fixed offset [Speed Limit + Offset]"),
   tr("Percent: Adds a percent offset [Speed Limit + (Offset % Speed Limit)]"),
+  tr("Per Speed: Each speed limit range has its own fixed offset [Speed Limit + Range Offset]"),
 ]
+
 
 
 class PanelType(IntEnum):
@@ -73,15 +76,13 @@ class SpeedLimitSettingsLayout(Widget):
       button_width=720,
       callback=lambda: self._set_current_panel(PanelType.POLICY)
     )
-    # cars that report no limit always use the map
-    self._source_button.set_visible(lambda: car_shows_limit(ui_state.CP, ui_state.CP_SP))
 
     self._speed_limit_offset_type = multiple_button_item_sp(
       title=lambda: tr("Speed Limit Offset"),
       description="",
       buttons=SPEED_LIMIT_OFFSET_TYPE_BUTTONS,
       param="SpeedLimitOffsetType",
-      button_width=450,
+      button_width=380,
     )
 
     self._speed_limit_value_offset = option_item_sp(
@@ -93,13 +94,28 @@ class SpeedLimitSettingsLayout(Widget):
       label_callback=self._get_offset_label,
     )
 
+    # One offset control per speed limit range.
+    # The title and description dynamically follow the selected speed unit.
+    self._tier_offsets = []
+    for idx, param in enumerate(TIER_PARAMS):
+      item = option_item_sp(
+        title=lambda i=idx: self._get_tier_offset_title(i),
+        param=param,
+        min_value=-30,
+        max_value=30,
+        description=lambda i=idx: self._get_tier_description(i),
+        label_callback=self._get_tier_label,
+      )
+      self._tier_offsets.append(item)
+
     items = [
       self._speed_limit_mode,
       LineSeparatorSP(40),
       self._source_button,
       LineSeparatorSP(40),
       self._speed_limit_offset_type,
-      self._speed_limit_value_offset
+      self._speed_limit_value_offset,
+      *self._tier_offsets,
     ]
     return items
 
@@ -128,6 +144,35 @@ class SpeedLimitSettingsLayout(Widget):
     elif offset_type == int(SpeedLimitOffsetType.fixed):
       return f"{value} {unit}"
     return str(value)
+
+  @staticmethod
+  def _get_tier_label(value):
+    unit = tr("km/h") if ui_state.is_metric else tr("mph")
+    return f"{value} {unit}"
+
+  @staticmethod
+  def _get_tier_offset_title(idx: int):
+    """Build the tier title using the driver's selected speed unit."""
+    lower, upper = tier_bounds(ui_state.is_metric)[idx]
+    unit = tr("km/h") if ui_state.is_metric else tr("mph")
+    if lower is None:
+      speed_range = f"0–{upper} {unit}"
+    elif upper is None:
+      speed_range = f"Over {lower} {unit}"
+    else:
+      speed_range = f"{lower + 1}–{upper} {unit}"
+    return f"{tr('Offset')} - {speed_range}"
+
+  @staticmethod
+  def _get_tier_description(idx: int):
+    """Describe which speed limits this tier covers in the driver's selected unit."""
+    lower, upper = tier_bounds(ui_state.is_metric)[idx]
+    unit = tr("km/h") if ui_state.is_metric else tr("mph")
+    if lower is None:
+      return tr("Applies when the speed limit is 0 to {} {}.").format(upper, unit)
+    if upper is None:
+      return tr("Applies when the speed limit is over {} {}.").format(lower, unit)
+    return tr("Applies when the speed limit is {} to {} {}.").format(lower + 1, upper, unit)
 
   def _update_state(self):
     super()._update_state()
@@ -164,7 +209,12 @@ class SpeedLimitSettingsLayout(Widget):
       self._speed_limit_mode.action_item.set_enabled_buttons(None)
 
     offset_type = ui_state.params.get("SpeedLimitOffsetType", return_default=True)
-    self._speed_limit_value_offset.set_visible(offset_type != int(SpeedLimitOffsetType.off))
+    per_speed = offset_type == int(SpeedLimitOffsetType.per_speed)
+
+    # Single offset control for fixed / percent, tier controls for per speed.
+    self._speed_limit_value_offset.set_visible(offset_type != int(SpeedLimitOffsetType.off) and not per_speed)
+    for item in self._tier_offsets:
+      item.set_visible(per_speed)
 
   def _render(self, rect):
     if self._current_panel == PanelType.POLICY:
@@ -185,3 +235,4 @@ class SpeedLimitSettingsLayout(Widget):
   def hide_event(self):
     self._current_panel = PanelType.SETTINGS
     self._scroller.hide_event()
+

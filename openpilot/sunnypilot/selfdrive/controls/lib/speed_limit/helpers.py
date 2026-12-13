@@ -73,3 +73,13 @@ def set_speed_limit_assist_availability(CP: car.CarParams, CP_SP: custom.CarPara
       params.put("SpeedLimitMode", int(SpeedLimitMode.warning), block=True)
 
   return allowed
+
+
+def prompt_target(sm) -> float:
+  """m/s the confirm prompt names: the arbiter's target (what a press is judged against), else (pcm machine or no
+  arbiter limit) the resolver's speedLimitFinalLast."""
+  try:
+    offer = float(sm['carStateSP'].zoompilot.cruiseSession.offerTarget)
+  except (KeyError, AttributeError):
+    offer = 0.
+  return offer if offer > 0. else float(sm['longitudinalPlanSP'].speedLimit.resolver.speedLimitFinalLast)
