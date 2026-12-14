@@ -31,7 +31,7 @@ class AlphaLongitudinalTogglesMici:
                                                               "Hold the distance button to switch it."))
 
     # Mazda: silence the radar over UDS and stand in for it (teardown, the default) or race its frames (race, still
-    # being proven), on the PCM classes the race is offered on. card reads it at the car start, so onroad a change
+    # being proven), wherever the race is offered (long_mode.race_offered). card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     # options in RADAR_MODE_* order: the toggle stores the index
     self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active (BETA)")],

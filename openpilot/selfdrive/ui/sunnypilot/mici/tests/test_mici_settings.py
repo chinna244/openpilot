@@ -1169,11 +1169,11 @@ class TestAlphaLongitudinalPanelMici:
 
   @pytest.mark.parametrize(("brand", "alpha", "race_pcm", "visible"), [
     ("mazda", True, True, True),
-    ("mazda", True, False, False),  # a PCM class the race is not offered on
+    ("mazda", True, False, True),  # unverified: offered too
     ("mazda", False, True, False),  # no alpha long on this car
     ("toyota", True, True, False),
   ])
-  def test_radar_method_shows_only_on_a_race_pcm(self, params, monkeypatch, brand, alpha, race_pcm, visible):
+  def test_radar_method_shows_where_the_race_is_offered(self, params, monkeypatch, brand, alpha, race_pcm, visible):
     from opendbc.car.structs import car
     from openpilot.cereal import custom
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici

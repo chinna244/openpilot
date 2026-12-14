@@ -25,7 +25,7 @@ def _items(node):
 
 
 class TestRadarMethodRow(OpenpilotTestCase):
-  """sunnylink shows the radar method only where the device does: a Mazda on a PCM the race is offered on."""
+  """sunnylink shows the radar method only where the device does: a Mazda whose engine part the race is offered on."""
 
   @staticmethod
   def _caps(**cp):
@@ -40,7 +40,7 @@ class TestRadarMethodRow(OpenpilotTestCase):
   def test_follows_the_car(self):
     for brand, alpha, pcm, offered in [
       ("mazda", True, b'PX2G-188K2-H', True),
-      ("mazda", True, b'PYFB-188K2-A', False),
+      ("mazda", True, b'PYFB-188K2-A', True),  # unverified: offered too
       ("mazda", False, b'PX2G-188K2-H', False),
       ("toyota", True, b'PX2G-188K2-H', False),
     ]:

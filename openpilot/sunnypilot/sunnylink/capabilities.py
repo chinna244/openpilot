@@ -76,7 +76,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "hyundai_alpha_long_available": "Hyundai Alpha Longitudinal available",
   "toyota_tss2": "Toyota TSS2 platform",
   "mazda_cx5_2022": "Mazda CX-5 2022",
-  "mazda_race_offered": "Mazda radar method choice (PW8G or PX2 PCM)",
+  "mazda_race_offered": "Mazda radar method choice (engine part read, not on the deny list)",
   "custom_model_active": "Non-Default model selected",
 }
 
