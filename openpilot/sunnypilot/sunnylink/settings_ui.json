@@ -513,6 +513,38 @@
           ]
         },
         {
+          "id": "mazda_angle",
+          "title": "Mazda Steering",
+          "description": "",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "mazda_angle_eps",
+              "equals": true
+            }
+          ],
+          "items": [
+            {
+              "key": "MazdaEpsAngleMode",
+              "widget": "toggle",
+              "title": "Steer by Angle",
+              "description": "Steers the angle EPS by angle. Off steers by torque, like stock firmware. Changes only while the car is off.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "mazda_angle_eps",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "id": "lane_change",
           "title": "Lane Change",
           "description": "Automatic lane change timing and behavior",
