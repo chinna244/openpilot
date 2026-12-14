@@ -234,7 +234,7 @@ class Tailscale:
   def check_update(self, now: float) -> None:
     if self.next_update is None:
       self.next_update = now + UPDATE_FIRST
-    if now < self.next_update or self.params.get_bool("NetworkMetered") or self.params.get_bool("IsOnroad") or self.state.get("status") != "connected":
+    if now < self.next_update or self.params.get_bool("NetworkMetered") or not self.params.get_bool("IsOffroad") or self.state.get("status") != "connected":
       return
     self.next_update = now + UPDATE_EVERY
     try:
@@ -313,8 +313,8 @@ class Tailscale:
   def step(self, now: float) -> None:
     if not self.ensure_installed(now):
       return
-    if self.proc is not None and self.proc.poll() is None and self.version != current():
-      self.stop_daemon()  # a newer version was installed: start again from it
+    if self.proc is not None and self.proc.poll() is None and self.version != current() and self.params.get_bool("IsOffroad"):
+      self.stop_daemon()  # a newer version was installed: start again from it once parked, not mid-drive
     if self.ensure_daemon(now):
       self.update(now)
       self.check_update(now)

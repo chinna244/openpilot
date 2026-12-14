@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from openpilot.common.params import Params
 from openpilot.sunnypilot import tailscale
 from openpilot.sunnypilot.tailscale import tailscaled as ts
 from openpilot.system.manager.process_config import managed_processes
@@ -17,15 +18,20 @@ from openpilot.system.manager.process_config import managed_processes
 
 class FakeParams:
   def __init__(self, **values):
+    for key in values:
+      Params().check_key(key)
     self.values = values
 
   def get_bool(self, key):
+    Params().check_key(key)  # a key the real Params does not know raises on the device
     return bool(self.values.get(key))
 
   def get(self, key):
+    Params().check_key(key)
     return self.values.get(key)
 
   def put(self, key, value, block=False):
+    Params().check_key(key)
     self.values[key] = value
 
   def remove(self, key):
@@ -340,7 +346,7 @@ def test_daily_update_installs_newer_and_keeps_previous(root, monkeypatch):
   monkeypatch.setattr(ts, "latest_release", lambda: (newer, "a" * 64))
   calls = []
   monkeypatch.setattr(ts, "install", lambda v, sha=None, keep=None: calls.append((v, sha, keep)) or fake_install(root, v))
-  t = ts.Tailscale(FakeParams())
+  t = ts.Tailscale(FakeParams(IsOffroad=True))
   t.state = {"status": "connected"}
   t.check_update(0.0)
   t.check_update(ts.UPDATE_FIRST - 1)
@@ -354,15 +360,15 @@ def test_daily_update_installs_newer_and_keeps_previous(root, monkeypatch):
 def test_no_update_on_metered_driving_or_not_connected(root, monkeypatch):
   fake_install(root, tailscale.VERSION)
   monkeypatch.setattr(ts, "latest_release", lambda: pytest.fail("checked"))
-  t = ts.Tailscale(FakeParams(NetworkMetered=True))
+  t = ts.Tailscale(FakeParams(NetworkMetered=True, IsOffroad=True))
   t.state = {"status": "connected"}
   t.check_update(0.0)
   t.check_update(ts.UPDATE_FIRST)
-  t = ts.Tailscale(FakeParams(IsOnroad=True))
+  t = ts.Tailscale(FakeParams())  # driving: IsOffroad is not set
   t.state = {"status": "connected"}
   t.check_update(0.0)
   t.check_update(ts.UPDATE_FIRST)
-  t = ts.Tailscale(FakeParams())
+  t = ts.Tailscale(FakeParams(IsOffroad=True))
   t.state = {"status": "log in needed"}
   t.check_update(0.0)
   t.check_update(ts.UPDATE_FIRST)
@@ -432,10 +438,14 @@ def test_restarts_from_a_newly_installed_version(root, monkeypatch):
   started = []
   monkeypatch.setattr(ts.subprocess, "Popen", lambda args, **k: started.append(args[0]) or LiveProc())
   monkeypatch.setattr(ts, "cli", StatusCli({"BackendState": "Running"}))
-  t = ts.Tailscale(FakeParams())
+  params = FakeParams()  # driving: IsOffroad is not set
+  t = ts.Tailscale(params)
   t.step(0.0)
   fake_install(root, "99.0.0")
   t.step(2.0)
+  assert len(started) == 1, "no restart while driving"
+  params.put("IsOffroad", True)
+  t.step(4.0)
   assert len(started) == 2 and "99.0.0" in started[1]
 
 
