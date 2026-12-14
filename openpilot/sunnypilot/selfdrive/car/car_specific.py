@@ -106,7 +106,7 @@ class CarSpecificEventsSP:
             events.remove(EventName.resumeRequired)
 
     elif self.CP.brand == 'mazda':
-      if CS.stockFcw:
+      if CS.stockFcw and CS.vEgo > 2.5:  # 2.5 m/s = 5.6 mph: not while creeping at a wall (zoompilot PR 38, route 2a)
         # The car's own collision warning gets openpilot's alert: upstream shows nothing for stockFcw, and the
         # radar's comes with no model or planner warning beside it (route 000001a8 t=416.4).
         events.add(EventName.fcw)
