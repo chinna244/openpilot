@@ -53,7 +53,7 @@ def rig(alerts=("canError/immediateDisable", "commIssue/softDisable"), enabled=F
   return SimpleNamespace(
     state_machine=SimpleNamespace(current_alert_types=[ET.PERMANENT, ET.IMMEDIATE_DISABLE], soft_disable_timer=0),
     personality=log.LongitudinalPersonality.standard, CP=None, is_metric=False, enabled=enabled,
-    sm=_Sm(), events=_Events(list(alerts)), events_sp=_Events([]), AM=_AM(), key_off_frame=None)
+    sm=_Sm(), events=_Events(list(alerts)), events_sp=_Events([]), AM=_AM(), key_off_frame=None, parked_alert_frame=None)
 
 
 def step(r, CS):
@@ -86,11 +86,47 @@ def test_can_bus_missing_hidden_too():
   assert step(r, cs()) == []
 
 
+LAG = int(sd.KEY_OFF_IGNITION_LAG_S / DT_CTRL)
+
+
 @pytest.mark.parametrize("ign_can,ign_line", [(True, False), (False, True)])
-def test_ignition_on_shows_can_error(ign_can, ign_line):
+def test_ignition_on_in_park_shows_can_error_after_the_lag(ign_can, ign_line):
   r = rig()
   r.sm.pandas = [panda(ign_can, ign_line)]
+  for _ in range(LAG):
+    assert step(r, cs()) == ["commIssue/softDisable"]
   assert "canError/immediateDisable" in step(r, cs())
+
+
+def test_can_quiet_before_the_ignition_report_stays_hidden():
+  # route 0000002a t=661.979: canValid fell 8 ms before pandaStates reported the ignition off
+  r = rig(alerts=("canError/immediateDisable", "controlsMismatch/immediateDisable"))
+  r.sm.pandas = [panda(ign_can=True)]
+  assert step(r, cs()) == []
+  r.sm.pandas = [panda()]                          # the report arrives inside the lag
+  for _ in range(int(sd.KEY_OFF_ALERT_GRACE_S / DT_CTRL)):
+    assert step(r, cs()) == []
+  assert "canError/immediateDisable" in step(r, cs())
+
+
+def test_flapping_fault_in_park_still_shows():
+  # a fault that clears and comes back inside the lag keeps the first appearance's clock
+  r = rig()
+  r.sm.pandas = [panda(ign_can=True)]
+  for i in range(3 * LAG):
+    r.events = _Events(["canError/immediateDisable"] if i % 20 < 15 else [])
+    shown = step(r, cs())
+    if i > LAG and i % 20 < 15:
+      assert "canError/immediateDisable" in shown
+
+
+def test_lag_restarts_after_leaving_park():
+  r = rig()
+  r.sm.pandas = [panda(ign_can=True)]
+  for _ in range(LAG + 1):
+    step(r, cs())
+  step(r, cs(GearShifter.drive, 0.0))
+  assert step(r, cs()) == ["commIssue/softDisable"]
 
 
 def test_driving_shows_can_error():
@@ -120,13 +156,12 @@ def test_controls_mismatch_hidden_at_key_off():
   assert "controlsMismatch/immediateDisable" in step(r, cs())
 
 
-@pytest.mark.parametrize("case", ["driving", "engaged", "ignition on"])
+@pytest.mark.parametrize("case", ["driving", "engaged", "stopped in drive"])
 def test_controls_mismatch_shown_outside_key_off(case):
   r = rig(alerts=("controlsMismatch/immediateDisable",), enabled=case == "engaged")
-  if case == "ignition on":
-    r.sm.pandas = [panda(ign_can=True)]
-  shown = step(r, cs(GearShifter.drive, 20.0) if case == "driving" else cs())
-  assert "controlsMismatch/immediateDisable" in shown
+  r.sm.pandas = [panda(ign_can=True)]
+  CS = {"driving": cs(GearShifter.drive, 20.0), "engaged": cs(), "stopped in drive": cs(GearShifter.drive, 0.0)}[case]
+  assert "controlsMismatch/immediateDisable" in step(r, CS)
 
 
 def test_lateral_mismatch_stays_shown():
