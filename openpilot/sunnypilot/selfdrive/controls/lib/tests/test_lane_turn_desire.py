@@ -1,3 +1,4 @@
+import random
 from types import SimpleNamespace
 
 from openpilot.cereal import log
@@ -118,6 +119,8 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
     self.plan = SimpleNamespace(shouldStop=False, modelMonoTime=self.now - 1)
     self.state = fake_turn_inputs(self.car, self.control, self.plan, self.now, self.controls)
     self.assertEqual(self.select(), log.Desire.none)
+    for _ in range(21):  # the plan has driven on for TURN_PLAN_HOLD_NS before the signal
+      self.assertEqual(self.step(), log.Desire.none)
     self.car.leftBlinker = True
 
   def step(self, desire=log.Desire.none, *, plan_end_speed=5., model_stop=False, dt_ns=50_000_000):
@@ -234,6 +237,88 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
       d = self.step()
     self.assertEqual(d, log.Desire.turnLeft)
 
+  def test_one_frame_over_the_gate_at_a_red_light_does_not_start_a_turn(self):
+    # route 00000033 95623cb5af t=276.1-276.5: stopping for a red, one frame at 6.17 mph, then stopping again
+    for mph in (1.03, 0.60, 0.65, 0.67, 0.88, 0.56, 0.51, 0.73, 6.17, 0.7, 0.6, 0.9):
+      self.assertEqual(self.step(plan_end_speed=mph / 2.23694), log.Desire.none)
+
+  def test_plan_must_drive_on_for_the_hold(self):
+    self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    for _ in range(20):
+      self.assertEqual(self.step(), log.Desire.none)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_hold_counts_at_a_standstill(self):
+    # a green light: the plan drives on before the car moves, the turn starts as it moves off
+    self.car.vEgo, self.car.standstill = 0., True
+    self.step(plan_end_speed=0.)
+    for _ in range(25):
+      self.assertEqual(self.step(), log.Desire.none)
+    self.car.vEgo, self.car.standstill = 0.6, False
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_late_frame_keeps_the_hold_but_a_gap_starts_it_over(self):
+    self.step(plan_end_speed=None)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    # modeld passes None once the last model frame is over 150 ms old; the next good one comes ~50 ms after that
+    self.assertEqual(self.step(plan_end_speed=None, dt_ns=160_000_000), log.Desire.none)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    for _ in range(8):
+      self.assertEqual(self.step(plan_end_speed=None), log.Desire.none)
+    self.assertEqual(self.step(), log.Desire.none)
+
+  def test_rolling_turn_waiting_on_the_hold_starts_in_the_junction(self):
+    # review: a one-frame dip just before a tight rolling turn lost the desire for the whole signal cycle
+    self.car.vEgo = 4.
+    self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    self.controls.curvature = -1 / 9.
+    seen = [self.step() for _ in range(35)]
+    first = seen.index(log.Desire.turnLeft)
+    self.assertGreaterEqual(first * 0.05 * 4. / 9., 0.349 - 0.03)  # not before 20 deg
+    self.assertLess(first, 20)  # nor only once the hold is over
+
+  def test_a_dip_in_the_junction_before_any_start_does_not_start_one(self):
+    self.car.vEgo = 4.
+    self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    self.controls.curvature = -1 / 9.
+    for _ in range(10):
+      self.assertEqual(self.step(), log.Desire.none)
+    for _ in range(10):  # passes 20 deg planning to stop
+      self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    for _ in range(25):
+      self.assertEqual(self.step(), log.Desire.none)
+
+  def test_running_turn_resumes_without_the_hold_only_once_in_the_turn(self):
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    self.assertEqual(self.step(), log.Desire.none)  # still short of the junction: the hold starts over
+    self.controls.curvature = -0.04
+    for _ in range(45):  # ~26 deg
+      self.step()
+    self.assertEqual(self.step(plan_end_speed=1.), log.Desire.none)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_never_starts_within_the_hold_of_a_stopping_plan(self):
+    rng = random.Random(0)
+    last_low, last_good, run_start, starts = 0, self.now, self.now - 1_000_000_000, 0  # setUp has held it
+    for _ in range(20000):
+      plan = rng.choices((rng.uniform(1.6, 10.), rng.uniform(-0.2, 1.5), None, float('nan')), (200, 2, 4, 1))[0]
+      dt_ns = rng.choices((50_000_000, 120_000_000, 400_000_000), (100, 3, 1))[0]
+      d = self.step(plan_end_speed=plan, dt_ns=dt_ns)
+      good = plan is not None and plan == plan and plan >= 3.5 / 2.23694
+      if plan is not None and plan == plan and not good:
+        last_low, run_start = self.now, None
+      if good:
+        if run_start is None or self.now - last_good > 350_000_000:
+          run_start = self.now
+        last_good = self.now
+      if d == log.Desire.turnLeft:
+        starts += 1
+        self.assertTrue(good)
+        self.assertGreater(self.now - last_low, 1_000_000_000)
+        self.assertGreaterEqual(self.now - run_start, 1_000_000_000)
+    self.assertGreater(starts, 1000)
+
   def test_stale_controls_state_cannot_trigger_turn(self):
     self.state.logMonoTime['controlsState'] = self.now - 100_000_001
     self.assertEqual(self.select(), log.Desire.none)
@@ -261,7 +346,8 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
     for plan in (None, float('nan'), 1.5):
       self.assertEqual(self.select(plan_end_speed=plan), log.Desire.none)
     self.car.vEgo = 0.49
-    self.assertEqual(self.select(), log.Desire.none)
+    for _ in range(21):  # the 1.5 m/s plan started the hold over
+      self.assertEqual(self.step(), log.Desire.none)
     self.car.vEgo = 0.5
     self.assertEqual(self.select(), log.Desire.turnLeft)
 

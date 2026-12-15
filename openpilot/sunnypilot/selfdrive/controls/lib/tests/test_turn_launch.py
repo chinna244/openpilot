@@ -1,0 +1,289 @@
+import math
+import random
+from types import SimpleNamespace as NS
+
+import pytest
+
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.sunnypilot.selfdrive.controls.lib.turn_launch import (TurnLaunch, LIFT_MAX, LIFT_RISE, LIFT_FALL, STEER_DRAG, LAUNCH_ACCEL_BP,
+                                                                    LAUNCH_ACCEL_V)
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import StopPlan
+
+DT = 0.05
+MPH = 0.44704
+T = [10. * (i / 32.) ** 2 for i in range(33)]
+
+
+def lead(present=False, d=10., v=0.):
+  return NS(present=present, dRel=d, vLead=v)
+
+
+def sm(v=2., accel=0.75, left=True, right=False, gas=False, brake=False, angle=0., curvature=0., end=24. * MPH, lead1=None, lead2=None):
+  vel = [v + (end - v) * t / 10. for t in T]
+  return {'carState': NS(leftBlinker=left, rightBlinker=right, gasPressed=gas, brakePressed=brake, steeringAngleDeg=angle),
+          'modelV2': NS(action=NS(desiredAcceleration=accel), velocity=NS(x=vel, t=T)),
+          'controlsState': NS(curvature=curvature, forceDecel=False),
+          'radarState': NS(leadOne=lead1 or lead(), leadTwo=lead2 or lead())}
+
+
+def armed(lifted=True):
+  launch = TurnLaunch(DT)
+  assert launch.update(sm(v=0., accel=0.), 0., 0., block=False) == 0.
+  if lifted:
+    for _ in range(20):
+      step(launch)
+    assert launch.lift == pytest.approx(LIFT_MAX)
+  return launch
+
+
+def step(launch, v=2., accel=0.75, block=False, **kw):
+  return launch.update(sm(v=v, accel=accel, **kw), v, accel, block=block)
+
+
+def test_lifts_a_slow_model_to_the_profile():
+  launch = armed()
+  assert step(launch, accel=1.0) == pytest.approx(min(LIFT_MAX, _profile(2.) - 1.0), abs=0.13)
+  for _ in range(10):
+    out = step(launch, accel=1.0)
+  assert out == pytest.approx(_profile(2.) - 1.0)
+
+
+def _profile(v):
+  import numpy as np
+  return float(np.interp(v, LAUNCH_ACCEL_BP, LAUNCH_ACCEL_V))
+
+
+def test_turned_wheel_adds_the_drag():
+  launch = armed()
+  for _ in range(20):
+    out = step(launch, angle=-150.)
+  assert out == pytest.approx(LIFT_MAX + STEER_DRAG)
+
+
+def test_only_after_a_stop_and_once():
+  rolling = TurnLaunch(DT)
+  assert all(step(rolling) == 0. for _ in range(40))
+  launch = armed()
+  step(launch, v=16. * MPH)
+  for _ in range(20):
+    out = step(launch)
+  assert out == 0.
+
+
+@pytest.mark.parametrize('kw', [{'left': False}, {'right': True}, {'accel': 0.45}, {'end': 11. * MPH}, {'curvature': 0.7},
+                                {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}, {'lead1': lead(True, math.nan, math.nan)},
+                                {'end': math.nan}, {'angle': math.nan}])
+def test_never_starts_without_each_condition(kw):
+  launch = armed(lifted=False)
+  assert all(step(launch, **kw) == 0. for _ in range(40))
+  launch = armed()
+  for _ in range(8):
+    out = step(launch, **kw)
+  assert out == 0.
+
+
+def test_a_far_or_leaving_lead_does_not_stop_it():
+  for far in (lead(True, 26., 0.), lead(True, 10., 5.)):
+    launch = armed(lifted=False)
+    for _ in range(20):
+      out = step(launch, lead1=far)
+    assert out == pytest.approx(LIFT_MAX)
+
+
+@pytest.mark.parametrize('kw', [{'brake': True}, {'gas': True}, {'block': True}, {'accel': 0.1}, {'accel': -2.}, {'accel': math.nan}])
+def test_hazards_drop_it_at_once(kw):
+  assert step(armed(), **kw) == 0.
+
+
+def test_a_brake_ends_it_until_the_next_stop():
+  launch = armed()
+  step(launch, brake=True)
+  assert all(step(launch) == 0. for _ in range(40))
+  step(launch, v=0., accel=0.)
+  for _ in range(20):
+    out = step(launch)
+  assert out == pytest.approx(LIFT_MAX)
+
+
+def test_bounds_hold_for_any_input():
+  rng = random.Random(0)
+  launch, prev, lifted = TurnLaunch(DT), 0., 0
+  v = accel = 0.
+  for i in range(30000):
+    if i % 60 == 0:
+      v, accel = 0., rng.uniform(-1., 1.5)
+    v = min(max(v + rng.uniform(-0.05, 0.12), 0.), 9.)
+    accel = min(max(accel + rng.uniform(-0.1, 0.1), -3.), 2.) if rng.random() > 0.01 else math.nan
+    kw = {'brake': rng.random() < 0.01, 'gas': rng.random() < 0.01, 'block': rng.random() < 0.01, 'angle': rng.uniform(-400, 400)}
+    out = step(launch, v=v, accel=accel, **kw)
+    assert math.isfinite(out) and 0. <= out <= LIFT_MAX + STEER_DRAG + 1e-9
+    assert out - prev <= LIFT_RISE * DT + 1e-9
+    if kw['brake'] or kw['gas'] or kw['block'] or not accel >= 0.2:
+      assert out == 0.
+    elif out < prev:
+      assert prev - out <= LIFT_FALL * DT + 1e-9
+    lifted += out > 0.1
+    prev = out
+  assert lifted > 1000
+
+
+def planner(brand='mazda', op_long=True, launch=None):
+  return NS(turn_launch=launch, CP=NS(brand=brand, openpilotLongitudinalControl=op_long), fcw=False, force_stop_plan=StopPlan())
+
+
+def hook(o, stop=False, reset=False, **kw):
+  return LongitudinalPlanner.update_turn_launch(o, sm(**kw), 2., reset, 0.75, stop)
+
+
+def test_planner_hook_raises_only_the_candidate_on_mazda_op_long():
+  assert hook(planner(launch=armed())) == pytest.approx(0.75 + LIFT_MAX, abs=0.02)
+  assert hook(planner(brand='toyota', launch=armed())) == 0.75
+  assert hook(planner(op_long=False, launch=armed())) == 0.75
+
+
+def test_planner_hook_drops_it_for_stops_and_hazards():
+  assert hook(planner(launch=armed()), stop=True) == 0.75
+  assert hook(planner(launch=armed()), reset=True) == 0.75
+  for plan in (StopPlan(forcing=True), StopPlan(obstacle_m=5.), StopPlan(speed_ceiling_mps=3.)):
+    o = planner(launch=armed())
+    o.force_stop_plan = plan
+    assert hook(o) == 0.75
+  o = planner(launch=armed())
+  o.fcw = True
+  assert hook(o) == 0.75
+  data = sm()
+  data['controlsState'].forceDecel = True
+  assert LongitudinalPlanner.update_turn_launch(planner(launch=armed()), data, 2., False, 0.75, False) == 0.75
+
+
+def test_planner_hook_survives_an_error():
+  o = planner(launch=armed())
+  assert LongitudinalPlanner.update_turn_launch(o, {}, 2., False, 0.75, False) == 0.75
+  assert o.turn_launch is None
+  assert hook(o) == 0.75
+
+
+# ---------- through the whole host planner (LongitudinalPlanner.update)
+def run_planners(secs=5., v_set=30. * MPH, lead_d=None, accel=0.75, stop=False, cap=None, follow=False):
+  """The planner with and without the turn launch on one signalled pull-away from a stop; rows of (with, without)."""
+  from collections import defaultdict
+
+  from opendbc.car.mazda.interface import CarInterface
+  from opendbc.car.mazda.values import CAR
+  from opendbc.car.structs import car
+  from openpilot.cereal import custom, log, messaging
+  from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+
+  class PSM(dict):
+    valid = alive = defaultdict(lambda: True)
+    logMonoTime = defaultdict(int)
+
+    def all_checks(self, service_list=None):
+      return True
+
+  CP = CarInterface.get_non_essential_params(CAR.MAZDA_CX5_2022)
+  CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.MAZDA_CX5_2022)
+  CP.openpilotLongitudinalControl = True
+  planners = [LongitudinalPlanner(CP, CP_SP), LongitudinalPlanner(CP, CP_SP)]
+  planners[1].turn_launch = None
+  if cap is not None:
+    for p in planners:
+      p.update_pre_turn = lambda sm: cap
+  v, rows = 0., []
+  for i in range(int(secs / DT)):
+    cs = car.CarState(vEgo=v, aEgo=0., standstill=v < .01, vCruise=v_set * 3.6, vCruiseCluster=v_set * 3.6, leftBlinker=True,
+                      steeringAngleDeg=100.)
+    cs.cruiseState.enabled = True
+    model = log.ModelDataV2()
+    model.init('leadsV3', 3)
+    model.velocity.t, model.velocity.x = T, [v + (24. * MPH - v) * t / 10. for t in T]
+    model.position.t, model.position.x = T, [v * t + (24. * MPH - v) * t * t / 20. for t in T]
+    model.action.desiredAcceleration, model.action.shouldStop = accel, stop
+    radar = log.RadarState()
+    if lead_d is not None:
+      radar.leadOne.present, radar.leadOne.dRel, radar.leadOne.vLead, radar.leadOne.vRel = True, lead_d, 0., -v
+    PSM.logMonoTime['modelV2'] = int((100. + i * DT) * 1e9)
+    data = PSM({'radarState': radar, 'modelV2': model, 'carState': cs,
+                'controlsState': log.ControlsState(longControlState=LongCtrlState.pid),
+                'selfdriveState': log.SelfdriveState(), 'vehicleParameters': log.VehicleParameters(),
+                'carControl': car.CarControl(enabled=True, longActive=True), 'carStateSP': custom.CarStateSP(),
+                'liveMapDataSP': custom.LiveMapDataSP(), 'gpsLocation': log.GpsLocationData(), 'gpsLocationExternal': log.GpsLocationData(),
+                'customReserved11': messaging.new_message('customReserved11').customReserved11,
+                'customReserved12': messaging.new_message('customReserved12').customReserved12})
+    for p in planners:
+      p.update(data)
+    rows.append([(p.a_target_published, float(p.output_a_target), p.v_desired_filter.x, p.a_cruise, p.output_should_stop) for p in planners])
+    if not stop:
+      v += (planners[0].a_target_published if follow else 0.75) * DT
+  return rows
+
+
+def test_full_planner_lifts_only_what_is_published():
+  rows = run_planners()
+  assert max(new[0] - old[0] for new, old in rows) == pytest.approx(LIFT_MAX + STEER_DRAG, abs=0.02)
+  for new, old in rows:
+    assert 0. <= new[0] - old[0] <= LIFT_MAX + STEER_DRAG + 1e-6
+    assert new[1] == old[1] and new[3:] == old[3:]  # its own ask, cruise state and stop are the same with and without it
+
+
+def test_full_planner_other_candidates_still_hold_it():
+  for new, old in run_planners(v_set=3. * MPH):  # the set speed is reached: the cruise candidate holds the plan
+    assert new[0] <= max(old[0], old[3]) + 1e-6
+  assert all(new[0] == old[0] for new, old in run_planners(lead_d=5.))
+  assert all(new == old for new, old in run_planners(stop=True))
+
+
+def test_full_planner_map_caps_still_hold_it():
+  rows = run_planners(cap=0.9)  # over the model's 0.75, under the lifted ask
+  assert max(new[0] for new, _ in rows) == pytest.approx(0.9)
+  assert all(new[0] == old[0] for new, old in run_planners(cap=0.3))
+
+
+def test_a_plan_that_does_not_gain_speed_soon_is_not_lifted():
+  launch = armed(lifted=False)
+  for _ in range(40):
+    data = sm()
+    data['modelV2'].velocity.x = [2. if t < 5. else 24. * MPH for t in T]  # waits, then goes
+    assert launch.update(data, 2., 0.75, block=False) == 0.
+
+
+def test_the_planner_never_thinks_a_lifted_car_is_slower_than_it_is():
+  # review: the speed filter lagged a lifted car by 0.8 m/s, and the lead MPC braked late
+  v = 0.
+  lifted = 0
+  for new, _ in run_planners(follow=True):
+    if new[0] > new[1]:
+      lifted += 1
+      assert new[2] >= v - 1e-6
+      assert new[2] <= v + 0.1
+    v += new[0] * DT
+  assert lifted > 40
+
+
+def test_easing_model_is_eased_off_with():
+  launch = armed(lifted=False)
+  sent = []
+  for accel in (0.9, 0.75, 0.6, 0.5):
+    for _ in range(30):
+      out = step(launch, accel=accel)
+    sent.append(accel + out)
+  assert sent[-1] == pytest.approx(0.5)
+  assert sent[2] == pytest.approx(0.6 + LIFT_MAX / 2)
+  assert sent == sorted(sent, reverse=True)
+  assert sent[1] - sent[3] > 0.25  # at least the model's own drop
+
+
+def test_a_hazard_ends_it_until_the_next_stop():
+  launch = armed()
+  assert launch.update(sm(), 2., 0.75, block=False, hazard=True) == 0.
+  assert all(step(launch) == 0. for _ in range(40))
+  # at the stop itself the plan still says stop: that does not disarm the launch from it
+  launch.update(sm(v=0., accel=0.), 0., 0., block=False, hazard=True)
+  for _ in range(20):
+    out = step(launch)
+  assert out == pytest.approx(LIFT_MAX)
+
+
+def test_drag_does_not_lift_a_model_already_over_the_profile():
+  launch = armed(lifted=False)
+  assert all(step(launch, accel=1.5, angle=150.) == 0. for _ in range(40))

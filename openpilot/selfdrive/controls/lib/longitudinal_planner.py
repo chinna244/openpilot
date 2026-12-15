@@ -25,6 +25,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop im
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import VisionForceStop
 from openpilot.sunnypilot.selfdrive.controls.lib.pre_turn import PreTurnPlanner
 from openpilot.sunnypilot.selfdrive.controls.lib.card_stop_slow import CardStopSlow
+from openpilot.sunnypilot.selfdrive.controls.lib.turn_launch import TurnLaunch
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -112,6 +113,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.pre_turn_error_logged = False
     self.card_stop_slow = CardStopSlow()
     self.card_stop_slow_logged = False  # braking for a card stop sign, last logged
+    self.turn_launch = TurnLaunch(dt)
     self.resume_launch_floor: float | None = None  # the RES launch's e2e floor while one runs
     self.resume_launch_t = 0.  # s since it started
     self.resume_launch_used_ns = 0  # the RES (force stop's sign_resume_ns) the last launch ran for: one launch per press
@@ -387,8 +389,21 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if a_cap is not None:
         a_published = min(a_published, a_cap)
       self.a_target_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX))
+    # the turn launch lifts only the published plan too: in the planner's own state it ran the speed filter ahead of the car, and
+    # smart cruise vision slowed for a curve speed the car had not reached
+    # (but the filter is never left under the real speed: unlifted it lagged a lifted car by 0.8 m/s, and a lead was braked for late)
+    a_turn = self.update_turn_launch(sm, v_ego, reset_state, output_a_target_e2e, self.output_should_stop)
+    if a_turn > output_a_target_e2e:
+      a_published, source, _ = min(candidates[:2] + [(a_turn, LongitudinalPlanSource.e2e, False)], key=lambda c: c[0])
+      if a_cap is not None:
+        a_published = min(a_published, a_cap)
+      if a_published > self.a_target_published:
+        self.a_target_published, self.source_published = float(np.clip(a_published, ACCEL_MIN, ACCEL_MAX)), source
+    lifted = self.a_target_published > self.output_a_target and a_turn > output_a_target_e2e
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+    if lifted:
+      self.v_desired_filter.x = max(self.v_desired_filter.x, v_ego + self.dt * self.output_a_target)
 
   def follow_coast(self, a_mpc, v_ego, leads, stop):
     """the lead candidate, held at FOLLOW_COAST_ACCEL while coasting there keeps FOLLOW_COAST_T behind every radar lead and
@@ -453,6 +468,21 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       cloudlog.exception("card_stop_slow: disabled after an error")
       self.card_stop_slow = None
       return None
+
+  def update_turn_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
+    """the e2e candidate with the turn launch's lift (turn_launch.py); only ever raises it, and the other candidates and the
+    caps still hold what is published. On Mazda openpilot long only. An error disables only it, for the rest of the drive."""
+    if self.turn_launch is None or self.CP.brand != 'mazda' or not self.CP.openpilotLongitudinalControl:
+      return a_e2e
+    try:
+      hazard = (stop_e2e or self.fcw or sm['controlsState'].forceDecel or self.force_stop_plan.forcing or
+                self.force_stop_plan.obstacle_m is not None or self.force_stop_plan.speed_ceiling_mps is not None)
+      lift = self.turn_launch.update(sm, v_ego, float(a_e2e), block=bool(reset_state), hazard=bool(hazard))
+      return a_e2e + lift if math.isfinite(lift) and lift > 0. else a_e2e
+    except Exception:
+      cloudlog.exception("turn_launch: disabled after an error")
+      self.turn_launch = None
+      return a_e2e
 
   def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
     """RES at a stop-sign hold (Vision Force Stop sign_resume_ns): the model's own stop at the line no longer holds the car

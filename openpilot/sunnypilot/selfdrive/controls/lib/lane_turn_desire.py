@@ -17,6 +17,14 @@ TURN_DIRECTIONS = {log.Desire.turnLeft: TurnDirection.turnLeft, log.Desire.turnR
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 TURN_MIN_SPEED = 0.5
 TURN_MIN_PLAN_END_SPEED = 3.5 * CV.MPH_TO_MS
+# The plan must have ended over TURN_MIN_PLAN_END_SPEED this long without a break before a turn starts: at a red light one
+# frame at 6.2 mph between stopping plans (0.5-1.6 mph) started the turn, the plan then turned instead of stopping and the car
+# rolled over the line (route 00000033 95623cb5af t=276.5). Of 462 engaged starts on all local drives this changes 75; of the
+# 37 with video 17 were at a red light. It also counts at a standstill, so a green light's launch has it before the car moves.
+# Past TURN_STARTED_HEADING the car is in the junction: a turn already run resumes without it, as before, and one that only
+# waited for it starts there instead of being lost for the signal cycle.
+TURN_PLAN_HOLD_NS = 1_000_000_000
+TURN_PLAN_HOLD_MAX_GAP_NS = 350_000_000  # longer without a usable plan starts the hold over; one frame over TURN_PLAN_MAX_AGE_NS fits
 TURN_PLAN_MAX_AGE_NS = 150_000_000
 # The turn has happened once the car has turned this far toward the signal side within the last TURN_HEADING_WINDOW_NS
 # (also before the signal came on): no desire is sent again until the signal cycles (route 11 4194559ace: a 0.2 s desire started at 55 deg made the
@@ -54,6 +62,8 @@ class LaneTurnController:
     self.heading = 0.
     self.heading_ns = 0
     self.heading_hist = deque()
+    self.turn_waiting = False  # before TURN_STARTED_HEADING a start waited only for the plan hold running now
+    self.plan_go_ns = self.plan_seen_ns = 0  # since when, and when last, the plan ended over TURN_MIN_PLAN_END_SPEED
     self.reset_stop()
     self.reset_cycle()
     self.read_params()
@@ -77,6 +87,7 @@ class LaneTurnController:
     # a turn desire was sent in this signal cycle: past TURN_STARTED_HEADING it may resume after a dropped frame (blind
     # spot blip, late model frame, latActive flicker, a stop mid-turn); a first one is not started there
     self.turn_ran = False
+    self.turn_waiting = False
 
   def update_heading(self, sm, now_ns, signal_desire):
     """Track the heading (positive to the right, as controlsState.curvature) over the last TURN_HEADING_WINDOW_NS; the turn is
@@ -100,6 +111,20 @@ class LaneTurnController:
       if turned >= TURN_DONE_HEADING:
         self.turn_done = True
 
+  def update_plan_hold(self, now_ns, plan_end_speed):
+    """Whether the plan has ended over TURN_MIN_PLAN_END_SPEED for TURN_PLAN_HOLD_NS. A plan under it starts the hold over; a
+    missing one (a late model frame) does not, unless it lasts TURN_PLAN_HOLD_MAX_GAP_NS."""
+    if plan_end_speed is None or not math.isfinite(plan_end_speed):
+      return False
+    if plan_end_speed < TURN_MIN_PLAN_END_SPEED:
+      self.plan_go_ns = self.plan_seen_ns = 0
+      return False
+    if not self.plan_go_ns or not 0 <= now_ns - self.plan_seen_ns <= TURN_PLAN_HOLD_MAX_GAP_NS:
+      self.plan_go_ns = now_ns
+      self.turn_waiting = False
+    self.plan_seen_ns = now_ns
+    return now_ns - self.plan_go_ns >= TURN_PLAN_HOLD_NS
+
   def record_model_result(self, desire, *, valid, interrupted=False):
     if valid and desire in TURN_DIRECTIONS:
       self.delivered_turn = desire
@@ -120,6 +145,7 @@ class LaneTurnController:
 
   def _select(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported):
     self.update_params()
+    plan_held = self.update_plan_hold(now_ns, plan_end_speed)
     cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
     if not cs.canValid or cs.canTimeout or not self.input_is_fresh(sm, 'carState', now_ns, device.startedMonoTime):
       return current_desire
@@ -165,7 +191,12 @@ class LaneTurnController:
       self.reset_stop()
 
     if (self.signal_stop_hold or signal_desire == self.interrupted_turn or
-        not turn_drives_on(cs.vEgo, plan_end_speed) or (self.turn_started and not self.turn_ran)):
+        not turn_drives_on(cs.vEgo, plan_end_speed) or (self.turn_started and not (self.turn_ran or self.turn_waiting))):
+      return current_desire
+    if (cs.leftBlinker and cs.leftBlindspot) or (cs.rightBlinker and cs.rightBlindspot):
+      return current_desire
+    if not plan_held and not self.turn_started:
+      self.turn_waiting = True
       return current_desire
     if cs.leftBlinker and not cs.leftBlindspot:
       return log.Desire.turnLeft
