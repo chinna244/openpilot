@@ -354,6 +354,16 @@ class TestJetlinkHold(JetlinkCase):
     assert self.hold()["running"] is False and self.hold()["age"] is None
     assert self.act("release")[1]["message"] == "No hold was running"
 
+  def test_usb_port_reported(self):
+    old, jetlink_web.USB_PORT = jetlink_web.USB_PORT, str(self.tmp / "typec_mode")
+    try:
+      assert self.hold()["plugged"] is None  # no such file: can't tell
+      for text, want in (("Nothing attached\n", False), ("Source attached (default current)\n", True)):
+        (self.tmp / "typec_mode").write_text(text)
+        assert self.hold()["plugged"] is want
+    finally:
+      jetlink_web.USB_PORT = old
+
   def test_wake_refused_while_driving(self):
     self.parked = False
     code, r = self.act("wake")

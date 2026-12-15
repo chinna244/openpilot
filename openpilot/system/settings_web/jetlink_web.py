@@ -476,6 +476,7 @@ REPO = Path(__file__).resolve().parents[3]
 HOLD_SCRIPT = REPO / "jetlink_repo" / "scripts" / "comma" / "jetlink_hold.py"
 HOLD_PATTERN = "[j]etlink_hold.py"  # ours and one started from the PC; the [j] keeps pgrep/pkill off themselves
 HOLD_SECS = 600
+USB_PORT = "/sys/class/power_supply/usb/typec_mode"  # "Nothing attached" with no live device on the C4's USB-C port
 # the loan keeps modeld off the Jetson, so the hold's child ends it as soon as the car goes onroad
 UNTIL_ONROAD = """import sys, time
 from openpilot.common.params import Params
@@ -505,9 +506,13 @@ class Hold:
         usb = open(f).read().strip()
       except OSError:
         pass
+    try:
+      plugged = open(USB_PORT).read().strip() != "Nothing attached"
+    except OSError:
+      plugged = None  # can't tell
     now = time.monotonic()
     # age: how long our hold has run, so the app can say the Jetson never answered (powered off can't be woken)
-    return {"running": running, "left": max(0, round(self.until - now)) if ours else None, "age": round(now - self.started) if ours else None, "usb": usb}
+    return {"running": running, "left": max(0, round(self.until - now)) if ours else None, "age": round(now - self.started) if ours else None, "usb": usb, "plugged": plugged}
 
   def wake(self, parked: bool, secs: int = HOLD_SECS) -> tuple[bool, str]:
     if not parked:

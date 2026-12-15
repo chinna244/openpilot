@@ -1811,24 +1811,37 @@ function epsRow(v) { // Steering: the EPS Firmware row, on a Mazda
 }
 
 const JET_WAKE_SECS = 90;  // a sleeping Jetson connects in about a minute; longer means it never answered
+// where the Jetson is while its page can't be found, in one line (hold: the C4's keep-awake hold and its USB port)
+function jetsonAway(x) {
+  const hd = x.hold, age = hd ? hd.age : null, young = age != null && age < JET_WAKE_SECS;
+  if (x.error) return { text: x.error, color: "var(--red)" };
+  if (hd && hd.usb === "configured") return young ? { text: "Awake, joining Wi-Fi…", color: "var(--green)", hint: "The Jetson is on. Its page opens once it joins the C4's hotspot or Wi-Fi." }
+    : { text: "Awake, page not found", color: "var(--orange)", hint: "The Jetson is on and connected by USB, but the C4 can't reach its Jetlink page. Check that it joined the C4's hotspot or the C4's Wi-Fi." };
+  if (!hd || !x.parked) return { text: "Not found", color: "var(--red)" };
+  if (!hd.running) return { text: "Asleep or off", color: "var(--sub)" };
+  if (age == null) return { text: "Waking…", color: "var(--sub)" };  // a hold started from the PC: its age isn't known
+  if (young) return { text: `Waking… ${age} s`, color: "var(--sub)", hint: "A sleeping Jetson shows up in about a minute." };
+  if (hd.plugged === false && hd.usb === "not attached") return { text: "Off or unplugged", color: "var(--red)", hint: "Nothing is answering on the C4's USB port. Check the Jetson's power and USB cable, then Try Again." };
+  return { text: "No answer", color: "var(--red)", hint: "The Jetson didn't connect. A sleeping Jetson wakes by itself, but one that is powered off can't: check its power, then Try Again." };
+}
 function jetlinkView() {
   const v = makeView("Jetlink", "Settings"); v.append(h("h1", {}, "Jetlink"));
   const body = h("div", {}); v.append(body);
-  const line = (t, val, color) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val", style: color ? `color:${color}` : "" }, val ?? "–"));
+  const line = (t, val, color) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val wrap", style: color ? `color:${color}` : "" }, val ?? "–"));
   let sig = "";
   const jetAct = async (action) => { try { const r = await api("/api/jetlink", { action }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } loadJet(true); };
   const holdPart = (x) => {
     if (!("hold" in x)) return [];
     const hd = x.hold || {}, mins = hd.left != null ? ` · ${Math.ceil(hd.left / 60)} min left` : "";
     const awake = hd.running && hd.usb === "configured", young = hd.running && !awake && hd.age != null && hd.age < JET_WAKE_SECS, silent = hd.running && !awake && hd.age != null && !young;
-    const val = !hd.running ? "None (sleeps when parked)" : awake ? `Awake${mins}` : silent ? `No answer${mins}` : `Waking…${mins}`;
+    const val = !hd.running ? "None (sleeps when parked)" : !x.found ? (mins.slice(3) || "On") : awake ? `Awake${mins}` : silent ? `No answer${mins}` : `Waking…${mins}`;
     const wake = h("button", { class: "btn secondary", style: "margin-top:10px" }, silent ? "Try Again" : young ? "Waking…" : hd.running ? "Wake for 10 More Minutes" : "Wake Jetson (10 min)");
     const rel = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Release Jetson");
     wake.disabled = !x.parked || young; rel.disabled = !hd.running;
     const go = (b, a) => async () => { b.disabled = true; await jetAct(a); };
     wake.addEventListener("click", go(wake, "wake")); rel.addEventListener("click", go(rel, "release"));
-    return [h("div", { class: "group-title" }, "Keep Awake"), h("div", { class: "card" }, line("Hold", val, awake ? "var(--green)" : silent ? "var(--red)" : hd.running ? "var(--sub)" : null)), wake, rel,
-      h("div", { class: "group-desc" }, silent ? "The Jetson didn't connect. A sleeping Jetson wakes by itself, but one that is powered off can't: check its power, then Try Again or Release." : x.parked ? "Same as jetlink wake / release on the PC. The hold ends by itself after 10 min or when the car turns on." : "Turn the car off to wake the Jetson from here.")];
+    return [h("div", { class: "group-title" }, "Keep Awake"), h("div", { class: "card" }, line("Hold", val, !x.found ? "var(--sub)" : awake ? "var(--green)" : silent ? "var(--red)" : hd.running ? "var(--sub)" : null)), wake, rel,
+      h("div", { class: "group-desc" }, silent && x.found ? "The Jetson didn't connect. A sleeping Jetson wakes by itself, but one that is powered off can't: check its power, then Try Again or Release." : x.parked ? "Same as jetlink wake / release on the PC. The hold ends by itself after 10 min or when the car turns on." : "Turn the car off to wake the Jetson from here.")];
   };
   const render = () => {
     const x = jet, s2 = JSON.stringify(x); if (s2 === sig) return; sig = s2;
@@ -1836,13 +1849,13 @@ function jetlinkView() {
     const open = h("button", { class: "btn", style: "margin-top:22px" }, "Open Jetlink");
     open.disabled = !x.found; open.addEventListener("click", jetlinkPage);
     if (!x.found) {
-      const js0 = jetsonState(x.progress);
-      return body.replaceChildren(h("div", { class: "card" }, line("Jetson", x.error || "Not found", "var(--red)"), js0 ? line("Big model", js0.text, js0.color) : null), open,
-        h("div", { class: "group-desc" }, "The C4 looks for the Jetlink page on its own hotspot, and on the C4's Wi-Fi once the Jetson has joined the hotspot one time. Wake the Jetson below; it shows up in about a minute."), ...holdPart(x));
+      const js0 = jetsonWork(x.progress), away = jetsonAway(x);
+      return body.replaceChildren(h("div", { class: "card" }, line("Jetson", away.text, away.color), js0 ? line("Big model", js0.text, js0.color) : null), open,
+        h("div", { class: "group-desc" }, away.hint || "The C4 looks for the Jetlink page on its own hotspot, and on the C4's Wi-Fi once the Jetson has joined the hotspot one time. Wake the Jetson below; it shows up in about a minute."), ...holdPart(x));
     }
     const l = x.link || {}, e = x.engine || {}, s = x.stats, sy = x.system || {};
     const rows = [line("Jetson", x.error || `Found · ${x.host}`, x.error ? "var(--red)" : "var(--green)")];
-    const js = jetsonState(x.progress);
+    const js = jetsonWork(x.progress);
     if (js) rows.push(line("Big model", js.text, js.color));
     if (x.error) { /* stopped answering: nothing more to show */ } else if (x.auth === "required" && !x.signed_in) rows.push(line("Sign-in", "Needed once", "var(--orange, #ff9f0a)"));
     else {
@@ -1885,6 +1898,11 @@ function jetsonState(p) {
   const msg = done ? "" : (p.msg || "").replace(/^jetson downloading /i, "");
   const text = [parts, msg, stale ? `no news for ${Math.round(p.age / 60)} min` : ""].filter(Boolean).join(" · ");
   return { text, busy, pct, color: done ? "var(--green)" : failed ? "var(--red)" : stale ? "var(--sub)" : "var(--accent)" };
+}
+// only work on a model (or a failure): "waiting for jetlink" is the link's state, not the model's
+function jetsonWork(p) {
+  const js = jetsonState(p);
+  return js && /^(connect|connecting|waiting)$/.test(p.stage) && js.color !== "var(--red)" ? null : js;
 }
 function modelsView(panel) {
   const v = makeView("Models", "Settings"); v.append(h("h1", {}, "Models"));
