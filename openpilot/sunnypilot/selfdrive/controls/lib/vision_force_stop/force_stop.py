@@ -137,6 +137,7 @@ class ForceStop:
     self.override_until_ns = 0
     self.resume_until_ns = 0
     self.resume_sign = False  # the RES that opened resume_override ended a stop-sign hold
+    self.sign_released = False  # RES ended this stop's sign hold and the car has not moved since: RES again is a new resume
     self.entry_speed = None
     self.activation_gate = False
     self.stop_seen_ns = 0
@@ -305,10 +306,14 @@ class ForceStop:
     hold_expired = self.standstill_reason not in (None, 'sign') and (
       now - self.standstill_since_ns >= STANDSTILL_HOLD_NS or
       self.standstill_clear_ns > 0 and now - self.standstill_clear_ns >= STANDSTILL_CLEAR_NS)
-    if held_before and frame.standstill and frame.resume_requested:
+    if not frame.standstill or frame.pedal_override:
+      self.sign_released = False
+    if (held_before or self.sign_released) and frame.standstill and frame.resume_requested:
       self.resume_until_ns = now + 6_000_000_000
-      self.resume_sign = self.standstill_reason == 'sign'
-    if abs(speed) >= 2.0 or frame.lead_present or frame.tracking_lead:
+      self.resume_sign = self.sign_released = self.sign_released or self.standstill_reason == 'sign'
+      self.override_until_ns = now + 10_000_000_000  # RES again: the same sign does not stop this launch either
+    # a lead does not close a sign's: the planner's resume_launch judges it (route 37: one driving away)
+    if abs(speed) >= 2.0 or (frame.lead_present or frame.tracking_lead) and not self.resume_sign:
       self.resume_until_ns = 0
     driver_release = frame.pedal_override or frame.resume_requested
     if self.standstill_reason is not None and (driver_release or hold_expired):

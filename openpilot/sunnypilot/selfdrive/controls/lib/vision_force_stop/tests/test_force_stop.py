@@ -347,6 +347,51 @@ class ForceStopTests(unittest.TestCase):
     first = self.owner.step(frame(0, speed_mps=0., horizon_m=30., standstill=True, raw_model_stopped=True, resume_requested=True), self.tune)
     self.assertFalse(first.resume_override)
 
+  def _sign_hold_released(self):
+    """a stop-sign hold ended by RES; the frame after it"""
+    self.owner.reset()
+    for tick in range(15):
+      self.owner.step(frame(tick, speed_mps=8., horizon_m=45., sign=True), self.tune)
+    held = frame(15, speed_mps=0., horizon_m=30., standstill=True, raw_model_stopped=True)
+    self.assertTrue(self.owner.step(held, self.tune).sign_hold)
+    first = self.owner.step(replace(held, model_ns=BASE + 16 * TICK, resume_requested=True), self.tune)
+    self.assertGreater(first.sign_resume_ns, 0)
+    return held, first.sign_resume_ns
+
+  def test_res_again_at_the_same_stop_is_a_new_resume(self):
+    # route 37 (2026-12-16) t=164.5: the first RES had ended the hold, the second did nothing
+    for wait in (20, 200):  # within the first RES's 6 s window, and after it
+      held, first = self._sign_hold_released()
+      for tick in range(17, 17 + wait):
+        self.owner.step(replace(held, model_ns=BASE + tick * TICK), self.tune)
+      again = self.owner.step(replace(held, model_ns=BASE + (17 + wait) * TICK, resume_requested=True), self.tune)
+      self.assertGreater(again.sign_resume_ns, first)
+      self.assertFalse(again.forcing)
+
+  def test_res_again_keeps_the_same_sign_from_stopping_the_launch(self):
+    # review: RES at 0 s and 8 s, the sign still seen: it forced a stop again 10 s after the first, the car in the junction
+    held, _ = self._sign_hold_released()
+    for tick in range(17, 176):
+      self.owner.step(replace(held, model_ns=BASE + tick * TICK, sign=True), self.tune)
+    self.owner.step(replace(held, model_ns=BASE + 176 * TICK, sign=True, resume_requested=True), self.tune)
+    for tick in range(177, 370):
+      plan = self.owner.step(frame(tick, speed_mps=1.5, horizon_m=30., sign=True), self.tune)
+      self.assertFalse(plan.forcing)
+
+  def test_res_again_is_nothing_once_the_car_moved_or_the_gas_or_a_reset(self):
+    for change in ({'standstill': False, 'speed_mps': .5}, {'pedal_override': True}, {'enabled': False}):
+      held, first = self._sign_hold_released()
+      self.owner.step(replace(held, model_ns=BASE + 17 * TICK, **change), self.tune)
+      again = self.owner.step(replace(held, model_ns=BASE + 18 * TICK, resume_requested=True), self.tune)
+      self.assertIn(again.sign_resume_ns, (0, first))
+
+  def test_a_lead_does_not_close_a_sign_resume(self):
+    # whether it holds the launch back is the planner's resume_launch to say
+    for change in ({'lead_present': True}, {'tracking_lead': True}):
+      held, first = self._sign_hold_released()
+      plan = self.owner.step(replace(held, model_ns=BASE + 17 * TICK, **change), self.tune)
+      self.assertEqual(plan.sign_resume_ns, first)
+
   def test_latched_sign_survives_light_and_sign_dropout(self):
     for tick in range(15):
       self.owner.step(frame(tick, speed_mps=8., horizon_m=45., sign=True), self.tune)

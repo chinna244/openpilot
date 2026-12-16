@@ -363,7 +363,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_e2e = min(output_a_target_e2e, a_firm)
     output_should_stop_e2e = output_should_stop_e2e or self.firm_stop.should_stop
     output_a_target_e2e, output_should_stop_e2e = self.resume_launch(sm, v_ego, reset_state, output_a_target_e2e,
-                                                                     output_should_stop_e2e)
+                                                                     output_should_stop_e2e, output_a_target_mpc, a_cruise)
 
     # while the gas is held only the published plan is lifted: the MPC and the filter restart from the plain one
     lift_published = reset_state and a_cruise > self.a_cruise
@@ -484,17 +484,22 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.turn_launch = None
       return a_e2e
 
-  def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e):
+  def resume_launch(self, sm, v_ego, reset_state, a_e2e, stop_e2e, a_mpc, a_cruise):
     """RES at a stop-sign hold (Vision Force Stop sign_resume_ns): the model's own stop at the line no longer holds the car
     and the e2e candidate is at least RESUME_LAUNCH_ACCEL. Once per RES press: ends for good on a hazard; handed back once the
-    model asks as much; past RESUME_LAUNCH_MAX_V or RESUME_LAUNCH_MAX_T it fades down to the model's ask."""
+    model asks as much; past RESUME_LAUNCH_MAX_V or RESUME_LAUNCH_MAX_T it fades down to the model's ask.
+    A lead is a hazard when the lead MPC (a_mpc) holds the car back for it, or radar has it no faster than the car (a crossing
+    car: the MPC alone ends it later). One driving away is none (route 37 t=162.5: it ended the launch, the car stayed), and a
+    camera-only one is left to the MPC (the same stop: 0.6 s of one at 34 m, 1.8 m/s)."""
     model_accel = float(sm['modelV2'].action.desiredAcceleration)
-    leads = any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))
-    hazard = (reset_state or self.fcw or leads or sm['carState'].brakePressed or self.force_stop_plan.forcing or
+    leads = [lead for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo) if lead.present]
+    lead_hazard = bool(leads) and (a_mpc < min(a_cruise, RESUME_LAUNCH_ACCEL) or any(lead.radar and lead.vLead <= v_ego for lead in leads))
+    hazard = (reset_state or self.fcw or lead_hazard or sm['carState'].brakePressed or self.force_stop_plan.forcing or
               model_accel <= RESUME_LAUNCH_MODEL_BRAKE)
     press = self.force_stop_plan.sign_resume_ns
-    if self.resume_launch_floor is None and press and hazard:
-      self.resume_launch_used_ns = press  # a hazard while the press waits uses it up: no launch once it clears, RES again
+    if press and (hazard or self.resume_launch_floor is not None):
+      # a hazard while the press waits uses it up: no launch once it clears, RES again; so does a launch already running
+      self.resume_launch_used_ns = press
     if self.resume_launch_floor is None and press and press != self.resume_launch_used_ns and not hazard:
       self.resume_launch_floor, self.resume_launch_t, self.resume_launch_used_ns = RESUME_LAUNCH_ACCEL, 0., press
     if self.resume_launch_floor is None:
