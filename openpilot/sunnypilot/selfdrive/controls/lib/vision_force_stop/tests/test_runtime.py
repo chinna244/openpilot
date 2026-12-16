@@ -137,6 +137,39 @@ def test_gas_away_from_a_sign_stop_does_not_rearm():
   assert not any(p.forcing or p.speed_ceiling_mps is not None for p in plans)
 
 
+@pytest.mark.parametrize('button', ['accelCruise', 'resumeCruise'])
+def test_plus_or_res_releases_a_stop_only_at_standstill(button):
+  # routes 39/3a: + for "Press + for 30 mph" on the way to a STOP dropped the stop for 10 s and the car rolled the sign
+  vfs, sm, CP = VisionForceStop(FakeParams()), FakeSM(), car_params()
+  t = DRIVE_ID + 2_000_000_000 - (DRIVE_ID + 2_000_000_000) % (4 * DT_NS)
+
+  def step(pressed=None, **kw):
+    nonlocal t
+    t += DT_NS
+    frame(sm, t, horizon=40., stop_box=True, **kw)
+    cs = messaging.new_message('carState', valid=True)
+    cs.logMonoTime = t
+    cs.carState.canValid = True
+    if pressed is not None:
+      cs.carState.buttonEvents = [car.CarState.ButtonEvent(type=button, pressed=pressed)]
+    vfs.resume.observe(cs.as_reader(), now_ns=t, drive_id=DRIVE_ID)
+    return vfs.sample(sm, CP, now_ns=t, drive_id=DRIVE_ID, follow_seconds=1.45)
+
+  for _ in range(40):
+    step(v_ego=8.)
+  assert vfs.plan.forcing
+  for v in (8., 4., .5):
+    plans = [step(True, v_ego=v), step(False, v_ego=v)] + [step(v_ego=v) for _ in range(10)]
+    assert all(p.forcing for p in plans)
+  step(True, v_ego=.2)  # the last moving frame
+  step(False, v_ego=0., standstill=True)
+  for _ in range(20):
+    plan = step(v_ego=0., standstill=True)
+  assert plan.sign_hold  # a press while moving is not saved up for the hold
+  plan = step(True, v_ego=0., standstill=True)
+  assert not plan.forcing and plan.sign_resume_ns > 0
+
+
 def run_delayed(params, *, pass_s=0.6, delay_s=0.6, seconds=4.0):
   """The reader as on the car driving (routes 4a-4c): a STOP pass every pass_s, each landing delay_s after its frame,
   republished every 0.2 s until the next one lands."""

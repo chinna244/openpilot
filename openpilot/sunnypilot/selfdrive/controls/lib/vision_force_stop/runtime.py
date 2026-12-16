@@ -119,7 +119,9 @@ class VisionForceStop:
         perception_available = tracked.tracked is not None
       else:
         self.lead.reset()
-      resume_requested = self.resume.consume(now_ns=now_ns, drive_id=drive_id, car_ns=int(sm.logMonoTime['carState']))
+      # fork: only at standstill. While moving, + also accepts a speed limit prompt (routes 39/3a: that dropped the stop at a
+      # STOP for 10 s and the car rolled it); the gas still releases a stop at any speed
+      resume_requested = self.resume.consume(now_ns=now_ns, drive_id=drive_id, car_ns=int(sm.logMonoTime['carState'])) and bool(car.standstill)
       # Only actual longitudinal ownership may produce a stop target or hold. fork: a gas override (longActive off, still
       # engaged) is not a reset: StarPilot's reset there wiped the 10 s release window, so a car leaving a sign stop on
       # the gas could re-arm on the same sign; the planner ignores the plan while the gas is held (reset_state)
