@@ -7,6 +7,11 @@ took a median 5.2 s on openpilot (35 launches) and 3.5 s by the driver (32), ope
 
 This lifts the e2e candidate toward LAUNCH_ACCEL_V while the model itself pulls and plans to drive on. Going at all stays the
 model's decision: nothing here sees oncoming traffic, so the lift only follows a model already pulling, and goes when it eases.
+
+A left the model slowed for without stopping (a yield to oncoming traffic) gets the same lift, once the wheel is turned into it:
+route 00000038 b4f0380725 t=295 rolled at 5 mph behind a passed van and took 5.2 s to 10 mph, the driver 3.3 s (39 such lefts).
+With the wheel still straight it is a queue creeping up to the light, where the model often eases off again.
+It is one lift a turn: a model that eases off after it is hesitating, and gets none again. Not for rights: 0.3 s gained in replay.
 """
 import math
 
@@ -23,6 +28,8 @@ LIFT_MAX = 0.4  # m/s^2 over the model
 # With the wheel turned the car gives about 0.15 less than asked (9560 samples under 15 mph, next to 0.04 straight).
 STEER_DRAG = 0.15  # m/s^2
 STEER_DRAG_ANGLE = 60.  # deg
+ROLLING_ANGLE = 60.  # deg to the left: a rolling launch starts past this
+ROLLING_SLOWED_T = 1.  # s the model held the car back without a break, so one frame under zero is no yield
 LIFT_RISE = 0.8  # m/s^3
 LIFT_FALL = 2.4  # m/s^3
 MODEL_FADE_BP = [0.5, 0.7]  # m/s^2: the lift comes in with the model's own pull, so a model easing off is eased off with, not filled in
@@ -57,6 +64,10 @@ class TurnLaunch:
   def __init__(self, dt):
     self.dt = dt
     self.armed = False
+    self.rolling = False  # the model slowed the car for this left and it never stopped
+    self.rolling_used = False  # it was lifted for it
+    self.slowed_t = 0.
+    self.barred = False  # a brake, a hazard or a model backing off under END_SPEED: no rolling launch until a stop or END_SPEED
     self.lift = 0.
 
   def _allowed(self, sm, v_ego, a_model, lat) -> bool:
@@ -77,18 +88,33 @@ class TurnLaunch:
     hazard: no lift, and none until the next stop (a stop request, an FCW, a forced decel, a force stop)."""
     cs = sm['carState']
     a_model = float(sm['modelV2'].action.desiredAcceleration)
+    slowing = False
     if v_ego < ARM_SPEED:
       self.armed = not cs.brakePressed
+      self.rolling = self.barred = False
     elif cs.brakePressed or hazard or v_ego > END_SPEED:
-      self.armed = False
+      self.armed = self.rolling = False
+      self.barred = not v_ego > END_SPEED
+    elif block or not cs.leftBlinker or cs.rightBlinker:
+      self.rolling = False
+    else:
+      # the driver's gas is no yield; a model easing off after the lift is hesitating
+      slowing = a_model <= 0. and not cs.gasPressed
+      if self.rolling and self.rolling_used and a_model < MODEL_DROP_ACCEL:
+        self.rolling, self.barred = False, True
+    self.slowed_t = self.slowed_t + self.dt if slowing else 0.
+    if self.slowed_t > ROLLING_SLOWED_T and not self.barred and not self.rolling:
+      self.rolling, self.rolling_used = True, False
     if block or hazard or cs.brakePressed or cs.gasPressed or not a_model >= MODEL_DROP_ACCEL or not math.isfinite(a_e2e):
       self.lift = 0.
       return 0.
     target = 0.
     lat = v_ego ** 2 * abs(sm['controlsState'].curvature)
-    if self.armed and self._allowed(sm, v_ego, a_model, lat):
+    rolling = self.rolling and cs.steeringAngleDeg > ROLLING_ANGLE
+    if (self.armed or rolling) and self._allowed(sm, v_ego, a_model, lat):
       drag = STEER_DRAG if abs(cs.steeringAngleDeg) > STEER_DRAG_ANGLE else 0.
       target = min(max(float(np.interp(v_ego, LAUNCH_ACCEL_BP, LAUNCH_ACCEL_V)) + drag - a_e2e, 0.), LIFT_MAX + drag)
       target *= float(np.interp(lat, LAT_FADE_BP, [1., 0.]) * np.interp(a_model, MODEL_FADE_BP, [0., 1.]))
+      self.rolling_used |= rolling and target > 0.
     self.lift = float(np.clip(target, self.lift - LIFT_FALL * self.dt, self.lift + LIFT_RISE * self.dt))
     return self.lift

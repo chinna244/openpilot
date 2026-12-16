@@ -324,3 +324,170 @@ def test_a_camera_lead_on_the_path_or_close_still_stops_it():
     data = sm(radius=12., lead1=lead(True, 20., 4., y=1.5, radar=False))
     data['modelV2'].position = NS(x=[], y=[], t=[])
     assert launch.update(data, 2., 0.75, block=False) == 0.
+
+
+# ---------- a turn slowed for without stopping
+def rolled(**kw):
+  """Slowed to 5 mph by the model for a left, never stopped."""
+  launch = TurnLaunch(DT)
+  for _ in range(25):
+    assert step(launch, v=2.3, accel=-0.5, **kw) == 0.
+  return launch
+
+
+def after(launch, n=20, **kw):
+  for _ in range(n):
+    out = step(launch, **{'angle': 100., **kw})
+  return out
+
+
+def test_a_rolling_yield_is_lifted_once_turned_in():
+  # route 00000038 b4f0380725 t=295: an oncoming van passed, 5.1 mph, 5.2 s to 10 mph
+  launch = rolled()
+  assert after(launch, angle=59.) == 0.
+  assert after(launch) == pytest.approx(LIFT_MAX + STEER_DRAG)
+  right = {'left': False, 'right': True}
+  assert after(rolled(**right), angle=-100., **right) == 0.  # lefts only
+
+
+def test_a_rolling_launch_needs_the_model_to_have_slowed_and_the_wheel_in_the_turn():
+  assert after(TurnLaunch(DT), n=40) == 0.
+  assert after(rolled(), angle=-100.) == 0.
+  assert after(rolled(), angle=100., left=False, right=True) == 0.
+  fast = TurnLaunch(DT)
+  for _ in range(25):
+    step(fast, v=12. * MPH, accel=-0.5)  # over END_SPEED: not a yield yet
+  assert after(fast) == 0.
+  launch = rolled()
+  step(launch, left=False)  # the signal went off: another turn
+  assert after(launch) == 0.
+  launch = rolled()
+  step(launch, block=True)  # engaged again
+  assert after(launch) == 0.
+  launch = rolled()
+  step(launch, v=12. * MPH)  # over
+  assert after(launch) == 0.
+
+
+@pytest.mark.parametrize('kw', [{'brake': True}, {'hazard': True}])
+def test_a_brake_or_hazard_bars_the_rolling_launch(kw):
+  launch = rolled()
+  hazard = kw.pop('hazard', False)
+  launch.update(sm(v=2., accel=-0.5, **kw), 2., -0.5, block=False, hazard=hazard)
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)  # the model still slowing does not bring it back
+  assert after(launch) == 0.
+  step(launch, v=12. * MPH, accel=-0.5)  # a new approach does
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert after(launch) == pytest.approx(LIFT_MAX + STEER_DRAG)
+
+
+def test_a_rolling_launch_keeps_every_other_gate():
+  for kw in ({'accel': 0.45}, {'end': 11. * MPH}, {'curvature': 0.7}, {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}):
+    assert after(rolled(), **kw) == 0.
+  for kw in ({'brake': True}, {'gas': True}, {'block': True}, {'accel': 0.1}):
+    launch = rolled()
+    assert after(launch) > 0.
+    assert step(launch, angle=100., **kw) == 0.
+
+
+def test_a_brake_after_a_stop_is_not_undone_by_a_rolling_launch():
+  launch = armed()
+  step(launch, brake=True)
+  for _ in range(25):
+    step(launch, accel=-0.5)
+  assert after(launch) == 0.
+
+
+def test_a_stop_with_the_brake_held_starts_over():
+  launch = rolled()
+  step(launch, v=0., accel=-0.5, brake=True)
+  assert after(launch) == 0.  # the slow-down before the stop no longer counts
+  launch = rolled()
+  step(launch, brake=True)
+  step(launch, v=0., accel=-0.5, brake=True)
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert after(launch) == pytest.approx(LIFT_MAX + STEER_DRAG)  # nor the brake
+
+
+def test_a_dip_under_zero_is_no_yield():
+  for frames in (1, 18):  # short dips, again and again, never add up
+    launch = TurnLaunch(DT)
+    for _ in range(5):
+      step(launch, angle=30.)
+      for _ in range(frames):
+        step(launch, accel=-0.1, angle=30.)
+    assert after(launch) == 0.
+  launch = TurnLaunch(DT)
+  for _ in range(25):
+    step(launch, accel=-0.1, angle=30.)
+  assert after(launch) > 0.
+  launch = armed()  # review: a stop launch that ended at END_SPEED came back after one frame under zero
+  step(launch, v=11.5 * MPH)
+  step(launch, v=10.5 * MPH, accel=-0.1)
+  assert after(launch, v=8. * MPH) == 0.
+
+
+def test_a_model_that_backs_off_after_the_lift_gets_no_second_one():
+  launch = rolled()
+  assert after(launch) > 0.
+  for _ in range(40):
+    assert step(launch, accel=-0.3, angle=100.) == 0.
+  assert after(launch) == 0.
+  launch = rolled()
+  assert after(launch, angle=30.) == 0.  # pulled, but no lift yet: still the same yield
+  step(launch, accel=-0.3)
+  assert after(launch) > 0.
+
+
+def test_full_planner_lifts_a_rolling_left():
+  import openpilot.sunnypilot.selfdrive.controls.lib.turn_launch as module
+
+  class Rolled(TurnLaunch):  # run_planners starts from a stop: start it as a car that slowed for the turn instead
+    def update(self, sm, v_ego, a_e2e, **kw):
+      self.armed = False
+      self.rolling = True
+      return super().update(sm, v_ego, a_e2e, **kw) if v_ego >= module.ARM_SPEED else 0.
+  import openpilot.selfdrive.controls.lib.longitudinal_planner as host
+  with pytest.MonkeyPatch.context() as m:
+    m.setattr(host, 'TurnLaunch', Rolled)
+    rows = run_planners()
+    assert max(new[0] - old[0] for new, old in rows) == pytest.approx(LIFT_MAX + STEER_DRAG, abs=0.02)
+    assert all(new[1] == old[1] and new[3:] == old[3:] for new, old in rows)
+    assert all(new[0] == old[0] for new, old in run_planners(lead_d=5.))
+    assert all(new[0] == old[0] for new, old in run_planners(cap=0.3))
+
+
+def test_a_model_that_only_pulls_less_is_no_yield():
+  launch = TurnLaunch(DT)
+  for _ in range(40):
+    step(launch, accel=0.3)
+  assert after(launch) == 0.
+
+
+def test_the_next_left_gets_its_own_rolling_launch():
+  launch = rolled()
+  assert after(launch) > 0.
+  step(launch, left=False)  # that turn is done
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert after(launch) > 0.
+
+
+def test_a_model_that_eases_off_after_the_lift_gets_no_second_one():
+  # review: eased to 0.1 for 1 s (not under zero), then pulled again and was lifted again
+  launch = rolled()
+  assert after(launch) > 0.
+  for _ in range(20):
+    assert step(launch, accel=0.1, angle=100.) == 0.
+  assert after(launch) == 0.
+
+
+def test_the_drivers_gas_is_no_yield():
+  # review: 1.25 s of gas while the model asked -0.5 armed it
+  launch = TurnLaunch(DT)
+  for _ in range(30):
+    step(launch, accel=-0.5, gas=True)
+  assert after(launch) == 0.
