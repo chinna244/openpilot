@@ -13,6 +13,7 @@ import math
 import numpy as np
 
 from openpilot.common.constants import CV
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 
 ARM_SPEED = 0.3 * CV.MPH_TO_MS  # a stop under this arms one launch
 END_SPEED = 11. * CV.MPH_TO_MS  # the launch is over
@@ -31,9 +32,25 @@ PLAN_GAIN_T = 2.0  # s
 PLAN_GAIN_MIN = 1. * CV.MPH_TO_MS  # and is this much over the current speed PLAN_GAIN_T from now
 LEAD_D = 25.  # m
 LEAD_V_REL = 6. * CV.MPH_TO_MS  # a lead inside LEAD_D must be pulling away this fast
+# Turning left over an empty junction the model reports a lead that is not there: 13-25 m ahead, 3 mph faster, 1-13 m beside the
+# path the car is about to drive (22 of 56 launches; route 00000036 8ad3cb9477 t=376). The ones really ahead were within 0.3 m of
+# it. So a lead the radar does not confirm holds the lift only on the path, close, or no
+# faster than the car (one stopped in the junction or crossing it); the lead MPC still follows every one.
+LEAD_PATH_OFFSET = 1.5  # m
+LEAD_NEAR_D = 8.  # m
+PATH_T = np.linspace(0., 10., 101)  # s
 # Gone before smart cruise vision limits the curve (it acts from 1.3 predicted, 1.6 measured, for 2.0): lifting up to it made the
 # car pull and then let off mid-turn. Fading this early costs no launch time in replay (39 launches, median 5.4 -> 4.4 s).
 LAT_FADE_BP = [0.6, 1.1]  # m/s^2
+
+
+def beside_path(lead, v_ego, position) -> bool:
+  """Whether a lead only the camera sees is off the path the model plans to drive and leaving. False when it cannot be told."""
+  x, y, t = (np.asarray(list(v), dtype=float) for v in (position.x, position.y, position.t))
+  if lead.radar or not lead.dRel >= LEAD_NEAR_D or not lead.vLead > v_ego or len(t) == 0 or not len(x) == len(y) == len(t):
+    return False
+  off = np.hypot(np.interp(PATH_T, t, x) - (lead.dRel + RADAR_TO_CAMERA), np.interp(PATH_T, t, y) + lead.yRel).min()
+  return bool(math.isfinite(off) and off > LEAD_PATH_OFFSET)
 
 
 class TurnLaunch:
@@ -51,7 +68,7 @@ class TurnLaunch:
     if not all(math.isfinite(x) for x in (a_model, v_end, v_soon, lat, cs.steeringAngleDeg)):
       return False
     for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
-      if lead.present and not (lead.dRel >= LEAD_D or lead.vLead - v_ego >= LEAD_V_REL):
+      if lead.present and not (lead.dRel >= LEAD_D or lead.vLead - v_ego >= LEAD_V_REL or beside_path(lead, v_ego, md.position)):
         return False
     return a_model > MODEL_FADE_BP[0] and v_end > PLAN_END_MIN and v_soon > v_ego + PLAN_GAIN_MIN
 

@@ -14,14 +14,18 @@ MPH = 0.44704
 T = [10. * (i / 32.) ** 2 for i in range(33)]
 
 
-def lead(present=False, d=10., v=0.):
-  return NS(present=present, dRel=d, vLead=v)
+def lead(present=False, d=10., v=0., y=0., radar=True):
+  return NS(present=present, dRel=d, vLead=v, yRel=y, radar=radar)
 
 
-def sm(v=2., accel=0.75, left=True, right=False, gas=False, brake=False, angle=0., curvature=0., end=24. * MPH, lead1=None, lead2=None):
+def sm(v=2., accel=0.75, left=True, right=False, gas=False, brake=False, angle=0., curvature=0., end=24. * MPH, lead1=None, lead2=None, radius=None):
   vel = [v + (end - v) * t / 10. for t in T]
+  arc = [v * t + (end - v) * t * t / 20. for t in T]
+  px = [radius * math.sin(s / radius) for s in arc] if radius else arc
+  py = [-radius * (1. - math.cos(s / radius)) for s in arc] if radius else [0.] * len(T)  # y is to the right, a left turn
   return {'carState': NS(leftBlinker=left, rightBlinker=right, gasPressed=gas, brakePressed=brake, steeringAngleDeg=angle),
-          'modelV2': NS(action=NS(desiredAcceleration=accel), velocity=NS(x=vel, t=T)),
+          'modelV2': NS(action=NS(desiredAcceleration=accel), velocity=NS(x=vel, t=T),
+                        position=NS(x=px, y=py, t=T)),
           'controlsState': NS(curvature=curvature, forceDecel=False),
           'radarState': NS(leadOne=lead1 or lead(), leadTwo=lead2 or lead())}
 
@@ -287,3 +291,36 @@ def test_a_hazard_ends_it_until_the_next_stop():
 def test_drag_does_not_lift_a_model_already_over_the_profile():
   launch = armed(lifted=False)
   assert all(step(launch, accel=1.5, angle=150.) == 0. for _ in range(40))
+
+
+def lift_with(**kw):
+  launch = armed(lifted=False)
+  for _ in range(20):
+    out = step(launch, radius=12., **kw)
+  return out
+
+
+def test_a_camera_lead_beside_the_turn_does_not_stop_it():
+  # route 00000036 8ad3cb9477 t=376.9 and t=380.1: nothing in the road
+  for d, y in ((20., 1.5), (16., 2.8), (24., 1.4)):
+    phantom = lead(True, d, 4., y=y, radar=False)
+    assert lift_with(lead1=phantom) == pytest.approx(LIFT_MAX)
+    assert lift_with(lead2=phantom) == pytest.approx(LIFT_MAX)
+    assert lift_with(lead1=lead(True, d, 4., y=y, radar=True)) == 0.  # the radar sees it: it is there
+    assert lift_with(lead1=phantom, lead2=lead(True, 10., 2.)) == 0.
+
+
+def test_a_camera_lead_on_the_path_or_close_still_stops_it():
+  for s in (10., 12., 14., 16.):  # driving the same turn ahead of us
+    d, y = 12. * math.sin(s / 12.) - 1.52, 12. * (1. - math.cos(s / 12.))
+    assert lift_with(lead1=lead(True, max(d, 8.), 3., y=y, radar=False)) == 0.
+  assert lift_with(lead1=lead(True, 7.9, 3., y=-6., radar=False)) == 0.
+  for v in (0., 1.9, math.nan):  # stopped in the junction, crossing it
+    assert lift_with(lead1=lead(True, 16., v, y=2.8, radar=False)) == 0.
+  for d, y in ((math.nan, 0.), (15., math.nan)):
+    assert lift_with(lead1=lead(True, d, 3., y=y, radar=False)) == 0.
+  launch = armed(lifted=False)
+  for _ in range(20):
+    data = sm(radius=12., lead1=lead(True, 20., 4., y=1.5, radar=False))
+    data['modelV2'].position = NS(x=[], y=[], t=[])
+    assert launch.update(data, 2., 0.75, block=False) == 0.
