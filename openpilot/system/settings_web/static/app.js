@@ -1749,7 +1749,7 @@ function holdSheet(label, onDone) { // an erase's one confirmation, as the C4's 
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, stop);
   b.addEventListener("contextmenu", (e) => e.preventDefault());
   openSheet(h("div", {}, h("div", { class: "stitle", style: "color:var(--red)" }, label),
-    h("div", { class: "sdesc" }, "This erases and rewrites the steering ECU. Keep the ignition on and the charger connected until it finishes. Press and hold to confirm."),
+    h("div", { class: "sdesc" }, "This erases and rewrites the steering ECU. Keep the ignition on until it finishes. Press and hold to confirm."),
     h("div", { class: "card" }, b)));
 }
 function epsFlashView() {
@@ -1770,6 +1770,7 @@ function epsFlashView() {
       h("div", { class: "htitle" }, c.title || "EPS"), h("div", { class: "hsub" }, c.line || "")];
     if (!c.mazda) kids.push(h("div", { class: "hmeta" }, "EPS firmware is for a Mazda."));
     else if (c.lock) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "Steering stays off until the EPS firmware is finished or restored."));
+    if (c.note) kids.push(h("div", { class: "hmeta" }, c.note));
     if (c.mazda && !c.held) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, c.may_hold ? "Connecting to the flasher…" : "Stop the car and put it in park to use this page."));
     else if (c.held && !c.busy) kids.push(h("div", { class: "hmeta" }, "The C4 stays offroad while this page is open."));
     hero.replaceChildren(...kids);
@@ -1792,7 +1793,7 @@ function epsFlashView() {
       return r;
     });
     if (btns.length) parts.push(h("div", { class: "group-title" }, "Actions"), h("div", { class: "card" }, ...btns));
-    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 35 min, engine running or a charger on). Install, update and restore rewrite it: engine off, charger on, and the car must not be driven until it finishes." +
+    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 17 min, engine running or a charger on). Install, update and restore rewrite it: engine off, ignition on, and the car must not be driven until it finishes." +
       ((c.buttons || []).some((b) => b.action !== "log") ? " Greyed actions say why on the card above."
         : ["none", "unread"].includes(c.firmware) ? " Actions appear once the EPS answers." : "")));
     body.replaceChildren(...parts);

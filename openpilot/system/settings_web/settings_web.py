@@ -1739,6 +1739,11 @@ def _eps_status() -> dict | None:
   return st if isinstance(st, dict) else None
 
 
+def _eps_log_short(path: str | None) -> str:
+  """/data/eps_flash/<VIN>/logs/<file> as eps_flash/logs/<file>"""
+  return "eps_flash/logs/" + path.rsplit("/", 1)[-1] if path else ""
+
+
 def epsflash_state(page: str | None = None) -> dict:
   """page: the polling page's client id (the app's GET ?page=<id>); it holds the C4 offroad while it polls."""
   from openpilot.sunnypilot.system.eps_flash import view
@@ -1761,11 +1766,13 @@ def epsflash_state(page: str | None = None) -> dict:
   elif page and page in _eps["pages"]:
     _eps["pages"][page].update(last=now, held=False)   # this poll could not hold: the page's earlier hold no longer counts
   opened = min((r["first"] for r in _eps["pages"].values()), default=now)
-  title, line = view.status(st, view.stale(st, now, opened))
-  return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold(), "title": title, "line": line, "busy": view.busy(st),
+  c = view.card(st, view.stale(st, now, opened))   # the C4 page's own card: its step, its countdown and what to do
+  return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold(), "title": (c.title[:1].upper() + c.title[1:]).replace("Eps", "EPS").replace("eps", "EPS"),
+          "note": ". ".join(view.note(st) or ()).capitalize(),
+          "line": ". ".join(x for x in (c.sub[:1].upper() + c.sub[1:], c.detail) if x), "busy": view.busy(st),
           "firmware": view.firmware(st or {}), "steps": view.steps(st), "lock": params.get_bool(EPS_LOCK),
           "buttons": [{"action": a, "enabled": en, "title": view.TITLES[a], "slider": view.SLIDER.get(a)} for a, en in view.buttons(st)],
-          "log": view.log_lines(st), "log_path": view.log_path_short((st or {}).get("log"))}
+          "log": view.log_lines(st), "log_path": _eps_log_short((st or {}).get("log"))}
 
 
 def epsflash_action(body: dict) -> tuple[bool, str]:

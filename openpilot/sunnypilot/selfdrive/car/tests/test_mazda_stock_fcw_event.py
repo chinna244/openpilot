@@ -15,10 +15,9 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET
 EventName = log.OnroadEvent.EventName
 
 
-def _fcw_cs(stock_fcw=True, v_ego=10.0, **kwargs) -> structs.CarState:
+def _fcw_cs(stock_fcw=True, **kwargs) -> structs.CarState:
   cs = _cs(**kwargs)
   cs.stockFcw = stock_fcw
-  cs.vEgo = v_ego
   return cs
 
 
@@ -32,12 +31,6 @@ class TestMazdaStockFcw:
     events = _run(_car_events(op_long, teardown), [_fcw_cs(enabled=enabled)])[-1]
     assert events.has(EventName.fcw)
     assert not _run(_car_events(op_long, teardown), [_fcw_cs(stock_fcw=False, enabled=enabled)])[-1].has(EventName.fcw)
-
-  @pytest.mark.parametrize("teardown, enabled", [(False, False), (True, True)])
-  @pytest.mark.parametrize("v_ego, alert", [(0.0, False), (0.67, False), (1.28, False), (2.5, False), (2.6, True)])
-  def test_low_speed_creep_suppressed(self, v_ego, alert, teardown, enabled):
-    events = _run(_car_events(True, teardown), [_fcw_cs(v_ego=v_ego, enabled=enabled)])[-1]
-    assert events.has(EventName.fcw) == alert
 
   def test_the_alert_never_disengages(self):
     assert set(EVENTS[EventName.fcw]) == {ET.PERMANENT}

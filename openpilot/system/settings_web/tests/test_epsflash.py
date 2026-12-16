@@ -198,9 +198,24 @@ class TestEpsFlash:
     from openpilot.sunnypilot.system.eps_flash import view
     st = self.params.get("EpsFlashStatus")
     s = sw.epsflash_state()
-    assert (s["title"], s["line"]) == view.status(st, False)
+    c = view.card(st, False)
+    assert s["title"].lower() == c.title and s["line"].endswith(c.detail)
     assert [(b["action"], b["enabled"]) for b in s["buttons"]] == view.buttons(st)
     json.dumps(s)
+
+  def test_the_guided_step_and_the_log_path_are_shown(self):
+    self.status({**STOCK_READY, "log": "/data/eps_flash/VIN/logs/x.log", "battery_v": 12.6,
+                 "car": {"ignition": False, "engine_off_s": 60.0, "rest_s": 120.0, "rested": False}})
+    s = sw.epsflash_state()
+    assert s["title"] == "Engine off" and s["line"].startswith("Step 2 of 5. 1:00 left.")
+    assert s["log_path"] == "eps_flash/logs/x.log"
+
+  def test_the_backup_reminder_and_the_eps_title(self):
+    assert sw.epsflash_state()["note"] == ""
+    self.status({**STOCK_READY, "backup": "/data/eps_flash/VIN/backup"})
+    assert "copy it off the comma" in sw.epsflash_state()["note"].lower()
+    self.status({"state": "failed", "action": "install", "result": {"reason": "programming"}})
+    assert sw.epsflash_state()["title"] == "EPS not ready"
 
   @pytest.mark.parametrize("seed", range(200))
   def test_fuzz_a_command_only_from_a_page_holding_the_c4_now(self, seed):

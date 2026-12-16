@@ -108,7 +108,7 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
 
   def test_saveParams_blocked_eps_flash_and_test_modes(self):
     on = base64.b64encode(b"1").decode()
-    keys = ("EpsFlashCommand", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
+    keys = ("EpsFlashCommand", "EpsFlashListen", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
             "LateralExcitationMode", "LateralManeuverMode")
     p = Params()
     for k in keys:
@@ -193,3 +193,10 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
            mock.patch.object(jetlink_adapter, 'status', return_value=jetlink):
         schema = json.loads(gzip.decompress(base64.b64decode(sunnylinkd.getParamsMetadata())))
       assert schema["default_big_model"] == expected
+
+  def test_toggleLogUpload_survives_session_process(self):
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
+    session = sunnylinkd.fork(sunnylinkd.toggleLogUpload, False)
+    session.join()
+    assert sunnylinkd.DISALLOW_LOG_UPLOAD.is_set()
+    sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
