@@ -132,6 +132,17 @@ LEFT_ROAD_SPEED_FRAC = 0.9  # of the road left's limit: still driving it, not sl
 # limit (its own or one ahead), a camera reading decides on order only once another source has agreed with it (user,
 # 2026-11-28).
 
+# Car first, a limit that ends before it is of use is not given: the road left on it (card_map.CardGraph.limit_left) is shorter
+# than the prompt's own time plus the speed change to it (|target^2 - v^2| / 2a). The car's sign and the card are the same Mazda
+# data, so both show such stretches: S Iowa Ave, Milwaukee, a 25 street with its last 91 m at 35, "Press + for 42" in and out on
+# every drive (13 in 11 drives 2026-12-13..16, none answered); S 27th St joined ~100 m before its 40 becomes 35, "+ for 48" then "- for 42".
+STRETCH_PROMPT_S = 5.  # s, cruise_arbiter.PRE_ACTIVE_GUARD_PERIOD
+STRETCH_ACCEL = 1.0  # m/s^2
+CARD_LEFT_MAX_AGE = 1.6  # s, card_map.CARD_MAX_AGE_S
+# the card may answer late (a junction, a crawl); a limit driven on this far stands: route 00000160--28 t=1155 (replay), a 40
+# given for 32 s gave way to the 15 of the lot before it
+STRETCH_JUDGE_M = 50.
+
 
 class SpeedLimitResolver:
   limit_solutions: dict[custom.LongitudinalPlanSP.SpeedLimit.Source, float]
@@ -619,10 +630,72 @@ class SpeedLimitResolver:
     if self._votes():
       out = self._hold_on_evidence(speed_limit, distance, source)
       self._given, self._given_distance, self._given_source = out
+      if Policy(self.policy) == Policy.car_state_priority:
+        return self._skip_short_stretch(sm, *out)
       return out
     self._reset_hold()
 
     return speed_limit, distance, source
+
+  def _card_left(self, sm: messaging.SubMaster, limit: float) -> tuple[float, float] | None:
+    """(m left on this limit, the limit after it or 0) when the card has the car on a road with this very limit."""
+    card = sm['customReserved12']
+    age = self._message_age(sm, 'customReserved12')
+    if card.cardLimitLeft < 0. or age is None or age > CARD_LEFT_MAX_AGE or abs(card.cardLimit * CV.MPH_TO_MS - limit) > VOTE_TOLERANCE:
+      return None
+    return max(0., card.cardLimitLeft - self.v_ego * max(age, 0.)), card.cardLimitNext * CV.MPH_TO_MS
+
+  def _skip_short_stretch(self, sm: messaging.SubMaster, limit: float, distance: float, source):
+    """STRETCH_PROMPT_S: in place of a limit that ends too soon, the one after it when that is lower, else the one before it.
+    Never above both the stretch's own limit and the one after it (a freeway's limit is not kept on the street an exit ends
+    at), and never the one after it before its sign when that is higher. With neither, the stretch's own limit as before.
+    Judged once, at the card's first answer within STRETCH_JUDGE_M of the stretch's start: slowing down on it does not bring its prompt late."""
+    if limit <= 0.:
+      # a lot or an unmapped piece: a skipped limit after it is judged again, what stood for it holds until the card answers
+      if self._stretch_held > 0.:
+        self._stretch_judged, self._stretch_left, self._stretch_m = False, max(0., self._stretch_left), 0.
+      self._stretch_blank_m += self.v_ego * DT_MDL
+      if self._stretch_blank_m > SCHOOL_BLANK_M:
+        self._reset_stretch()
+      return limit, distance, source
+    self._stretch_blank_m = 0.
+    if abs(limit - self._stretch) > .1:
+      # one given early from ahead was asked for before its sign: not judged
+      self._stretch, self._stretch_before, self._stretch_held, self._stretch_judged = limit, self._stretch_out, 0., distance > 0.
+      self._stretch_m = 0.
+    self._stretch_m += self.v_ego * DT_MDL
+    if self._stretch_m > STRETCH_JUDGE_M and self._stretch_held <= 0.:
+      self._stretch_judged = True
+    card = self._card_left(sm, limit)
+    if card is not None:
+      left, after = card
+      if self._stretch_held > 0. and left > self._stretch_left + AHEAD_TRACK_TOL_M:
+        self._stretch_judged = False  # more road left than before: another road with the same limit
+      if not self._stretch_judged:
+        self._stretch_judged, self._stretch_held = True, 0.
+        target = limit + self._get_speed_limit_offset(limit)
+        if left < self.v_ego * STRETCH_PROMPT_S + abs(target ** 2 - self.v_ego ** 2) / (2. * STRETCH_ACCEL):
+          if 0. < after < limit:
+            self._stretch_held = after
+          elif self._stretch_before <= max(limit, after) + .1:
+            self._stretch_held = self._stretch_before
+      self._stretch_left = left
+    else:
+      self._stretch_left -= self.v_ego * DT_MDL
+      if self._stretch_left < -AHEAD_TRACK_TOL_M:
+        self._stretch_held = 0.  # driven past its end and the sources still give it: it goes on
+    self._stretch_out = limit
+    if self._stretch_held > 0.:
+      self._stretch_out, distance = self._stretch_held, 0.
+    return self._stretch_out, distance, source
+
+  def _reset_stretch(self) -> None:
+    self._stretch, self._stretch_out = 0., 0.  # the limit the sources give, and the one given for it
+    self._stretch_before = 0.  # the one given before it
+    self._stretch_held = 0.  # given in its place; 0: its own
+    self._stretch_judged = False
+    self._stretch_left, self._stretch_blank_m = 0., 0.
+    self._stretch_m = 0.  # driven on it
 
   def _school_reading(self) -> bool:
     """Car first: SCHOOL_CAR_MAX, a car reading the map's own limit (last frame's, held SCHOOL_BLANK_M) is well above."""
@@ -739,6 +812,7 @@ class SpeedLimitResolver:
     self._left_limits: tuple[float, ...] = ()  # the limits that stand for the road left (given then, the map's settled)
     self._reset_ahead_raise()
     self._reset_ahead_take()
+    self._reset_stretch()
 
   def _hold_on_evidence(self, speed_limit: float, distance: float, source: custom.LongitudinalPlanSP.SpeedLimit.Source):
     """Combined: the limit changes on evidence of a new one, not on a source dropping out. Routes 54/66/67/6a "Press +

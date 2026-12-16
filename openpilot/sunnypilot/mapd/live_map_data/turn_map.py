@@ -368,6 +368,9 @@ class TurnMapPublisher:
             card_map.SHARED_AHEAD.put(time.monotonic(), card['ahead'] if card['matched'] else None, float(g.speed))
         if card['ahead'] is not None:
           out.cardLimitAhead, out.cardLimitAheadDistance = float(card['ahead'][0]), float(card['ahead'][1])
+        if card['left'] is not None:
+          out.cardLimit = float(card['speed_limit'])
+          out.cardLimitLeft, out.cardLimitNext = float(card['left'][0]), float(card['left'][1])
         if card['stop_m'] is not None:
           out.cardStopDistance = float(card['stop_m'])
           node = self.card.main.stop_node
@@ -384,6 +387,7 @@ class TurnMapPublisher:
         self.error_logged = True
         cloudlog.exception("turn_map: match failed")
       out.matched, out.ambiguous, out.cardMatched, out.cardStopDistance = False, False, False, -1.
+      out.cardLimitLeft = -1.
       out.init('junctions', 0)
     self.pm.send(SERVICE, msg)
     return True

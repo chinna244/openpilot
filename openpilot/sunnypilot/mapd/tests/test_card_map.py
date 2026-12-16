@@ -137,7 +137,7 @@ def test_stop_not_on_a_turn(tmp_path):
 def test_poor_fix_gives_nothing(tmp_path):
   m = CM.CardMap(build(tmp_path, MAIN, stops=[(1, (0, 0))]))
   for hacc in (0., 15.1, 50.):
-    assert m.update(*ll(0, -100), 0., hacc) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
+    assert m.update(*ll(0, -100), 0., hacc) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None, 'left': None}
   assert m.update(*ll(0, -100), 0., 15.)['matched']
 
 
@@ -206,7 +206,7 @@ def test_unreadable_files_and_read_errors(tmp_path):
   assert m is not None and m.update(*ll(0, -100), 0., 3.)['matched']
   m.db.close()
   m.main._center = None  # force a rebuild on the closed connection
-  assert m.update(*ll(0, -100), 0., 3.) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
+  assert m.update(*ll(0, -100), 0., 3.) == {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None, 'left': None}
 
 
 # ---------- wiring: the turn map publisher and the liveMapDataSP speed limit
@@ -658,3 +658,60 @@ def test_shared_ahead_hold_counts_down_first():
   s.put(10., (30., 200.), 20.)
   s.hold(11.)  # stopping 1 s after the fix: 20 m driven since
   assert s.get(11.5) == (30., 180.)
+
+
+# --- how far the road keeps its limit (CardGraph.limit_left) ---
+# S Iowa Ave as in the card: a 25 street whose last 90 m are 35, ending at a 35 street to the west only
+IOWA = [(1, 1, [(0, 500), (0, 100)], 0, 15, 25, 25, 10, 11), (2, 1, [(0, 100), (0, 50)], 0, 15, 35, 35, 11, 12),
+        (3, 1, [(0, 50), (0, 10)], 0, 15, 35, 35, 12, 13), (4, 1, [(0, 10), (-300, 10)], 0, 15, 35, 35, 13, 14)]
+
+
+def left(tmp_path, links, x, y, bearing=0., ramps=()):
+  r = CM.CardMap(build(tmp_path, links, ramps=ramps)).update(*ll(x, y), bearing, 3.)
+  assert r['matched']
+  return r['left']
+
+
+@pytest.mark.parametrize("y, bearing, m, after", [(200, 180., 100., 35.), (90, 180., 80., 0.), (40, 0., 60., 25.), (40, 180., 30., 0.)])
+def test_limit_left_on_a_short_piece(tmp_path, y, bearing, m, after):
+  got = left(tmp_path, IOWA, 0, y, bearing)
+  assert abs(got[0] - m) < 3. and got[1] == after
+
+
+def test_limit_left_holds_far(tmp_path):
+  assert left(tmp_path, [(1, 1, [(0, -400), (0, 1000)], 0, 1, 30, 30, 10, 11)], 0, -300) == (CM.AHEAD_MAX_M, 0.)
+
+
+def test_limit_left_goes_on_past_an_exit_and_not_on_the_ramp(tmp_path):
+  got = left(tmp_path, FWY, 0, 0, ramps=RAMPS)
+  assert abs(got[0] - 600.) < 3. and got[1] == 55.
+  (tmp_path / 'b').mkdir()
+  assert left(tmp_path / 'b', FWY, 50, 400, 14., ramps=RAMPS) is None
+
+
+def test_limit_left_no_answer_on_a_flagged_ramp_of_a_town_road(tmp_path):
+  links = [(1, 1, [(0, -200), (0, 0)], 1, 1, 35, 0, 10, 11), (2, 1, [(-300, 0), (0, 0)], 0, 1, 30, 30, 12, 11)]
+  assert left(tmp_path, links, 0, -100) is not None
+  (tmp_path / 'b').mkdir()
+  assert left(tmp_path / 'b', links, 0, -100, ramps={1}) is None
+
+
+def test_limit_left_no_answer_at_a_fork_or_an_unset_limit(tmp_path):
+  trunk = (1, 1, [(0, -400), (0, 0)], 0, 1, 30, 30, 10, 11)
+  for i, rest in enumerate(([(2, 1, [(0, 0), (40, 300)], 0, 1, 40, 40, 11, 12), (3, 1, [(0, 0), (-40, 300)], 0, 1, 40, 40, 11, 13)],
+                            [(2, 1, [(0, 0), (0, 300)], 0, 1, 0, 0, 11, 12)])):
+    d = tmp_path / str(i)
+    d.mkdir()
+    assert left(d, [trunk, *rest], 0, -100) is None
+
+
+def test_limit_left_a_freeway_does_not_end(tmp_path):
+  # routes 1c t=1470, 21 t=1131 (replay 2026-12-16): no link going on straight from a freeway is a split or a gap, not its end
+  assert left(tmp_path, [(1, 1, [(0, -400), (0, 0)], 1, 9, 55, 0, 10, 11), (2, 1, [(0, 0), (300, 100)], 1, 9, 55, 0, 11, 12)], 0, -100) is None
+
+
+def test_publisher_sends_the_limit_left(tmp_path):
+  card = CM.CardMap(build(tmp_path, IOWA))
+  m = publisher(tmp_path, card, 0, 40)
+  assert (m.cardLimit, m.cardLimitNext) == (35., 25.) and abs(m.cardLimitLeft - 60.) < 3.
+  assert publisher(tmp_path, card, 800, 0).cardLimitLeft == -1.

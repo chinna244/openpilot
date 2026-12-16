@@ -17,7 +17,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MA
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver, ALL_SOURCES, CAR_LIMIT_MIN, \
   LAST_LIMIT_SETTLE, NEW_MAP_WAIT_S, AHEAD_RAISE_S, AHEAD_TAKE_PAST_M, AHEAD_FAR_M, AHEAD_VANISH_S, DROPOUT_HOLD_MAX_M, \
-  SCHOOL_CAR_MAX, SCHOOL_BLANK_M, REACHED_LEFT_M, MAP_SETTLE_S
+  SCHOOL_CAR_MAX, SCHOOL_BLANK_M, REACHED_LEFT_M, MAP_SETTLE_S, STRETCH_PROMPT_S, CARD_LEFT_MAX_AGE
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.common.test import OpenpilotTestCase
 
@@ -70,9 +70,10 @@ def setup_sm_mock(mocker, car_min=CAR_LIMIT_MIN):
     'carStateSP': car_state_sp,
     'gpsLocation': gps_data,
     'customReserved11': vision,
+    'customReserved12': create_mock({'cardLimitLeft': -1.}, mocker),
   }[key]
   sm_mock.logMonoTime = {'gpsLocation': int(time.monotonic() * 1e9), 'liveMapDataSP': int(time.monotonic() * 1e9),
-                         'customReserved11': int(time.monotonic() * 1e9)}
+                         'customReserved11': int(time.monotonic() * 1e9), 'customReserved12': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -184,9 +185,11 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
 MPH = 0.44704
 
 
-def gps_sm(mocker, car_limit, map_limit, has_fix=True, fix_age=0., ahead_limit=0., ahead_distance=0., map_age=0., vision=0.):
+def gps_sm(mocker, car_limit, map_limit, has_fix=True, fix_age=0., ahead_limit=0., ahead_distance=0., map_age=0., vision=0.,
+           card=(0., -1., 0.)):
   """carStateSP, liveMapDataSP and gpsLocation as the resolver reads them; fix_age: seconds since the GPS message
-  was logged, on the monotonic clock (negative: logged in the future); map_age: the same for liveMapDataSP."""
+  was logged, on the monotonic clock (negative: logged in the future); map_age: the same for liveMapDataSP;
+  card: customReserved12's (cardLimit mph, cardLimitLeft m, cardLimitNext mph)."""
   car_state_sp = create_mock({'speedLimit': car_limit}, mocker)
   live_map_data = create_mock({
     'speedLimit': map_limit,
@@ -202,10 +205,11 @@ def gps_sm(mocker, car_limit, map_limit, has_fix=True, fix_age=0., ahead_limit=0
     'liveMapDataSP': live_map_data,
     'gpsLocation': gps_data,
     'customReserved11': create_mock({'speedLimit': vision}, mocker),
+    'customReserved12': create_mock({'cardLimit': card[0], 'cardLimitLeft': card[1], 'cardLimitNext': card[2]}, mocker),
   }[key]
   sm_mock.logMonoTime = {'gpsLocation': int((time.monotonic() - fix_age) * 1e9),
                          'liveMapDataSP': int((time.monotonic() - map_age) * 1e9),
-                         'customReserved11': int(time.monotonic() * 1e9)}
+                         'customReserved11': int(time.monotonic() * 1e9), 'customReserved12': int(time.monotonic() * 1e9)}
   return sm_mock
 
 
@@ -1613,3 +1617,162 @@ class TestSpeedLimitResolverCarFirst(OpenpilotTestCase):
     seen_ahead(resolver, mocker, 72 * MPH, 70 * MPH, 70 * MPH, ahead_limit=65 * MPH, ahead_distance=60.)
     assert self._feed(resolver, mocker, .5, 72, car=70, own=70, ahead=65, ahead_m=40) == 65
     assert self._feed(resolver, mocker, 2., 72, car=70, own=65) == 70
+
+
+class TestSpeedLimitResolverShortStretch(OpenpilotTestCase):
+  """Car first: a limit that ends before it is of use is not given (STRETCH_PROMPT_S)."""
+
+  def _resolver(self, policy=Policy.car_state_priority):
+    resolver = SpeedLimitResolver()
+    resolver.policy = policy
+    resolver.update_params = lambda: None
+    resolver.offset_type = OffsetType.off
+    return resolver
+
+  def _feed(self, resolver, mocker, v_mph, limit, left=-1., after=0., seconds=.2, **kw):
+    for _ in range(max(1, int(seconds / DT_MDL))):
+      resolver.update(v_mph * MPH, gps_sm(mocker, limit * MPH, limit * MPH, card=(limit, left, after), **kw))
+    return round(resolver.speed_limit / MPH)
+
+  def test_a_raise_that_ends_with_the_road_keeps_the_limit_before(self, mocker):
+    # S Iowa Ave southbound: 25, the last 91 m at 35
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 20, 25, 95, 35, seconds=5.) == 25
+    for left in range(90, 0, -5):
+      assert self._feed(resolver, mocker, 20, 35, left) == 25
+
+  def test_out_of_a_lot_the_lower_limit_after_it(self, mocker):
+    # S Iowa Ave northbound: nothing before, 35 for 41 m, then 25; the card's first answer comes late at a crawl
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 4, 0, seconds=5.) == 0
+    assert self._feed(resolver, mocker, 4, 35) == 35
+    assert self._feed(resolver, mocker, 8, 35, 38, 25) == 25
+    assert self._feed(resolver, mocker, 15, 25, 900, 30) == 25
+
+  def test_joined_just_before_a_lower_limit_gives_that_one(self, mocker):
+    # S 27th St: from a 30 onto its 40, 35 in 107 m
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 18, 30, 60, seconds=5.) == 30
+    assert self._feed(resolver, mocker, 25, 40, 107, 35) == 35
+    assert self._feed(resolver, mocker, 37, 35, 600) == 35
+
+  def test_a_lower_limit_about_to_rise_keeps_the_one_before_not_the_one_after(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 20, 30, 600, seconds=5.) == 30
+    assert self._feed(resolver, mocker, 20, 25, 40, 35) == 30
+    assert self._feed(resolver, mocker, 20, 35, 600) == 35
+    resolver = self._resolver()  # nothing before: its own, never the higher one before its sign
+    assert self._feed(resolver, mocker, 20, 25, 40, 35) == 25
+
+  def test_a_much_higher_limit_before_is_not_kept(self, mocker):
+    # an exit's short street: the freeway's 55 is above both
+    for after in (0, 35):
+      resolver = self._resolver()
+      assert self._feed(resolver, mocker, 30, 55, 600, seconds=5.) == 55
+      assert self._feed(resolver, mocker, 30, 25, 60, after) == 25
+
+  def test_a_long_enough_stretch_is_given(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 25, 30, 60, seconds=5.) == 30
+    assert self._feed(resolver, mocker, 25, 40, 400, 35) == 40
+    assert self._feed(resolver, mocker, 25, 40, 20, 35) == 40  # judged once, at its start
+
+  def test_the_road_needed_grows_with_speed(self, mocker):
+    for v, kept in ((60, False), (20, True)):
+      resolver = self._resolver()
+      assert self._feed(resolver, mocker, v, v + 5, 600, seconds=5.) == v + 5
+      left = 20 * MPH * STRETCH_PROMPT_S + 60.
+      assert (self._feed(resolver, mocker, v, v, left, v + 5) == v) is kept
+
+  def test_slowing_down_on_it_does_not_bring_it_back(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 25, 25, 50, 35, seconds=5.) == 25
+    for v, left in ((25, 104), (20, 103), (10, 102), (0, 101), (0, 101), (10, 95)):
+      assert self._feed(resolver, mocker, v, 35, left) == 25
+
+  def test_another_road_with_the_same_limit_is_judged_again(self, mocker):
+    # past the bend at S Iowa Ave's end the next street is a 35 too
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 20, 25, 50, 35, seconds=5.) == 25
+    assert self._feed(resolver, mocker, 20, 35, 60) == 25
+    assert self._feed(resolver, mocker, 12, 35, 10) == 25
+    assert self._feed(resolver, mocker, 12, 35, 600) == 35
+
+  def test_no_answer_changes_nothing(self, mocker):
+    cases = [{'left': -1.}, {'left': 40., 'card_mph': 25}, {'left': 40., 'age': CARD_LEFT_MAX_AGE + .5}]
+    for c in cases:
+      resolver = self._resolver()
+      assert self._feed(resolver, mocker, 20, 25, 600, seconds=5.) == 25
+      sm = gps_sm(mocker, 35 * MPH, 35 * MPH, card=(c.get('card_mph', 35), c['left'], 0.))
+      sm.logMonoTime['customReserved12'] = int((time.monotonic() - c.get('age', 0.)) * 1e9)
+      resolver.update(20 * MPH, sm)
+      assert round(resolver.speed_limit / MPH) == 35, c
+
+  def test_a_blank_holds_it_until_the_card_answers_but_not_for_long(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 20, 25, 50, 35, seconds=5.) == 25
+    assert self._feed(resolver, mocker, 20, 35, 60) == 25
+    assert self._feed(resolver, mocker, 10, 0, seconds=10.) == 0  # ~45 m in a lot
+    assert self._feed(resolver, mocker, 5, 35) == 25  # back out, the card not matched yet
+    assert self._feed(resolver, mocker, 5, 35, 600) == 35  # a longer road: its own
+    assert self._feed(resolver, mocker, 20, 0, seconds=SCHOOL_BLANK_M / (20 * MPH) + 1.) == 0
+    assert self._feed(resolver, mocker, 5, 35) == 35
+
+  def test_a_limit_already_driven_on_is_not_withdrawn(self, mocker):
+    # route 00000160--28 t=1155 (review 2026-12-16): 40 given for 32 s, the card's first answer "154 m left": a lot's 15 came back
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 45, 45, seconds=5.) == 45
+    assert self._feed(resolver, mocker, 60, 55, seconds=5.) == 55  # 130 m with no card answer
+    assert self._feed(resolver, mocker, 60, 55, 140, 65) == 55
+
+  def test_a_blip_does_not_judge_a_given_limit_again(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 30, 30, 60, 45, seconds=5.) == 30
+    assert self._feed(resolver, mocker, 40, 45, 500, 55) == 45
+    assert self._feed(resolver, mocker, 40, 0, seconds=.1) == 0
+    assert self._feed(resolver, mocker, 40, 45, 100, 55) == 45
+
+  def test_a_long_blank_drops_the_hold(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 20, 25, 50, 35, seconds=5.) == 25
+    assert self._feed(resolver, mocker, 20, 35, 60) == 25
+    assert self._feed(resolver, mocker, 20, 0, seconds=SCHOOL_BLANK_M / (20 * MPH) + 1.) == 0
+    assert self._feed(resolver, mocker, 5, 35) == 35
+
+  def test_the_hold_ends_where_the_stretch_should_have(self, mocker):
+    # route 00000018--65 t=277 (replay 2026-12-16): onto a 50 freeway from a 30, the card lost the road and the 30 stayed ~100 s
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 45, 30, 50, 50, seconds=5.) == 30
+    assert self._feed(resolver, mocker, 45, 50, 100) == 30
+    assert self._feed(resolver, mocker, 45, 50, seconds=4.) == 30  # ~80 m on, no card answer
+    assert self._feed(resolver, mocker, 45, 50, seconds=3.) == 50  # past its end, the limit still shown
+
+  def test_a_limit_given_early_from_ahead_is_not_taken_back(self, mocker):
+    resolver = self._resolver()
+    assert self._feed(resolver, mocker, 35, 40, 600, 25, seconds=5.) == 40
+    seen_ahead(resolver, mocker, 35 * MPH, 40 * MPH, 40 * MPH, ahead_limit=25 * MPH, ahead_distance=40.)
+    assert self._feed(resolver, mocker, 35, 40, 40, 25, ahead_limit=25 * MPH, ahead_distance=40.) == 25
+    assert self._feed(resolver, mocker, 25, 25, 50, 40) == 25
+
+  def test_other_policies_do_not_skip(self, mocker):
+    for policy in (p for p in Policy if p != Policy.car_state_priority):
+      resolver = self._resolver(policy)
+      self._feed(resolver, mocker, 20, 25, 95, 35, seconds=5.)
+      out = self._feed(resolver, mocker, 20, 35, 60)
+      assert out == (0 if out == 0 else 35)
+
+  def test_never_above_the_stretch_and_the_limit_after_it(self, mocker):
+    rng = random.Random(0)
+    for _ in range(150):
+      resolver = self._resolver()
+      for _ in range(6):
+        v, limit, after = rng.uniform(0, 75), rng.choice((0, 25, 30, 35, 45, 55, 70)), rng.choice((0, 25, 30, 35, 45, 55, 70))
+        out = self._feed(resolver, mocker, v, limit, rng.uniform(0, 700), after, seconds=.1)
+        raw = round(resolver._given / MPH)
+        assert (out > 0) == (raw > 0)
+        assert out <= max(raw, after)
+
+  def test_the_constants_match_their_sources(self):
+    from openpilot.sunnypilot.mapd.live_map_data.card_map import CARD_MAX_AGE_S
+    from openpilot.sunnypilot.selfdrive.car.cruise_arbiter import PRE_ACTIVE_GUARD_PERIOD
+    assert STRETCH_PROMPT_S == PRE_ACTIVE_GUARD_PERIOD and CARD_LEFT_MAX_AGE == CARD_MAX_AGE_S

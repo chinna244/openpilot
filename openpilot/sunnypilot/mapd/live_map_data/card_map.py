@@ -259,6 +259,55 @@ class CardGraph(tm.TurnMap):
       return 0., 0.
     return found if dist - found[1] >= SHORT_LIMIT_M else None
 
+  def limit_left(self) -> tuple[float, float] | None:
+    """(m, mph): how far the matched road keeps its limit, and the limit after it; 0 mph when the road ends there, at a
+    junction or bend with nothing going on straight (< STRAIGHT_DEG). (AHEAD_MAX_M, 0) when it holds that far. The
+    resolver skips a limit that ends before it is of use (S Iowa Ave, Milwaukee: 25, its last 91 m at 35). Unlike limit_ahead
+    every change counts, however short. None when the card cannot tell: on a ramp (its limits are limit_ahead's and the
+    resolver's exit and on-ramp rules'), at a split, at a fork, where a freeway has nothing going on straight, or at a link
+    with no limit or under LIMIT_MIN_MPH."""
+    if self.m is None:
+      return None
+    lat, lon = self.pos
+    _, wi, p, _, dr = self.m
+    cur = self._speed(wi, dr)
+    if cur < LIMIT_MIN_MPH or self._ramp(wi) or self._other_kind_near(wi):
+      return None
+    q = p + 1 if dr == 1 else p
+    a = self.ll[self.ways[wi]['ids'][q]]
+    q, a, dist = self._walk_end(wi, q, dr, a, math.hypot(*tm._xy(a[0], a[1], lat, lon)))
+    seen = {wi}
+    while dist < AHEAD_MAX_M:
+      n = self.ways[wi]['ids'][q]
+      pb = self._pt_along(wi, q, -dr)
+      if pb == self.ll[n]:
+        return None
+      b_in = tm._brg(pb, self.ll[n])
+      straight = []
+      for wj, qq in self.node_ways[n]:
+        if wj in seen:
+          continue
+        for d2 in (1, -1):
+          if not 0 <= qq + d2 < len(self.ways[wj]['ids']) or (d2 == -1 and self.ways[wj]['oneway']):
+            continue
+          if abs(tm._wrap(tm._brg(self.ll[n], self._pt_along(wj, qq, d2)) - b_in)) < STRAIGHT_DEG:
+            straight.append((wj, qq, d2))
+      if not straight:
+        return None if self.ways[wi]['hw'].startswith('motorway') else (dist, 0.)
+      roads = [o for o in straight if not self._ramp(o[0])]
+      if len(roads) != 1:
+        return None
+      wj, qq, d2 = roads[0]
+      v = self._speed(wj, d2)
+      if v < LIMIT_MIN_MPH:
+        return None
+      if abs(v - cur) > .5:
+        return dist, v
+      seen.add(wj)
+      wi, dr = wj, d2
+      q, a, dist = self._walk_end(wi, qq, dr, self.ll[self.ways[wi]['ids'][qq]], dist)
+    return AHEAD_MAX_M, 0.
+
   def _walk_end(self, wi: int, q: int, dr: int, a, dist: float):
     ids = self.ways[wi]['ids']
     while 0 <= q + dr < len(ids):
@@ -374,12 +423,12 @@ class CardMap:
 
   def update(self, lat: float, lon: float, bearing: float, hacc: float) -> dict:
     """{'speed_limit': mph or 0, 'stop_m': m or None, 'matched': bool, 'service': bool, 'ahead': (mph, m) or None (main graph
-    only, CardGraph.limit_ahead)} for one GPS fix; nothing without a
+    only, CardGraph.limit_ahead), 'left': (m, mph) or None (the same, CardGraph.limit_left)} for one GPS fix; nothing without a
     confident fix or on any read error (then nothing for RETRY_S). matched: the main graph (no service roads) matched; otherwise speed_limit may come
     from a service road (service True).
     The caller holds the bearing below 2.5 m/s (as TurnMapPublisher.bearing) and decides which speeds to ask at (the
     speed-limit replay asked from 2 m/s)."""
-    out = {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
+    out = {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None, 'left': None}
     self.main_road = None
     if not 0. < hacc <= GPS_MAX_HACC or time.monotonic() < self._retry_at:
       return out
@@ -391,7 +440,7 @@ class CardMap:
         self.error_logged = True
         cloudlog.exception("card_map: update failed")
       self.main_road = None
-      return {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None}
+      return {'speed_limit': 0., 'stop_m': None, 'matched': False, 'service': False, 'ahead': None, 'left': None}
 
   def _update(self, lat: float, lon: float, bearing: float, out: dict) -> dict:
     road, amb = self.main.match(lat, lon, bearing)
@@ -401,6 +450,7 @@ class CardMap:
       out['speed_limit'] = self.main.speed_limit()
       out['stop_m'] = self.main.stop_ahead(self._stops_near(lat, lon))
       out['ahead'] = self.main.limit_ahead()
+      out['left'] = self.main.limit_left()
       return out
     road, amb = self.all.match(lat, lon, bearing)
     if road is not None and not amb:

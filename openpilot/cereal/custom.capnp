@@ -555,6 +555,9 @@ struct CustomReserved12 @0x9ccdc8676701b412 {
   cardStopLongitude @15 :Float64;
   cardLimitAhead @16 :Float32;          # mph, the card's limit ahead (card_map.CardGraph.limit_ahead); 0 none within 1000 m or no answer
   cardLimitAheadDistance @17 :Float32;  # m from the fix to it
+  cardLimit @18 :Float32;               # mph, the card's limit on the matched road; 0 when cardLimitLeft has no answer
+  cardLimitLeft @19 :Float32 = -1;      # m from the fix to where that limit ends (card_map.CardGraph.limit_left); -1 no answer
+  cardLimitNext @20 :Float32;           # mph, the limit after it; 0 when the road ends (or bends sharply) there
 
   struct Junction {
     distance @0 :Float32;          # m from the fix along the road
