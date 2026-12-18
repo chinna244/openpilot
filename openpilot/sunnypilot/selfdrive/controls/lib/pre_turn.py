@@ -3,8 +3,9 @@ speed up to V_MAX, and never for a lane change. Only ever lowers the plan.
 
 The 2026-11-30 study's rule v3b + the TOO_CLOSE_S fix (~/scratch/preturn3b/preturn.py), unchanged: replayed over 22.65 engaged h
 it capped 39 of 127 turns that needed slowing before entry, picked the right junction on 57%, and braked for no lane change.
-Blinker intent: armed after ARM_S of continuous blinker (93% of lane-change blinks are under 2.2 s), or ARM_FAST_S on the right
-when there is no lane to change into. Brake law: constant decel to reach the turn speed at the stop line (STOP_LINE_M before the
+Blinker intent: armed after ARM_S of continuous blinker (93% of lane-change blinks are under 2.2 s), or ARM_FAST_S on either
+side when there is no lane to change into (lefts since 2026-12-18: on ~35 mph roads they braked from 58-81 m at ~2.0
+m/s^2; ~/scratch/turn-consist, 0 new slowdowns over the local blinker-without-turn episodes). Brake law: constant decel to reach the turn speed at the stop line (STOP_LINE_M before the
 junction node by the road crossed, 2026-12-01), at most A_MAX; from the stop line to the junction the turn speed is held.
 
 PreTurn(map_iface).update(inputs) -> (accel_cap or None, debug)
@@ -297,13 +298,14 @@ class PreTurn:
       if el >= ARM_S:
         ep.armed_t = t
         ev.append('arm')
-      elif el >= ARM_FAST_S and ep.side == 'R' and self.no_lane(ep.side, t):
+      elif el >= ARM_FAST_S and self.no_lane(ep.side, t):
         ep.armed_t = t
         ep.fast = True
         ev.append('arm_fast')
       if ep.armed_t is not None:
         ep.h_arm = x.get('heading')
     dbg['fast'] = ep.fast
+    dbg['side'] = ep.side
     if ep.armed_t is None:
       dbg['state'] = 'waiting'
       self._release(plan, dt)

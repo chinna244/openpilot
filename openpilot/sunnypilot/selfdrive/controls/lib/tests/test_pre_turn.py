@@ -227,10 +227,52 @@ def test_r2_both_unknown_waits():
 
 
 def test_r2_left_two_way_oncoming():
+  # 2026-12-18: lefts fast-arm too. On a two-way road of at most 2 lanes the lane to the left is oncoming traffic, so the model's
+  # room there is ignored and the map decides (a centre turn lane tagged into lanes=2 is entered to turn anyway)
   rd = Road(lanes=2, oneway=False, junctions=[(300, [br(-90)])])
   mp = SynthMap([rd])
   tr = drive(mp, rd, 0, 30 * MPH, 1, blink=[('L', 0, 3)], mdl=model(gap_l=3.6), closed=False)  # model sees oncoming lane as room
-  assert 'arm_fast' not in events(tr)  # v3b: no early arm on the left (map lane counts unreliable: centre turn lanes)
+  arm = next(f['t'] for f in tr if 'arm_fast' in f['dbg']['events'])
+  assert abs(arm - P.ARM_FAST_S) < 0.15
+  tr = drive(mp, rd, 0, 30 * MPH, 1, blink=[('L', 0, 3)], mdl=None, closed=False)
+  assert 'arm_fast' in events(tr)
+
+
+def test_r2_left_more_lanes_or_unknown_waits():
+  for lanes, oneway, mdl in ((3, False, None), (4, False, model(gap_l=0.5)), (0, False, model(gap_l=0.5)),  # two-way: map only
+                             (1, True, model(gap_l=3.6)),  # one-way single lane, model sees room on the left: veto
+                             (2, True, None), (2, True, model(gap_l=0.5)),  # one-way 2 lanes: a left lane change is possible
+                             (0, True, model(gap_l=3.6, gap_r=0.5))):  # one-way untagged: the LEFT edge decides, not the right
+    rd = Road(lanes=lanes, oneway=oneway, junctions=[(300, [br(-90)])])
+    mp = SynthMap([rd])
+    tr = drive(mp, rd, 0, 30 * MPH, 2.4, blink=[('L', 0, 3)], mdl=mdl, closed=False)
+    assert not any(e.startswith('arm') for e in events(tr)), (lanes, oneway)
+
+
+def test_r2_left_oneway_no_room_fast_arms():
+  rd = Road(lanes=0, oneway=True, junctions=[(300, [br(-90)])])
+  mp = SynthMap([rd])
+  tr = drive(mp, rd, 0, 30 * MPH, 1, blink=[('L', 0, 3)], mdl=model(gap_l=0.5, gap_r=3.6), closed=False)
+  assert 'arm_fast' in events(tr)
+
+
+def test_r2_left_op_lane_change_blocks_fast_arm():
+  rd = Road(lanes=2, oneway=False, junctions=[(300, [br(-90)])])
+  mp = SynthMap([rd])
+  tr = drive(mp, rd, 0, 30 * MPH, 2.4, blink=[('L', 0, 3)], lc=lambda t: (2, 1) if t >= 0.2 else (0, 0), closed=False)
+  assert 'arm_fast' not in events(tr)
+
+
+def test_r2_left_short_blink_releases():
+  # a 1.5 s left blink (overtake) with a left street 80 m ahead: no cap before ARM_FAST_S + STABLE_S, and gone within the
+  # JERK_OFF release once the blinker is off
+  rd = Road(lanes=2, oneway=False, junctions=[(80, [br(-90)])])
+  mp = SynthMap([rd])
+  tr = drive(mp, rd, 0, 30 * MPH, 4, blink=[('L', 0, 1.5)], closed=False, plan=lambda t, v: 0.0)
+  assert any(f['cap'] is not None for f in tr)  # it does brake for the street while the blink lasts
+  assert all(f['cap'] is None for f in tr if f['t'] < P.ARM_FAST_S + P.STABLE_S)
+  off = 1.5 + P.MERGE_GAP + 1.5 / P.JERK_OFF + 0.2
+  assert all(f['cap'] is None for f in tr if f['t'] >= off)
 
 
 def test_r3_arm_at_2_5():
@@ -541,9 +583,9 @@ def test_stop_line_found_too_late_aims_at_the_node():
   the target as in v3b (its law, never firmer) instead of the stop-line hold past the line"""
   v0 = 18 * MPH
   s_j = v0 * P.ARM_S + 20
-  rd = single_lane([(s_j, [br(-90, hw='secondary'), br(90, hw='secondary')])])
+  rd = Road(lanes=0, oneway=False, junctions=[(s_j, [br(-90, hw='secondary'), br(90, hw='secondary')])])  # lanes unknown:
   mp = SynthMap([rd])
-  tr = drive(mp, rd, 0, v0, 10, blink=[('L', 0, 10)], plan=lambda t, v: 0.0)  # left: armed after ARM_S (no fast arm)
+  tr = drive(mp, rd, 0, v0, 10, blink=[('L', 0, 10)], plan=lambda t, v: 0.0)  # armed after ARM_S (no fast arm)
   assert 'arm' in events(tr) and binds(tr)
   for f in binds(tr):
     if f['dbg']['raw'] is not None and f['dbg']['tgt_d'] >= P.D_MIN:  # the last D_MIN m: the hold
@@ -739,17 +781,35 @@ def _host(cap_or_exc, long=True):
         raise cap_or_exc
       return cap_or_exc
   return SimpleNamespace(CP=SimpleNamespace(openpilotLongitudinalControl=long), pre_turn=Rule(), pre_turn_error_logged=False,
-                         output_a_target=0.5)
+                         pre_turn_logged=(None, False), output_a_target=0.5)
+
+
+_HOST_SM = {'carState': SimpleNamespace(vEgo=10.)}
 
 
 def test_host_update_pre_turn_gates_and_fails_safe():
-  assert LongitudinalPlanner.update_pre_turn(_host(-1.0), None) == -1.0
-  assert LongitudinalPlanner.update_pre_turn(_host(-1.0, long=False), None) is None
+  assert LongitudinalPlanner.update_pre_turn(_host(-1.0), _HOST_SM) == -1.0
+  assert LongitudinalPlanner.update_pre_turn(_host(-1.0, long=False), _HOST_SM) is None
   h = _host(float('nan'))
-  assert LongitudinalPlanner.update_pre_turn(h, None) is None and h.pre_turn.cap is None  # not logged as applied
+  assert LongitudinalPlanner.update_pre_turn(h, _HOST_SM) is None and h.pre_turn.cap is None  # not logged as applied
   h = _host(RuntimeError('boom'))
-  assert LongitudinalPlanner.update_pre_turn(h, None) is None
-  assert h.pre_turn is None and LongitudinalPlanner.update_pre_turn(h, None) is None  # disabled for the drive
+  assert LongitudinalPlanner.update_pre_turn(h, _HOST_SM) is None
+  assert h.pre_turn is None and LongitudinalPlanner.update_pre_turn(h, _HOST_SM) is None  # disabled for the drive
+
+
+def test_host_log_lc_soft_not_every_frame(monkeypatch):
+  # review 2026-12-18: 'lc_soft' is appended on every frame of an op lane change; it must not log a line per frame
+  from openpilot.selfdrive.controls.lib import longitudinal_planner as LP
+  lines = []
+  monkeypatch.setattr(LP.cloudlog, 'event', lambda name, **kw: lines.append(kw) if name == 'pre_turn' else None)
+  h = _host(-1.5)
+  h.pre_turn.dbg = {'state': 'armed', 'events': ['lc_soft'], 'side': 'R'}
+  for _ in range(40):
+    assert LongitudinalPlanner.update_pre_turn(h, _HOST_SM) == -1.5
+  assert len(lines) == 1 and lines[0]['events'] == ['lc_soft']
+  h.pre_turn.dbg = {'state': 'armed', 'events': ['passed'], 'side': 'R'}
+  LongitudinalPlanner.update_pre_turn(h, _HOST_SM)
+  assert len(lines) == 2  # any other event still logs
 
 
 def test_manual_approach_does_not_count_as_a_slowdown():

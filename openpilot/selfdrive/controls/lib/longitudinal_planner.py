@@ -111,6 +111,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.force_stop_plan = StopPlan()
     self.pre_turn = PreTurnPlanner()
     self.pre_turn_error_logged = False
+    self.pre_turn_logged = (None, False)  # (state, braking) last logged
     self.card_stop_slow = CardStopSlow()
     self.card_stop_slow_logged = False  # braking for a card stop sign, last logged
     self.turn_launch = TurnLaunch(dt)
@@ -438,6 +439,17 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       cap = self.pre_turn.update(sm, float(self.output_a_target))
       if cap is not None and not math.isfinite(cap):
         self.pre_turn.cap = cap = None  # dropped, and not logged as applied
+      dbg = self.pre_turn.dbg
+      braking = cap is not None and cap < float(self.output_a_target) - 0.05
+      key = (dbg.get('state'), braking)
+      # one line per state/braking change or rule event: drives show each turn ('lc_soft' repeats every frame of a lane change)
+      if key != self.pre_turn_logged or any(e != 'lc_soft' for e in dbg.get('events') or ()):
+        self.pre_turn_logged = key
+        def r2(x):
+          return None if x is None else round(float(x), 2)
+        cloudlog.event("pre_turn", state=dbg.get('state'), braking=braking, reason=dbg.get('reason'), events=list(dbg.get('events') or []),
+                       side=dbg.get('side'), fast=bool(dbg.get('fast')), v_ego=r2(sm['carState'].vEgo), tgt_d=r2(dbg.get('tgt_d')),
+                       vt=r2(dbg.get('vt')), cap=r2(cap), plan=r2(self.output_a_target))
       return None if cap is None else float(cap)
     except Exception:
       if not self.pre_turn_error_logged:

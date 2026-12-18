@@ -1,5 +1,6 @@
 """The pre-turn slowdown through the whole host planner (LongitudinalPlanner.update): the cap reaches the published plan,
 only lowers it, and is logged in longitudinalPlanSP.zoompilot."""
+import itertools
 from collections import defaultdict
 
 from opendbc.car.honda.interface import CarInterface
@@ -123,3 +124,32 @@ def test_engaging_under_an_active_rule_ramps_in():
   steps = [rows[k][2] - rows[k - 1][2] for k in range(i, min(i + 40, len(rows)))]
   assert min(steps) >= -1.5 * DT_MDL - 1e-3, min(steps)  # JERK_ON 1.5 m/s^3
   assert any(c is not None for *_, c in rows[i:])  # and it does brake once engaged
+
+
+def test_device_log_one_line_per_change(monkeypatch):
+  """2026-12-18: a cloudlog 'pre_turn' line per state/braking change or rule event, never per frame"""
+  from openpilot.selfdrive.controls.lib import longitudinal_planner as LP
+  lines = []
+  monkeypatch.setattr(LP.cloudlog, 'event', lambda name, **kw: lines.append(kw) if name == 'pre_turn' else None)
+  planner, rows = run(blink=True)
+  assert planner.pre_turn is not None and not planner.pre_turn_error_logged
+  assert 0 < len(lines) < 20 < len(rows)  # 20 s at 20 Hz: a handful of lines
+  assert any(kw['braking'] and kw['state'] == 'armed' and kw['side'] == 'R' for kw in lines)
+  assert any('arm' in e for kw in lines for e in kw['events'])
+  keys = [(kw['state'], kw['braking']) for kw in lines if not kw['events']]
+  assert all(a != b for a, b in itertools.pairwise(keys))  # without an event a line is a change
+  quiet = []
+  monkeypatch.setattr(LP.cloudlog, 'event', lambda name, **kw: quiet.append(kw) if name == 'pre_turn' else None)
+  run(blink=False)
+  assert len(quiet) <= 1  # idle the whole drive: at most the first line
+
+
+def test_device_log_error_disables_only_pre_turn(monkeypatch):
+  from openpilot.selfdrive.controls.lib import longitudinal_planner as LP
+  def boom(name, **kw):
+    if name == 'pre_turn':
+      raise RuntimeError('log failed')
+  monkeypatch.setattr(LP.cloudlog, 'event', boom)
+  planner, rows = run(blink=True, secs=3.)
+  assert planner.pre_turn is None and planner.pre_turn_error_logged
+  assert all(a == a for _, _, a, _ in rows)  # the planner kept publishing
