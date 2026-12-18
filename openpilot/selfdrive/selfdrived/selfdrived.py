@@ -62,9 +62,10 @@ IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 # offroad on that same edge. The canError that follows is the shutdown itself, so its alert is hidden for a short window.
 # So is controlsMismatch: on that edge the panda goes to noOutput before selfdrived stops (routes 00000023 t=279,
 # 00000020, 0000001e, 0000001c). The events are kept: they still disengage and still hold commIssue back.
-# MADS lateral's own mismatch (controlsMismatchLateral) stays shown.
+# MADS lateral's own mismatch (controlsMismatchLateral) stays shown. Behind the Smart CAN Filter the radar goes quiet on
+# that edge too and radarLostCameraOnly follows (route 00000045 t=499.41), so it is hidden as well.
 KEY_OFF_ALERT_GRACE_S = 3.0
-KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/", "controlsMismatch/")
+KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/", "controlsMismatch/", "radarLostCameraOnly/")
 # The car's CAN can also go quiet before pandaStates (10 Hz) reports the ignition off: route 0000002a t=661.979 canValid
 # fell 8 ms before the report and the banner latched. Parked with the ignition still reported on, these alerts wait this
 # long for the report; a real fault in Park is shown after it.
@@ -646,7 +647,7 @@ class SelfdriveD:
                      self.state_machine.soft_disable_timer, pers]
 
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
-    alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
+    alerts = alerts + self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
     ignition_on = get_ignition_state(self.sm['pandaStates'])
     hidden_now = any(a.alert_type.startswith(KEY_OFF_HIDDEN_ALERTS) for a in alerts)
@@ -666,7 +667,7 @@ class SelfdriveD:
     if not parked(CS, self.enabled):
       self.parked_alert_frame = None
 
-    self.AM.add_many(self.sm.frame, alerts + alerts_sp)
+    self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def publish_selfdriveState(self, CS):

@@ -171,7 +171,7 @@ def test_lateral_mismatch_stays_shown():
 
 
 def test_lateral_mismatch_from_events_sp_stays_shown():
-  # its real path: MADS raises it through events_sp, which is never filtered
+  # its real path: MADS raises it through events_sp, filtered with the same list, which it does not match
   r = rig(alerts=())
   r.events_sp = _Events(["controlsMismatchLateral/immediateDisable"])
   assert "controlsMismatchLateral/immediateDisable" in step(r, cs())
@@ -188,3 +188,35 @@ def test_a_mismatch_after_the_window_is_shown():
   r.sm.frame = int(sd.KEY_OFF_ALERT_GRACE_S / DT_CTRL) + 1
   r.events = _Events(["controlsMismatch/immediateDisable"])
   assert "controlsMismatch/immediateDisable" in step(r, cs())
+
+
+RADAR_LOST = "radarLostCameraOnly/permanent"
+
+
+def radar_lost_rig(enabled=False):
+  # its real path: the Smart CAN Filter's radar loss is a ZP event, raised through events_sp (route 00000045 t=499.41)
+  r = rig(alerts=(), enabled=enabled)
+  r.events_sp = _Events([RADAR_LOST])
+  return r
+
+
+def test_radar_lost_hidden_at_key_off_only_within_grace():
+  r = radar_lost_rig()
+  assert step(r, cs()) == []
+  r.sm.frame = int(sd.KEY_OFF_ALERT_GRACE_S / DT_CTRL)
+  assert step(r, cs()) == [RADAR_LOST]
+
+
+def test_radar_lost_before_the_ignition_report_shown_after_the_lag():
+  r = radar_lost_rig()
+  r.sm.pandas = [panda(ign_can=True)]
+  for _ in range(LAG):
+    assert step(r, cs()) == []
+  assert step(r, cs()) == [RADAR_LOST]
+
+
+@pytest.mark.parametrize("case", ["driving", "engaged"])
+def test_radar_lost_shown_outside_key_off(case):
+  r = radar_lost_rig(enabled=case == "engaged")
+  CS = cs(GearShifter.drive, 20.0) if case == "driving" else cs()
+  assert step(r, CS) == [RADAR_LOST]
