@@ -23,6 +23,8 @@ openpilot/system/settings_web/static/launch.png -filter binary
 # client, which writes into .git and makes launch_chffrplus.sh skip every staged update as "modified"
 docs/assets/comma-logo.png -filter binary
 openpilot/common/tests/fixtures/qrcode_*.npz -filter binary
+openpilot/sunnypilot/selfdrive/assets/offroad/icon_cloud.png -filter binary
+openpilot/sunnypilot/selfdrive/assets/icons_mici/cloud.png -filter binary
 # the EPS flash RAM driver we wrote (eps_flash/drivers, allow-listed by sha256 in vbf.DRIVER_ALLOW)
 openpilot/sunnypilot/system/eps_flash/drivers/*.bin -filter binary
 

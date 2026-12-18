@@ -40,7 +40,7 @@ def _car_events(brand: str = 'mazda', sp_flags: int = 0, **params) -> CarSpecifi
 
 
 def _update(car_events: CarSpecificEventsSP, state: str, button=None, pressed: bool = True, standstill: bool = False,
-            stock_ecu_off: bool | None = None):
+            stock_ecu_off: bool | None = None, race_read: str = "none"):
   CS = structs.CarState()
   CS.standstill = standstill
   if button is not None:
@@ -49,6 +49,7 @@ def _update(car_events: CarSpecificEventsSP, state: str, button=None, pressed: b
   CS_SP.zoompilot.stockEcu = state
   # the UDS takeover's ready is a silenced radar: AEB off
   CS_SP.zoompilot.stockEcuOff = state == "ready" if stock_ecu_off is None else stock_ecu_off
+  CS_SP.zoompilot.raceRead = race_read
   return car_events.update(CS, Events(), CS_SP)
 
 
@@ -164,7 +165,8 @@ class TestStockEcuUnprompted:
     assert _update(_car_events(), "ready").zp.has(EventNameZP.stockEcuReady)
 
   def test_shape(self):
-    initializing = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT]
+    initializing = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT](structs.CarParams(), structs.CarState(), {'carStateSP': _car_state_sp("starting")},
+                                                                             False, 0, None)
     ready = EVENTS_ZP[EventNameZP.stockEcuReady][ET.PERMANENT]
     assert initializing.audible_alert == AudibleAlert.none
     assert ready.audible_alert == AudibleAlert.prompt
@@ -356,3 +358,53 @@ class TestStockCruiseFailed:
   def test_shows_with_nothing_engaged(self):
     events_sp = _update(_car_events(**{FAILED_KEY: True}), "notNeeded")
     assert _shown(events_sp, "notNeeded") == ["stockCruiseFailed/permanent"]
+
+
+class TestRaceReadWording:
+  """The radar race waiting for the panda to measure the PCM's read: the takeover's states, its own words."""
+
+  @staticmethod
+  def _alert(state: str, standstill: bool):
+    CS = structs.CarState()
+    CS.standstill = standstill
+    CS_SP = _car_state_sp(state)
+    CS_SP.zoompilot.raceRead = "waiting"
+    alert = EVENTS_ZP[EventNameZP.stockEcuNotReady][ET.PERMANENT](structs.CarParams(), CS, {'carStateSP': CS_SP}, False, 0, None)
+    return {alert.alert_text_1, alert.alert_text_2}
+
+  @pytest.mark.parametrize("state, standstill, expected", [
+    ("starting", True, {"Calibrating Radar Race", "Stay stopped"}),
+    ("starting", False, {"Radar Race Not Ready", "Stop to calibrate"}),
+    ("parkToTakeOver", False, {"Radar Race Not Ready", "Stop to calibrate"}),
+    ("stockCruiseOn", False, {"Radar Race Not Ready", "Turn off cruise"}),
+  ])
+  def test_a_press_names_the_race(self, state, standstill, expected):
+    assert self._alert(state, standstill) == expected
+
+  def test_stopped_and_measuring_shows_the_races_line(self):
+    car_events = _car_events()
+    for _ in range(3):
+      assert _update(car_events, "starting", standstill=True, race_read="waiting").zp.has(EventNameZP.stockEcuInitializing)
+    for race_read, expected in (("waiting", {"Calibrating Radar Race", "Stay stopped"}), ("none", {"Longitudinal Enabling", "Stay stopped"})):
+      CS_SP = _car_state_sp("starting")
+      CS_SP.zoompilot.raceRead = race_read
+      alert = EVENTS_ZP[EventNameZP.stockEcuInitializing][ET.PERMANENT](structs.CarParams(), structs.CarState(), {'carStateSP': CS_SP}, False, 0, None)
+      assert {alert.alert_text_1, alert.alert_text_2} == expected
+
+  def test_one_line_when_the_measurement_lands(self):
+    car_events = _car_events()
+    _update(car_events, "starting", standstill=True, race_read="waiting")
+    events_sp = _update(car_events, "notNeeded", standstill=True, race_read="measured")
+    assert events_sp.zp.has(EventNameZP.raceReadReady)
+    assert not events_sp.zp.has(EventNameZP.stockEcuReady)
+    assert not _update(car_events, "notNeeded", standstill=True, race_read="measured").zp.has(EventNameZP.raceReadReady)
+    alert = EVENTS_ZP[EventNameZP.raceReadReady][ET.PERMANENT]
+    assert {alert.alert_text_1, alert.alert_text_2} == {"Radar Race Ready", "Calibrated"}
+
+  def test_no_line_on_a_drive_that_never_waited(self):
+    # a later drive measures silently; a wait that ends without a measurement says nothing either
+    car_events = _car_events()
+    assert not _update(car_events, "notNeeded", race_read="measured").zp.has(EventNameZP.raceReadReady)
+    car_events = _car_events()
+    _update(car_events, "starting", standstill=True, race_read="waiting")
+    assert not _update(car_events, "notNeeded", standstill=True, race_read="none").zp.has(EventNameZP.raceReadReady)

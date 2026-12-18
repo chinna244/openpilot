@@ -717,6 +717,8 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     stopSignHold @29;
     # upstream @23; our events keep their numbers for the logs already recorded
     angleEpsAtLimit @30;
+    # upstream @24
+    raceReadReady @31;
   }
 }
 
@@ -770,6 +772,18 @@ struct CarStateZP @0xc879af11c43cb400 {
     # until the first one
     firmwareBuild @7 :UInt8;
     firmwareCalId @8 :UInt16;
+    # The EPS's latest 0x6B3 flags and pages (opendbc angle.py decode_slow), for logs (zoomlink's lateral feature):
+    # D_SAT and STOCK_CLIP, the EPS's own clips; TGT_CLAMP, the target it was sent clamped; LAW's AUTH; MOTOR's
+    # demand (EPS native units and sign), HANDS (3 while latched), ASSIST (the driver helping in the direction of
+    # travel) and DRV_OPPOSE (counter-torque). Untouched (zero) before the first frame of each.
+    dSat @9 :Bool;
+    stockClip @10 :Bool;
+    targetClamp @11 :Bool;
+    authority @12 :UInt8;
+    motor @13 :Int16;
+    hands @14 :UInt8;
+    driverAssist @15 :Bool;
+    driverOppose @16 :Bool;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
@@ -809,6 +823,13 @@ struct CarStateZP @0xc879af11c43cb400 {
   # The PCM's coast line on a car whose carstate models it (Mazda under the radar race, opendbc
   # car/mazda/coast.py). Logged only: nothing reads it on the car yet. Default on every other car.
   coastModel @7 :CoastModel;
+  # The radar race's wait for the panda to measure where the PCM reads the radar's frame (race_read.py):
+  # waiting on a car with no earlier drive's read to race on, measured from the frame that wait ends by
+  # measuring. While waiting, stockEcu carries what the driver has to do; this says why, for the wording.
+  raceRead @12 :RaceRead;  # upstream @8: our fields keep 8-11 for the logs already recorded
+  # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
+  # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
+  raceLost @13 :RaceLost;  # upstream @9
 
   struct CoastModel {
     # a known gear: the line below means something
@@ -843,6 +864,19 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Mazda: the camera's own TJA stayed on through openpilot's camera-only press-offs while
   # openpilot steers (opendbc mads.update_camera_tja); its steering stays blocked by the panda.
   cameraTjaStuck @11 :Bool;
+
+  enum RaceRead {
+    none @0;
+    waiting @1;
+    measured @2;
+  }
+
+  enum RaceLost {
+    none @0;
+    inhibit @1;
+    radarTaken @2;
+    frozen @3;
+  }
 
   enum StockEcuState {
     notNeeded @0;

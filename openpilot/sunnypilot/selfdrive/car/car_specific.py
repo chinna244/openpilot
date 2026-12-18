@@ -24,6 +24,7 @@ EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
 GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
+RaceRead = custom.CarStateZP.RaceRead
 ButtonType = structs.CarState.ButtonEvent.Type
 AngleEpsCause = custom.CarStateZP.AngleEps.Cause
 
@@ -69,6 +70,7 @@ class CarSpecificEventsSP:
     self.stock_ecu_off_prev = False
     self.alpha_long_announced = False
     self.camera_fault_clear_frames = self.CAMERA_FAULT_CLEAR_FRAMES
+    self.race_read_prev = RaceRead.none
     self.angle_frame = 0
     self.angle_cause_prev = AngleEpsCause.none
     self.angle_feedback_cause_prev = AngleEpsCause.none
@@ -224,13 +226,14 @@ class CarSpecificEventsSP:
       events_sp.zp.add(EventNameZP.stockCruiseFailed)
     stock_ecu = CS_SP.zoompilot.stockEcu
     # The car's own cruise on the stock radar: SET works there as on a stock car, so no press alert.
-    stock_cruise = stock_ecu == StockEcuState.stockCruiseOn
+    # Not the radar race waiting for its read: there stockCruiseOn means "turn off cruise", which the press alert says.
+    stock_cruise = stock_ecu == StockEcuState.stockCruiseOn and CS_SP.zoompilot.raceRead != RaceRead.waiting
     if str(stock_ecu) not in ENGAGES_NORMALLY and not stock_cruise and \
        any(be.pressed and be.type in SET_SPEED_BUTTONS for be in CS.buttonEvents):
       events_sp.zp.add(EventNameZP.stockEcuNotReady)
     # The car plays nothing when its own cruise engages or ends (route 0000012e): openpilot's
     # chimes, sound-only, as for a stock-longitudinal car. They change no state.
-    stock_cruise_prev = self.stock_ecu_prev == StockEcuState.stockCruiseOn
+    stock_cruise_prev = self.stock_ecu_prev == StockEcuState.stockCruiseOn and self.race_read_prev != RaceRead.waiting
     if stock_cruise and not stock_cruise_prev:
       events_sp.zp.add(EventNameZP.longitudinalEnableChime)
     elif stock_cruise_prev and not stock_cruise and stock_ecu != StockEcuState.restored:
@@ -242,6 +245,12 @@ class CarSpecificEventsSP:
     # "stop to engage"; a standing banner would nag a whole drive. One line on the ready edge.
     if stock_ecu == StockEcuState.starting and CS.standstill:
       events_sp.zp.add(EventNameZP.stockEcuInitializing)
+    # The radar race waiting for the panda to measure the PCM's read uses the same states (the alerts word
+    # it from raceRead), and ends in notNeeded, not ready: its own line when the measurement lands.
+    race_read = CS_SP.zoompilot.raceRead
+    if race_read == RaceRead.measured and self.race_read_prev == RaceRead.waiting:
+      events_sp.zp.add(EventNameZP.raceReadReady)
+    self.race_read_prev = race_read
     # "AEB off" only where it is: a stock ECU kept online is ready with AEB on.
     if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready and CS_SP.zoompilot.stockEcuOff:
       events_sp.zp.add(EventNameZP.stockEcuReady)
