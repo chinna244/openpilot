@@ -2884,7 +2884,7 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView, raceprobe: raceProbeView, zoompilot: zoompilotView }[m[2]] || logsView)();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView, raceprobe: raceProbeView, zoompilot: zoompilotView, jetlink: jetlinkView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);
