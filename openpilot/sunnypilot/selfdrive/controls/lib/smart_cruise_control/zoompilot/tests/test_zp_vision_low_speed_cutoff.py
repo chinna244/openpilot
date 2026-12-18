@@ -1,6 +1,6 @@
 """Low-speed cutoff (route 08 t=309.6): at 13.4 mph mid-turn a cycle started just over MIN_V clamped the cruise target to
 the car's speed and braked while the model asked +1.2. Under the cutoff no cycle starts and an active one is handed back
-to the plan unless the turn past the actuation lead would reach _FLOOR_TURN_LAT_CAP; above it nothing changes."""
+to the plan unless the turn past the actuation lead would reach _LOW_SPEED_START_LAT; above it nothing changes."""
 from unittest import mock
 
 import pytest
@@ -35,10 +35,10 @@ class TestLowSpeedCutoff(VisionCase):
 
   @CUTOFFS
   def test_turn_under_the_cutoff_starts_no_cycle(self, cutoff_mph):
-    # 2.9 m/s2 projected ahead starts a cycle today; with the cutoff only a turn past the 2.8 cap may, so the same
-    # corner read a little gentler (2.6, route 08 t=309.6 was 2.5-2.8) stays with the plan under the cutoff
+    # 2.9 m/s2 projected ahead starts a cycle without the cutoff; with it only a turn past 3.0 may, so the same corner
+    # read at 2.94 (a firmer turn launch in the bend, 2026-12-18) or 2.6 (route 08 t=309.6 was 2.5-2.8) stays with the plan
     v = 7.0
-    for lat, starts_today, starts_cut in ((2.94, True, True), (2.6, False, False)):
+    for lat, starts_today, starts_cut in ((3.1, True, True), (2.94, True, False), (2.6, False, False)):
       today, cut = self.new_scc(), self.new_scc()
       road = (lambda k: lambda s: k if s > 3. else 0.01)(lat / v ** 2)
       with cutoff(MIN_V / MPH):  # today: no cutoff
@@ -65,14 +65,14 @@ class TestLowSpeedCutoff(VisionCase):
       self.step(13.5, 0.02, 0.02)
       assert self.scc_v.is_active
       v = (cutoff_mph - 3) * MPH
-      self.step(v, 3.2 / v ** 2, 0.02)  # 3.2 m/s2 past the lead: over the 2.8 cap
+      self.step(v, 3.2 / v ** 2, 0.02)  # 3.2 m/s2 past the lead: over the 3.0 start
       assert self.scc_v.is_active
 
   @CUTOFFS
   def test_tightening_turn_under_the_cutoff_still_starts(self, cutoff_mph):
     v = 6.0
     with cutoff(cutoff_mph):
-      self.step(v, lambda s: 3.4 / v ** 2 if s > 3. else 0.01, 0.01)  # 3.4 m/s2 ahead: over the 2.8 cap
+      self.step(v, lambda s: 3.4 / v ** 2 if s > 3. else 0.01, 0.01)  # 3.4 m/s2 ahead: over the 3.0 start
     assert self.scc_v.is_active
 
   @CUTOFFS
@@ -88,9 +88,9 @@ class TestLowSpeedCutoff(VisionCase):
 
   @CUTOFFS
   def test_car_at_the_cap_mid_corner_keeps_the_cycle(self, cutoff_mph):
-    # a 3.0 m/s2 corner now, gentler past the lead: the plan does not take over a car at the cap
+    # a 3.17 m/s2 corner now, gentler past the lead: the plan does not take over a car at the cap
     with cutoff(cutoff_mph):
-      v, tight = 6.5, 0.07
+      v, tight = 6.5, 0.075
       self.step(v, tight, tight, n=20)
       assert self.scc_v.is_active
       self.step(v, lambda s: tight if s < 4. else 0.03, tight, n=10)

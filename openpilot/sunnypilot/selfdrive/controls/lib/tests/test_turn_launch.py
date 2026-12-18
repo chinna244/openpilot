@@ -18,7 +18,7 @@ def lead(present=False, d=10., v=0., y=0., radar=True):
   return NS(present=present, dRel=d, vLead=v, yRel=y, radar=radar)
 
 
-def sm(v=2., accel=0.75, left=True, right=False, gas=False, brake=False, angle=0., curvature=0., end=24. * MPH, lead1=None, lead2=None, radius=None):
+def sm(v=2., accel=0.3, left=True, right=False, gas=False, brake=False, angle=0., curvature=0., end=24. * MPH, lead1=None, lead2=None, radius=None):
   vel = [v + (end - v) * t / 10. for t in T]
   arc = [v * t + (end - v) * t * t / 20. for t in T]
   px = [radius * math.sin(s / radius) for s in arc] if radius else arc
@@ -40,13 +40,13 @@ def armed(lifted=True):
   return launch
 
 
-def step(launch, v=2., accel=0.75, block=False, **kw):
+def step(launch, v=2., accel=0.3, block=False, **kw):
   return launch.update(sm(v=v, accel=accel, **kw), v, accel, block=block)
 
 
 def test_lifts_a_slow_model_to_the_profile():
   launch = armed()
-  assert step(launch, accel=1.0) == pytest.approx(min(LIFT_MAX, _profile(2.) - 1.0), abs=0.13)
+  assert step(launch, accel=1.0) == pytest.approx(LIFT_MAX - LIFT_FALL * DT)
   for _ in range(10):
     out = step(launch, accel=1.0)
   assert out == pytest.approx(_profile(2.) - 1.0)
@@ -74,7 +74,7 @@ def test_only_after_a_stop_and_once():
   assert out == 0.
 
 
-@pytest.mark.parametrize('kw', [{'left': False}, {'right': True}, {'accel': 0.45}, {'end': 11. * MPH}, {'curvature': 0.7},
+@pytest.mark.parametrize('kw', [{'left': False}, {'right': True}, {'accel': 0.}, {'end': 11. * MPH}, {'curvature': 0.7},
                                 {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}, {'lead1': lead(True, math.nan, math.nan)},
                                 {'end': math.nan}, {'angle': math.nan}])
 def test_never_starts_without_each_condition(kw):
@@ -94,7 +94,7 @@ def test_a_far_or_leaving_lead_does_not_stop_it():
     assert out == pytest.approx(LIFT_MAX)
 
 
-@pytest.mark.parametrize('kw', [{'brake': True}, {'gas': True}, {'block': True}, {'accel': 0.1}, {'accel': -2.}, {'accel': math.nan}])
+@pytest.mark.parametrize('kw', [{'brake': True}, {'gas': True}, {'block': True}, {'accel': -0.1}, {'accel': -2.}, {'accel': math.nan}])
 def test_hazards_drop_it_at_once(kw):
   assert step(armed(), **kw) == 0.
 
@@ -122,7 +122,7 @@ def test_bounds_hold_for_any_input():
     out = step(launch, v=v, accel=accel, **kw)
     assert math.isfinite(out) and 0. <= out <= LIFT_MAX + STEER_DRAG + 1e-9
     assert out - prev <= LIFT_RISE * DT + 1e-9
-    if kw['brake'] or kw['gas'] or kw['block'] or not accel >= 0.2:
+    if kw['brake'] or kw['gas'] or kw['block'] or not accel > 0.:
       assert out == 0.
     elif out < prev:
       assert prev - out <= LIFT_FALL * DT + 1e-9
@@ -136,25 +136,25 @@ def planner(brand='mazda', op_long=True, launch=None):
 
 
 def hook(o, stop=False, reset=False, **kw):
-  return LongitudinalPlanner.update_turn_launch(o, sm(**kw), 2., reset, 0.75, stop)
+  return LongitudinalPlanner.update_turn_launch(o, sm(**kw), 2., reset, 0.3, stop)
 
 
 def test_planner_hook_raises_only_the_candidate_on_mazda_op_long():
-  assert hook(planner(launch=armed())) == pytest.approx(0.75 + LIFT_MAX, abs=0.02)
-  assert hook(planner(brand='toyota', launch=armed())) == 0.75
-  assert hook(planner(op_long=False, launch=armed())) == 0.75
+  assert hook(planner(launch=armed())) == pytest.approx(0.3 + LIFT_MAX, abs=0.02)
+  assert hook(planner(brand='toyota', launch=armed())) == 0.3
+  assert hook(planner(op_long=False, launch=armed())) == 0.3
 
 
 def test_planner_hook_drops_it_for_stops_and_hazards():
-  assert hook(planner(launch=armed()), stop=True) == 0.75
-  assert hook(planner(launch=armed()), reset=True) == 0.75
+  assert hook(planner(launch=armed()), stop=True) == 0.3
+  assert hook(planner(launch=armed()), reset=True) == 0.3
   for plan in (StopPlan(forcing=True), StopPlan(obstacle_m=5.), StopPlan(speed_ceiling_mps=3.)):
     o = planner(launch=armed())
     o.force_stop_plan = plan
-    assert hook(o) == 0.75
+    assert hook(o) == 0.3
   o = planner(launch=armed())
   o.fcw = True
-  assert hook(o) == 0.75
+  assert hook(o) == 0.3
   data = sm()
   data['controlsState'].forceDecel = True
   assert LongitudinalPlanner.update_turn_launch(planner(launch=armed()), data, 2., False, 0.75, False) == 0.75
@@ -164,11 +164,11 @@ def test_planner_hook_survives_an_error():
   o = planner(launch=armed())
   assert LongitudinalPlanner.update_turn_launch(o, {}, 2., False, 0.75, False) == 0.75
   assert o.turn_launch is None
-  assert hook(o) == 0.75
+  assert hook(o) == 0.3
 
 
 # ---------- through the whole host planner (LongitudinalPlanner.update)
-def run_planners(secs=5., v_set=30. * MPH, lead_d=None, accel=0.75, stop=False, cap=None, follow=False):
+def run_planners(secs=5., v_set=30. * MPH, lead_d=None, accel=0.3, stop=False, cap=None, follow=False):
   """The planner with and without the turn launch on one signalled pull-away from a stop; rows of (with, without)."""
   from collections import defaultdict
 
@@ -238,7 +238,7 @@ def test_full_planner_other_candidates_still_hold_it():
 
 
 def test_full_planner_map_caps_still_hold_it():
-  rows = run_planners(cap=0.9)  # over the model's 0.75, under the lifted ask
+  rows = run_planners(cap=0.9)  # over the model's 0.3, under the lifted ask
   assert max(new[0] for new, _ in rows) == pytest.approx(0.9)
   assert all(new[0] == old[0] for new, old in run_planners(cap=0.3))
 
@@ -264,17 +264,22 @@ def test_the_planner_never_thinks_a_lifted_car_is_slower_than_it_is():
   assert lifted > 40
 
 
-def test_easing_model_is_eased_off_with():
+def test_easing_model_is_filled_in_until_it_brakes():
+  # route 00000046 d6e3d195df t=304: the model eased to 0.5 mid-turn and the car stalled at 9 mph
   launch = armed(lifted=False)
   sent = []
-  for accel in (0.9, 0.75, 0.6, 0.5):
+  for accel in (0.9, 0.6, 0.3, 0.05):
     for _ in range(30):
       out = step(launch, accel=accel)
     sent.append(accel + out)
-  assert sent[-1] == pytest.approx(0.5)
-  assert sent[2] == pytest.approx(0.6 + LIFT_MAX / 2)
-  assert sent == sorted(sent, reverse=True)
-  assert sent[1] - sent[3] > 0.25  # at least the model's own drop
+  for a, s in zip((0.9, 0.6, 0.3), sent):
+    assert s == pytest.approx(a + min(LIFT_MAX, _profile(2.) - a))
+  assert sent[3] == pytest.approx(0.05 + min(LIFT_MAX, _profile(2.) - 0.05) / 2)  # barely pulling: half
+  assert sent == sorted(sent, reverse=True)  # an easing model is never sent more
+  assert step(launch, accel=0.) == 0.  # not pulling: gone at once
+  assert step(launch, accel=0.3) == pytest.approx(LIFT_RISE * DT)  # pulling again: rises from nothing
+  launch = armed()
+  assert step(launch, accel=-0.01) == 0.  # braking: gone at once
 
 
 def test_a_hazard_ends_it_until_the_next_stop():
@@ -335,7 +340,7 @@ def rolled(**kw):
   return launch
 
 
-def after(launch, n=20, **kw):
+def after(launch, n=30, **kw):
   for _ in range(n):
     out = step(launch, **{'angle': 100., **kw})
   return out
@@ -356,7 +361,7 @@ def test_a_rolling_launch_needs_the_model_to_have_slowed_and_the_wheel_in_the_tu
   assert after(rolled(), angle=100., left=False, right=True) == 0.
   fast = TurnLaunch(DT)
   for _ in range(25):
-    step(fast, v=12. * MPH, accel=-0.5)  # over END_SPEED: not a yield yet
+    step(fast, v=16. * MPH, accel=-0.5)  # over END_SPEED: not a yield yet
   assert after(fast) == 0.
   launch = rolled()
   step(launch, left=False)  # the signal went off: another turn
@@ -365,7 +370,7 @@ def test_a_rolling_launch_needs_the_model_to_have_slowed_and_the_wheel_in_the_tu
   step(launch, block=True)  # engaged again
   assert after(launch) == 0.
   launch = rolled()
-  step(launch, v=12. * MPH)  # over
+  step(launch, v=16. * MPH)  # over
   assert after(launch) == 0.
 
 
@@ -384,9 +389,9 @@ def test_a_brake_or_hazard_bars_the_rolling_launch(kw):
 
 
 def test_a_rolling_launch_keeps_every_other_gate():
-  for kw in ({'accel': 0.45}, {'end': 11. * MPH}, {'curvature': 0.7}, {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}):
+  for kw in ({'accel': 0.}, {'end': 11. * MPH}, {'curvature': 0.7}, {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}):
     assert after(rolled(), **kw) == 0.
-  for kw in ({'brake': True}, {'gas': True}, {'block': True}, {'accel': 0.1}):
+  for kw in ({'brake': True}, {'gas': True}, {'block': True}, {'accel': -0.1}):
     launch = rolled()
     assert after(launch) > 0.
     assert step(launch, angle=100., **kw) == 0.
@@ -425,8 +430,8 @@ def test_a_dip_under_zero_is_no_yield():
     step(launch, accel=-0.1, angle=30.)
   assert after(launch) > 0.
   launch = armed()  # review: a stop launch that ended at END_SPEED came back after one frame under zero
-  step(launch, v=11.5 * MPH)
-  step(launch, v=10.5 * MPH, accel=-0.1)
+  step(launch, v=15.5 * MPH)
+  step(launch, v=14.5 * MPH, accel=-0.1)
   assert after(launch, v=8. * MPH) == 0.
 
 
@@ -480,8 +485,12 @@ def test_a_model_that_eases_off_after_the_lift_gets_no_second_one():
   # review: eased to 0.1 for 1 s (not under zero), then pulled again and was lifted again
   launch = rolled()
   assert after(launch) > 0.
+  prev = launch.lift
   for _ in range(20):
-    assert step(launch, accel=0.1, angle=100.) == 0.
+    out = step(launch, accel=0.1, angle=100.)
+    assert prev - LIFT_FALL * DT - 1e-9 <= out <= prev  # barred: what was lifted only fades out
+    prev = out
+  assert out == 0.
   assert after(launch) == 0.
 
 
@@ -491,3 +500,76 @@ def test_the_drivers_gas_is_no_yield():
   for _ in range(30):
     step(launch, accel=-0.5, gas=True)
   assert after(launch) == 0.
+
+
+def test_it_carries_through_the_turn_to_15_mph():
+  # route 00000046 d6e3d195df t=304: stuck at 9 mph mid-turn; the launch now runs to 15 mph
+  launch = armed()
+  for _ in range(30):
+    out = step(launch, v=13. * MPH, end=30. * MPH)
+  assert out == pytest.approx(min(LIFT_MAX, _profile(13. * MPH) - 0.3))
+  outs = [step(launch, v=15.5 * MPH, end=30. * MPH) for _ in range(10)]
+  assert outs[0] == pytest.approx(out - LIFT_FALL * DT) and outs[-1] == 0.  # past it: ramps out
+
+
+def test_it_fades_only_over_the_turn_force_a_driver_uses():
+  for curvature, share in ((0.375, 1.), (0.5, 0.5)):  # 1.5 and 2.0 m/s^2 at 2 m/s
+    launch = armed(lifted=False)
+    for _ in range(40):
+      out = step(launch, curvature=curvature)
+    assert out == pytest.approx(LIFT_MAX * share)
+
+
+def test_no_yield_is_looked_for_over_11_mph():
+  # review: END_SPEED 15 mph must not turn a left slowed for at 12-14 mph into a rolling launch
+  launch = TurnLaunch(DT)
+  for _ in range(25):
+    assert step(launch, v=13. * MPH, accel=-0.5) == 0.
+  assert after(launch, v=13. * MPH) == 0.
+  assert after(launch) == 0.  # nor once it is under 11 mph without a new 1 s of slowing
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert after(launch) > 0.
+
+
+def test_a_cut_under_the_model_is_not_filled_in():
+  # review: a curve-speed or Set Speed Assist cut of a_e2e under the model's ask stays
+  for cut in (0.2, 0.5):
+    launch = armed(lifted=False)
+    for _ in range(40):
+      out = launch.update(sm(accel=0.6), 2., 0.6 - cut, block=False)
+    assert (0.6 - cut) + out == pytest.approx(_profile(2.) - cut)
+  launch = armed(lifted=False)  # an e2e over the model's ask is lifted only to the profile
+  for _ in range(40):
+    out = launch.update(sm(accel=0.6), 2., 0.9, block=False)
+  assert 0.9 + out == pytest.approx(_profile(2.))
+
+
+def test_a_model_flickering_near_zero_is_never_lifted_while_it_stops_pulling():
+  launch = armed(lifted=False)
+  for i in range(200):
+    accel = 0.05 if i % 4 < 2 else 0.
+    out = step(launch, accel=accel)
+    if accel == 0.:
+      assert out == 0.
+    assert out <= LIFT_RISE * DT * 2 + 1e-9  # never builds up between the frames it is cut
+
+
+def test_a_yield_under_11_mph_still_counts_and_a_brake_over_it_does_not_bar_one():
+  launch = TurnLaunch(DT)
+  for _ in range(25):
+    step(launch, v=10. * MPH, accel=-0.5)
+  assert after(launch) > 0.
+  launch = TurnLaunch(DT)
+  step(launch, v=13. * MPH, brake=True)  # braking into the junction before the yield
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert after(launch) > 0.
+
+
+def test_a_right_from_a_stop_is_never_lifted():
+  # review: the right blinker alone passed, and with the wider turn-force fade a right was lifted mid-turn
+  for angle, curvature in ((0., 0.), (-150., 0.1), (-150., 0.4)):
+    launch = armed(lifted=False)
+    assert all(step(launch, left=False, right=True, angle=angle, curvature=curvature, accel=a) == 0.
+               for a in (0.4, 0.75) for _ in range(30))

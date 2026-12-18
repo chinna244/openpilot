@@ -125,15 +125,20 @@ _FLOOR_TURN_LAT_CAP = 2.8  # m/s2; at this cap synthetic R15/R20 loops from a st
 _FLOOR_TURN_PROJ_T = 1.0  # s
 # Low-speed cutoff (route 08 t=309.6): at 13.4 mph mid-turn a cycle started just over MIN_V clamped the cruise target to
 # the car's speed and braked -0.4 while the model asked +1.2. Under the cutoff no cycle starts and an active one is handed
-# back to the plan, unless the car is at, or past the actuation lead would reach, _FLOOR_TURN_LAT_CAP.
+# back to the plan, unless the car is at, or past the actuation lead would reach, _LOW_SPEED_START_LAT.
 # 20 vs 25 mph replayed on routes 02-08 (StarPilot port): both remove every low-speed dip; 25 also hands gentle curves met
 # at 21-25 mph to the plan. 98 filter-dev drives: 25 removed 1 s more dip but dropped braking into 5 turns that peaked
 # 3.0-4.6 m/s2 within 5 s, so 20.
 LOW_SPEED_CUTOFF = 20 * 0.44704  # m/s
-# A cycle under the cutoff starts at _FLOOR_TURN_LAT_CAP but is kept until both readings fall below this: with one
+# Under the cutoff a cycle starts here (_FLOOR_TURN_LAT_CAP, 2.8, until 2026-12-18): a firmer pull-away into a signalled left
+# (turn_launch) reached 2.8 in the bend at 13-15 mph and was braked back to 12.4-13.4 while the model still pulled, 10 of 81
+# lefts in replay (4 without it). At 3.0: 2. All 341 local drives open-loop: 25 cycles under the cutoff no longer start
+# (19 drives, 25 s), none of those turns read over 2.9 in the next 5 s; the driver braked in 1.
+_LOW_SPEED_START_LAT = 3.0  # m/s2
+# A cycle under the cutoff starts at _LOW_SPEED_START_LAT but is kept until both readings fall below this: with one
 # threshold a corner read near the cap switched the cycle on and off every frame and its braking never built.
 _LOW_SPEED_RELEASE_LAT = 2.5  # m/s2
-# and only once the hand-back has held this long: with 5% curvature noise the 2.5/2.8 band alone still flapped
+# and only once the hand-back has held this long: with 5% curvature noise a 2.5/2.8 band alone still flapped
 _LOW_SPEED_RELEASE_T = 1.0  # s
 
 # In-turn braking (openpilot long, town speed). Through an intersection corner the near field still reads the bend
@@ -382,8 +387,8 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
       self.release_frames = 0
     return self.release_frames >= int(_LOW_SPEED_RELEASE_T / DT_MDL)
 
-  def _tight_turn(self, lat: float = _FLOOR_TURN_LAT_CAP) -> bool:
-    """Under the low-speed cutoff only a turn at or past _FLOOR_TURN_LAT_CAP, now or past the actuation lead, may start
+  def _tight_turn(self, lat: float = _LOW_SPEED_START_LAT) -> bool:
+    """Under the low-speed cutoff only a turn at or past _LOW_SPEED_START_LAT, now or past the actuation lead, may start
     a cycle, and one at or past _LOW_SPEED_RELEASE_LAT keeps it: the plan never takes over a car near the cap mid-corner."""
     return self.lat_ahead >= lat or self.current_lat_acc >= lat
 

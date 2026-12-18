@@ -12,7 +12,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.zoompilot.
 
 @pytest.fixture(autouse=True)
 def _mechanism_without_low_speed_cutoff():
-  """These turns run at 14-18 mph. Under the 20 mph low-speed cutoff (route 08) a turn below _FLOOR_TURN_LAT_CAP is the
+  """These turns run at 14-18 mph. Under the 20 mph low-speed cutoff (route 08) a turn below _LOW_SPEED_START_LAT is the
   plan's; the mechanism tested here still runs above the cutoff, so it is pinned to the pre-cutoff behaviour. The
   cutoff has its own tests (test_zp_vision_low_speed_cutoff.py)."""
   from unittest import mock
