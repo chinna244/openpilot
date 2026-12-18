@@ -1322,7 +1322,7 @@ def models_state() -> dict:
   from openpilot.sunnypilot.models.fetcher import get_cached_bundles
   from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle
   from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
-  default_big, jetson_model = "", None
+  default_big, jetson_model, jetson_drives = "", None, False
   try:
     from openpilot.sunnypilot import jetlink_adapter
     from openpilot.selfdrive.modeld.helpers import chestnut_present
@@ -1330,10 +1330,12 @@ def models_state() -> dict:
     default_big = jetlink_adapter.default_big_model(chestnut_present(), jl)
     # the big model the Jetson runs: the pick once built, else the last one it built (a pick made in Jetlink)
     jetson_model = jl.active_model if jl is not None and jl.enabled else None
+    # it drives the frames now, or parked, a built one drives next; get_active_source knows only comma's chestnut
+    jetson_drives = jetson_model is not None and (jl.active if not params.get_bool("IsOffroad") else jl.runnable)
   except Exception:
     pass
   try:
-    active = get_active_source()
+    active = "chestnut" if jetson_drives else get_active_source()
   except Exception:
     active = "qcom"
   favs = [f for f in (params.get("ModelManager_Favs") or "").split(";") if f]

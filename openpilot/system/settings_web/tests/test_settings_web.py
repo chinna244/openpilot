@@ -607,7 +607,7 @@ class TestSettingsWeb(OpenpilotTestCase):
 
   def test_models_state_names_the_jetsons_model(self):
     # a pick made in Jetlink runs on the Jetson while the C4's list still holds the old one
-    jl = SimpleNamespace(enabled=True, active_model="Impala Model v1.3 (December 17, 2026)", default_model=None)
+    jl = SimpleNamespace(enabled=True, active_model="Impala Model v1.3 (December 17, 2026)", default_model=None, runnable=True, active=False)
     with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=jl):
       big = next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")
       small = next(s for s in sw.models_state()["sources"] if s["source"] == "qcom")
@@ -616,6 +616,20 @@ class TestSettingsWeb(OpenpilotTestCase):
       assert next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")["jetson"] is None
     with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=None):
       assert next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")["jetson"] is None
+
+  def test_models_state_the_jetsons_model_drives(self):
+    # get_active_source knows only comma's chestnut: with the Jetson the page said "small model" while the big one drove
+    def driving(**kw):
+      jl = SimpleNamespace(**{"enabled": True, "active_model": "Impala v1.3", "default_model": None, "runnable": True, "active": False, **kw})
+      with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=jl):
+        return next(s["source"] for s in sw.models_state()["sources"] if s["active"])
+    self.params.put_bool("IsOffroad", True, block=True)
+    assert driving() == "chestnut"  # parked: a built big model drives next
+    assert driving(runnable=False) == "qcom"
+    assert driving(enabled=False) == "qcom"
+    self.params.put_bool("IsOffroad", False, block=True)
+    assert driving() == "qcom"  # on the road only the live record counts: the Jetson missing, the small one drives
+    assert driving(active=True) == "chestnut"
 
   # ---- device power ----
   def test_device_power(self):

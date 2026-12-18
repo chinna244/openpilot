@@ -2031,7 +2031,8 @@ function modelsView(panel) {
     const act0 = ms.sources.find((x) => x.active) || ms.sources[0];
     const p = ms.progress, dl = ms.downloading;
     const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#bf5af2,#5e5ce6)", html: ICONS.models }),
-      h("div", { class: "htitle" }, act0.selected ? act0.selected.name : `${act0.default} (Default)`), h("div", { class: "hsub" }, `Driving now · ${act0.label.replace(/s$/, "").toLowerCase()}`)];
+      h("div", { class: "htitle" }, act0.jetson || (act0.selected ? act0.selected.name : `${act0.default} (Default)`)),
+      h("div", { class: "hsub" }, `Driving now · ${act0.label.replace(/s$/, "").toLowerCase()}${act0.jetson ? " on the Jetson" : ""}`)];
     if (dl) {
       const name = (p && p.ref === dl && p.name) || (ms.sources.flatMap((x) => x.bundles).find((b) => b.ref === dl) || {}).name || "model";
       const frac = p && p.ref === dl ? p.progress : 0;
