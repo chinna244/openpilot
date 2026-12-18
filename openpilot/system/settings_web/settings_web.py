@@ -32,6 +32,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
 from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.battery import BatteryLog
@@ -1751,7 +1752,10 @@ def epsflash_state(page: str | None = None) -> dict:
   now = time.monotonic()
   st = _eps_status()
   held = False
-  if page and mazda and _eps_may_hold():
+  # the car left park (epsflashd reads it off the bus): as the C4's page closes itself, this one stops holding, so a
+  # phone left open on the page never keeps the C4 offroad on the road. Never under a job.
+  driving = bool((st or {}).get("drive")) and not view.running(st) and not view.stale(st, now, now)
+  if page and mazda and _eps_may_hold() and not driving:
     rec = _eps["pages"].get(page)
     if rec is None or now - rec["last"] > EPS_PAGE_GAP_S:   # a new opening
       rec = _eps["pages"][page] = {"first": now, "last": now, "held": False}
@@ -1762,12 +1766,14 @@ def epsflash_state(page: str | None = None) -> dict:
     rec["last"], rec["held"] = now, now - rec["first"] < EPS_HOLD_MAX_S
     if rec["held"]:
       params.put(EPS_PAGE, now)
+      _eps["wrote"] = now
       held = True
   elif page and page in _eps["pages"]:
     _eps["pages"][page].update(last=now, held=False)   # this poll could not hold: the page's earlier hold no longer counts
   opened = min((r["first"] for r in _eps["pages"].values()), default=now)
   c = view.card(st, view.stale(st, now, opened))   # the C4 page's own card: its step, its countdown and what to do
-  return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold(), "title": (c.title[:1].upper() + c.title[1:]).replace("Eps", "EPS").replace("eps", "EPS"),
+  return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold() and not driving,
+          "title": (c.title[:1].upper() + c.title[1:]).replace("Eps", "EPS").replace("eps", "EPS"),
           "note": ". ".join(view.note(st) or ()).capitalize(),
           "line": ". ".join(x for x in (c.sub[:1].upper() + c.sub[1:], c.detail) if x), "busy": view.busy(st),
           "firmware": view.firmware(st or {}), "steps": view.steps(st), "lock": params.get_bool(EPS_LOCK),
@@ -1781,7 +1787,8 @@ def epsflash_action(body: dict) -> tuple[bool, str]:
   now = time.monotonic()
   if a == "leave":                     # this page closed: the C4 goes back at once unless another page still holds it
     _eps["pages"].pop(page, None)
-    if not _eps_open(now):
+    # only our own heartbeat: one the C4's page wrote since (every 0.5 s) is its hold
+    if not _eps_open(now) and not newer_heartbeat(params.get(EPS_PAGE), _eps.get("wrote")):
       params.remove(EPS_PAGE)
     return True, ""
   if not _eps_mazda():
@@ -1800,6 +1807,136 @@ def epsflash_action(body: dict) -> tuple[bool, str]:
     return False, "Confirm by holding the button"
   _eps_command(a)
   return True, {"stop": "Stopping", "backup": "Backup started"}.get(a, "Started")
+
+
+# Developer > Radar Race Test on the phone: as the EPS page above, the C4's own page in the app. It writes
+# RaceProbeCommand, shows RaceProbeStatus through race_probe/view.py (the same card and buttons), and while the page is
+# open its poll is the page heartbeat (RaceProbePage) that holds the C4 offroad and keeps raceprobed's run going: a
+# phone that sleeps or leaves the page ends the run, as leaving the C4's page does.
+RACE_COMMAND, RACE_STATUS, RACE_PAGE = "RaceProbeCommand", "RaceProbeStatus", "RaceProbePage"
+RACE_HOLD_MAX_S = 45 * 60   # as the C4's page (its screen timeout, a run takes up to 40 min): restarted while one runs
+_race: dict = {"pages": {}, "wrote": None}  # client id -> {"first", "last", "held"}, as _eps; wrote: our last heartbeat
+
+
+def _race_offered() -> bool:
+  """As the C4's developer row (race_probe_page.offered): a Mazda with openpilot longitudinal."""
+  try:
+    from opendbc.car.structs import car as car_capnp
+    raw = params.get("CarParamsPersistent")
+    if raw:
+      with car_capnp.CarParams.from_bytes(raw) as cp:
+        return cp.brand == "mazda" and bool(cp.openpilotLongitudinalControl)
+  except Exception:
+    pass
+  return False
+
+
+def _race_open(now: float) -> set:
+  return {c for c, r in _race["pages"].items() if r["held"] and now - r["last"] < EPS_FRESH_S}
+
+
+def _race_status() -> dict | None:
+  st = params.get(RACE_STATUS)
+  return st if isinstance(st, dict) else None
+
+
+def _online() -> bool:
+  """Internet, as far as the C4 knows: an athena ping from either cloud lately (zoomlinkd sends over the same link)."""
+  ages = [a for a in (_ping_age("LastAthenaPingTime"), _ping_age("KonikLastAthenaPingTime")) if a is not None]
+  return bool(ages) and min(ages) < ONLINE_PING_S
+
+
+def raceprobe_state(page: str | None = None) -> dict:
+  from openpilot.sunnypilot.system.race_probe import view
+  from openpilot.sunnypilot.zoomlink import outbox
+  offered = _race_offered()
+  now = time.monotonic()
+  st = _race_status()
+  held = False
+  # a page closed without "leave" (the phone slept or died) no longer counts as an opening
+  for k in [k for k, r in list(_race["pages"].items()) if now - r["last"] > EPS_PAGE_GAP_S]:
+    _race["pages"].pop(k, None)   # a "leave" (POST) may have taken it meanwhile
+  # the car left park (raceprobed reads it off the bus): as the C4's page closes itself, this one stops holding, so a
+  # phone left open on the page never keeps the C4 offroad on the road. Never under a run, which ends by itself.
+  driving = bool((st or {}).get("drive")) and not view.running(st) and not view.stale(st, now, now)
+  if page and offered and _eps_may_hold() and not driving:
+    rec = _race["pages"].get(page)
+    if rec is None or now - rec["last"] > EPS_PAGE_GAP_S:
+      rec = _race["pages"][page] = {"first": now, "last": now, "held": False}
+    if view.busy(st):
+      rec["first"] = now
+    rec["last"], rec["held"] = now, now - rec["first"] < RACE_HOLD_MAX_S
+    if rec["held"]:
+      params.put(RACE_PAGE, now)
+      _race["wrote"] = now
+      held = True
+  elif page and page in _race["pages"]:
+    _race["pages"][page].update(last=now, held=False)
+  opened = min((r["first"] for r in _race["pages"].values()), default=now)
+  is_stale = view.stale(st, now, opened)
+  sent = view.submission((st or {}).get("result"), outbox.queued, _online())
+  c = view.card(st, is_stale, sent)
+  def cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+  return {"offered": offered, "held": held, "may_hold": _eps_may_hold() and not driving, "busy": view.busy(st), "running": view.running(st),
+          "title": cap(c.title), "sub": cap(c.sub), "detail": c.detail, "bar": c.bar, "tone": c.tone,
+          "buttons": [{"action": a, "enabled": en, "title": cap(view.TITLES[a])} for a, en in view.buttons(st, is_stale)]}
+
+
+def raceprobe_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.system.race_probe import view
+  a, page = body.get("action"), str(body.get("page") or "")
+  now = time.monotonic()
+  if a == "leave":                     # the page closed: the run ends unless another page (or the C4's own) still holds
+    _race["pages"].pop(page, None)
+    # only our own heartbeat: one the C4's page wrote since (every 0.5 s) is its hold, and a run it keeps going
+    if not _race_open(now) and not newer_heartbeat(params.get(RACE_PAGE), _race["wrote"]):
+      params.remove(RACE_PAGE)
+    return True, ""
+  if not _race_offered():
+    return False, "The radar race test is for a Mazda with openpilot longitudinal"
+  if a not in view.ACTIONS:
+    return False, "Unknown action"
+  opened = min((r["first"] for r in _race["pages"].values()), default=now)
+  st = _race_status()
+  if not dict(view.buttons(st, view.stale(st, now, opened))).get(a):
+    return False, "Not available right now"
+  if a == "start" and (page not in _race_open(now) or not _eps_may_hold()):
+    return False, "Open the test with the car parked"
+  # raceprobed takes a command only with a fresh t on its own clock (time.monotonic, the C4's page does the same)
+  params.put(RACE_COMMAND, {"cmd": a, "id": next(_eps_ids), "t": now})
+  return True, "Stopping" if a == "stop" else "Test started"
+
+
+# C4 > zoompilot on the phone: the C4's Cloud page's zoompilot part (support name, send a drive), through the same
+# zoomlink view and outbox, so a drive sent from the phone is the one the C4 would send.
+def zoompilot_state(route: str | None = None) -> dict:
+  from openpilot.sunnypilot.zoomlink import identity, view
+  if route:   # the confirm sheet: the size stats every segment, so only for the drive being sent
+    r = next((x for x in view.rows() if x.route == route), None)
+    return {"route": route, "megabytes": view.megabytes(r) if r else None}
+  try:
+    name = identity.name()
+  except Exception:
+    name = ""
+  rows = view.rows()
+  return {"name": name, "sending": sum(r.state == "sending" for r in rows), "online": _online(),
+          "drives": [{"route": r.route, "start": r.start.timestamp(), "minutes": r.minutes, "state": r.state, "pct": r.pct,
+                      "issues": r.issues} for r in rows]}
+
+
+def zoompilot_action(body: dict) -> tuple[bool, str]:
+  from openpilot.sunnypilot.zoomlink import outbox, view
+  if body.get("action") != "send":
+    return False, "Unknown action"
+  route = body.get("route")
+  r = next((x for x in view.rows() if x.route == route), None) if isinstance(route, str) else None
+  if r is None:
+    return False, "That drive is no longer on the C4"
+  if r.state != "new":
+    return False, "That drive is already sent" if r.state == "sent" else "That drive is already sending"
+  outbox.send_drive(r.route)
+  return True, "Sending to zoompilot"
 
 
 def _card_json_param(key: str) -> list:
@@ -2437,6 +2574,13 @@ class Handler(BaseHTTPRequestHandler):
         # the hold and the EPS read only for the app itself (X-C4), never a link
         pg = parse_qs(urlsplit(self.path).query).get("page", [""])[0] if self.headers.get("X-C4") == "1" else ""
         return self._json(HTTPStatus.OK, epsflash_state(page=pg[:40] or None))
+      if path == "/api/raceprobe":
+        # the hold only for the app itself (X-C4), never a link: as /api/epsflash
+        pg = parse_qs(urlsplit(self.path).query).get("page", [""])[0] if self.headers.get("X-C4") == "1" else ""
+        return self._json(HTTPStatus.OK, raceprobe_state(page=pg[:40] or None))
+      if path == "/api/zoompilot":
+        rt = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
+        return self._json(HTTPStatus.OK, zoompilot_state(route=rt[:80] or None))
       if path == "/api/logs":
         return self._json(HTTPStatus.OK, logs_state())
       if path == "/api/jetlink":
@@ -2594,6 +2738,10 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/api/epsflash":
       with _write_lock:
         ok, msg = epsflash_action(body)
+      return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
+    if path in ("/api/raceprobe", "/api/zoompilot"):
+      with _write_lock:
+        ok, msg = (raceprobe_action if path == "/api/raceprobe" else zoompilot_action)(body)
       return self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "error": "" if ok else msg, "message": msg})
     if path == "/api/maps":
       with _write_lock:

@@ -93,6 +93,33 @@ def test_the_page_holds_offroad_while_on_the_stack(gui, params):
   helpers.wait_until(lambda: params.get(PAGE) is None)
 
 
+def test_leaving_the_page_keeps_the_phone_apps_newer_heartbeat(gui, params):
+  """the phone app's page (settings_web) holds with the same param: closing the C4's page must not end its run"""
+  from openpilot.selfdrive.ui.sunnypilot.race_probe_page import RaceProbeController
+  from openpilot.system.ui.widgets.network import NavButton
+  PAGE = RaceProbeController.PAGE
+  layout = page(STATES["idle"])
+  if not gui._nav_stack:
+    gui.push_widget(NavButton(""))
+  gui.push_widget(layout)
+  try:
+    helpers.wait_until(lambda: layout._ctl.wrote is not None and params.get(PAGE) == layout._ctl.wrote)
+    phone = layout._ctl.wrote + 0.2
+    params.put(PAGE, phone, block=True)
+  finally:
+    gui.pop_widget()
+  layout._ctl.tick()
+  assert not layout._ctl.holding
+  time.sleep(0.3)
+  assert params.get(PAGE) == phone
+
+
+def test_newer_heartbeat():
+  from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
+  assert newer_heartbeat(5.0, 4.0) and newer_heartbeat(5.0, None)
+  assert not newer_heartbeat(4.0, 4.0) and not newer_heartbeat(3.0, 4.0) and not newer_heartbeat(None, 4.0)
+
+
 @pytest.mark.parametrize("brand,long,visible", [("mazda", True, True), ("mazda", False, False), ("toyota", True, False)])
 def test_the_developer_page_offers_it_to_a_mazda_with_openpilot_long(gui, params, monkeypatch, brand, long, visible):
   from opendbc.car.structs import car

@@ -25,6 +25,12 @@ def page_holds(heartbeat, now: float, fresh_s: float = FRESH_S) -> bool:
 eps_page_holds = page_holds
 
 
+def newer_heartbeat(heartbeat, mine) -> bool:
+  """Another page (the C4's or the phone app's, one clock) wrote the heartbeat after this one's last: a page that
+  closes leaves it, so it does not end the other page's hold or the run it keeps going."""
+  return isinstance(heartbeat, (int, float)) and (mine is None or heartbeat > mine)
+
+
 def offroad_page_holds(params, now: float) -> bool:
   """Any of HOLD_PAGES is on screen."""
   return any(page_holds(params.get(key), now) for key in HOLD_PAGES)

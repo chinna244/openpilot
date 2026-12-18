@@ -126,6 +126,21 @@ class TestEpsFlash:
     assert sw.epsflash_action({"action": "leave", "page": "b"})[0]
     assert self.params.get("EpsFlashPage") is None
 
+  def test_car_leaving_park_releases_the_hold_unless_a_job_runs(self):
+    self.open()
+    self.status({**STOCK_READY, "drive": True})     # epsflashd saw the car move: the C4's page closes itself
+    s = self.open()
+    assert not s["held"] and not s["may_hold"]
+    self.status({**STOCK_READY, "state": "running", "action": "backup", "drive": True})
+    assert self.open()["held"]                       # never under a job
+
+  def test_leave_keeps_the_c4_pages_newer_heartbeat(self):
+    self.open()
+    self.clock.t += 0.5
+    self.params.put("EpsFlashPage", self.clock.t)    # the C4's own page, open too
+    sw.epsflash_action({"action": "leave", "page": "p1"})
+    assert self.params.get("EpsFlashPage") == self.clock.t
+
   # what may be sent
   def test_not_a_mazda(self):
     self.brand("toyota")

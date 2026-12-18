@@ -592,6 +592,7 @@ function openPanel(panel, route) {
   }
   if (ro) v.append(h("div", { class: "foot" }, "This page is view-only on the phone."));
   if (panel.id === "steering") epsRow(v);
+  if (panel.id === "developer") raceRow(v);
   pushView(v, fns, route);
 }
 function openVehicle(brand, data, route) {
@@ -862,6 +863,8 @@ function deviceTab() {
   { const n = navRowEl(JET_ICON, "#76b900", "Jetlink", jetlinkView); ccard.append(n.r);
     const upd = () => { const sm = jetSummary(jet); n.dot.classList.toggle("on", sm.on); n.sub.textContent = sm.text; };
     jetListeners.add(upd); upd(); loadJet(); }
+  { const n = navRowEl(ZP_ICON, "#5e5ce6", "zoompilot", zoompilotView); n.dot.remove(); ccard.append(n.r);
+    api("/api/zoompilot").then((z) => { n.sub.textContent = [z.name, z.sending ? `${z.sending} sending` : ""].filter(Boolean).join(" · ") || "Send a drive"; }).catch(() => {}); }
   { const n = navRowEl(CARD_ICON, "#ff9500", "Card Maps", cardMapsView); ccard.append(n.r);
     const upd = async () => { try { const c = await api("/api/cardmaps"); const st = cardSummary(c); n.dot.classList.toggle("on", st.on); n.sub.textContent = st.size ? `${st.text} · ${st.size}` : st.text; } catch (e) { /* offline: keep */ } };
     upd(); setInterval(() => { if (!document.hidden && curTab === "c4") upd(); }, 10000); } // the tab is built once: a download's % went stale
@@ -937,6 +940,8 @@ function searchView() {
     ["Vehicle", "Car and fingerprint", "car platform fingerprint mazda model", vehicleView],
     ["Diagnostics", "Processes and errors", "logs errors processes crash", logsView],
     ["Jetlink", "Jetson big model", "jetlink jetson big model gpu orin accelerator", jetlinkView],
+    ["zoompilot", "Send a drive, support name", "zoompilot send drive route support name discord help zoomlink", zoompilotView],
+    ["Radar Race Test", "Developer", "radar race test calibration pcm mazda radar active probe", raceProbeView],
   ];
   function runSearch() {
     const q = input.value.trim().toLowerCase();
@@ -1809,6 +1814,86 @@ function epsRow(v) { // Steering: the EPS Firmware row, on a Mazda
     const n = navRowEl(ICONS.steering, "#5e5ce6", "EPS Firmware", epsFlashView); n.sub.textContent = [c.title, c.line].filter(Boolean).join(" · ");
     card.append(n.r); title.style.display = card.style.display = "";
   }).catch(() => {});
+}
+
+const RADAR_ICON = P('<path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4"/><circle cx="12" cy="12" r="1.5"/>');
+// Developer > Radar Race Test: the C4's page (race_probe/view.py card and buttons). The run lasts while a page that
+// holds the C4 is open, so this one keeps polling and asks the screen to stay on; leaving it ends the run.
+function raceProbeView() {
+  const v = makeView("Radar Race Test", "Developer"); v.append(h("h1", {}, "Radar Race Test"));
+  const hero = h("div", { class: "hero" }), body = h("div", {}); v.append(hero, body);
+  let c = null, sig = "", lock = null;
+  const pid = Math.random().toString(36).slice(2, 12);
+  const wake = () => { if (!lock && navigator.wakeLock && !document.hidden) navigator.wakeLock.request("screen").then((l) => { lock = l; l.addEventListener("release", () => { lock = null; }); }, () => {}); };
+  const load = async () => { try { c = await api(`/api/raceprobe?page=${pid}`); render(); } catch (e) { if (!c) hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  const act = async (b) => { try { const r = await api("/api/raceprobe", { ...b, page: pid }); if (r.message) toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } sig = ""; load(); };
+  function render() {
+    const s2 = JSON.stringify(c); if (s2 === sig) return; sig = s2;
+    const tone = { warn: "var(--orange)", error: "var(--red)" }[c.tone] || "";
+    const kids = [h("div", { class: "appicon", style: "background:linear-gradient(135deg,#30b0c7,#0a84ff)", html: RADAR_ICON }),
+      h("div", { class: "htitle", style: tone ? `color:${tone}` : "" }, c.title || "Radar Race Test"), h("div", { class: "hsub" }, c.sub || "")];
+    if (c.bar != null) kids.push(h("div", { class: "progress" }, h("i", { style: `width:${Math.round(100 * c.bar)}%;animation:none;transform:none` })));
+    if (c.detail) kids.push(h("div", { class: "hmeta" }, c.detail));
+    if (!c.offered) kids.push(h("div", { class: "hmeta" }, "The test is for a Mazda with openpilot longitudinal."));
+    else if (!c.held) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, c.may_hold ? "Connecting to the C4…" : "Stop the car and put it in park to use this page."));
+    else kids.push(h("div", { class: "hmeta" }, c.busy ? "Keep this page open and the phone unlocked: leaving it stops the test." : "The C4 stays offroad while this page is open."));
+    hero.replaceChildren(...kids);
+    const btns = (c.buttons || []).map((b) => {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: `color:${b.action === "stop" ? "var(--red)" : "var(--accent)"}` }, b.title)));
+      r.disabled = !b.enabled || (!c.held && b.action !== "stop");
+      r.addEventListener("click", () => b.action === "stop" ? confirmSheet("Stop the test?", "The run ends now and gives no result.", "Stop", () => act({ action: "stop" })) : act({ action: b.action }));
+      return r;
+    });
+    body.replaceChildren(...(btns.length ? [h("div", { class: "group-title" }, "Actions"), h("div", { class: "card" }, ...btns)] : []),
+      h("div", { class: "group-desc" }, "Finds where the engine computer reads the radar's frame, so Radar Active can be checked for this car. Engine on, in park, cruise off. Takes up to 40 minutes; the result is sent to zoompilot."));
+  }
+  const loop = async () => {
+    if (!v.isConnected) { if (lock) lock.release().catch(() => {}); api("/api/raceprobe", { action: "leave", page: pid }).catch(() => {}); return; }
+    if (!document.hidden) { wake(); await load(); }
+    setTimeout(loop, 1000);
+  };
+  if (pushView(v, [], "#/d/raceprobe")) loop();
+}
+function raceRow(v) { // Developer: the Radar Race Test row, where the C4 offers it
+  const card = h("div", { class: "card" }); card.style.display = "none"; v.append(card);
+  api("/api/raceprobe").then((c) => {
+    if (!c.offered) return;
+    const n = navRowEl(RADAR_ICON, "#30b0c7", "Radar Race Test", raceProbeView); n.dot.remove(); n.sub.textContent = [c.title, c.sub].filter(Boolean).join(" · ");
+    card.append(n.r); card.style.display = "";
+  }).catch(() => {});
+}
+
+const ZP_ICON = P('<path d="M7 17 17 7M9 7h8v8"/>');
+// C4 > zoompilot: the C4's Cloud page's zoompilot part: the support name and Send a Drive (zoomlink's outbox, as the C4).
+function zoompilotView() {
+  const v = makeView("zoompilot", "C4"); v.append(h("h1", {}, "zoompilot"));
+  const top = h("div", {}), list = h("div", {}); v.append(top, list);
+  let z = null, sig = "";
+  const load = async () => { try { z = await api("/api/zoompilot"); render(); } catch (e) { if (!z) top.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
+  async function send(d) {
+    let mb = null; try { mb = (await api(`/api/zoompilot?route=${encodeURIComponent(d.route)}`)).megabytes; } catch (e) { /* the size is only a hint */ }
+    confirmSheet("Send this drive?", `${fmtWhen(d.start)}, ${d.minutes} min${mb != null ? `, ${mb} MB` : ""}. It goes to the zoompilot developer and includes your VIN and where you drove (no video).`, "Send Drive",
+      async () => { try { const r = await api("/api/zoompilot", { action: "send", route: d.route }); toast(ICONS.check, r.message); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } sig = ""; load(); });
+  }
+  function render() {
+    const s2 = JSON.stringify(z); if (s2 === sig) return; sig = s2;
+    top.replaceChildren(h("div", { class: "card" },
+      h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Support Name")), h("div", { class: "val" }, z.name || "–"))),
+      h("div", { class: "group-desc" }, "Give this name on Discord when you ask for help."));
+    const rows = (z.drives || []).map((d) => {
+      const sub = d.state === "sending" ? `Sending ${d.pct}%` : d.state === "sent" ? "Sent" : [`${d.minutes} min`, d.issues].filter(Boolean).join(" · ");
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, fmtWhen(d.start)), h("div", { class: "desc" }, sub)),
+        d.state === "new" ? h("div", { class: "val", style: "color:var(--accent)" }, "Send") : null);
+      r.disabled = d.state !== "new";
+      r.addEventListener("click", () => send(d));
+      return r;
+    });
+    list.replaceChildren(h("div", { class: "group-title" }, z.sending ? `Send a Drive · ${z.sending} sending` : "Send a Drive"),
+      h("div", { class: "card" }, ...(rows.length ? rows : [h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "desc" }, "No drives on the C4")))])),
+      h("div", { class: "group-desc" }, z.online || !z.sending ? "A sent drive goes privately to the zoompilot developer, to look into a problem with you." : "Sending resumes when the C4 is online."));
+  }
+  const loop = async () => { if (!v.isConnected) return; if (!document.hidden) await load(); setTimeout(loop, 3000); };
+  if (pushView(v, [], "#/d/zoompilot")) loop();
 }
 
 const JET_WAKE_SECS = 90;  // a sleeping Jetson connects in about a minute; longer means it never answered
@@ -2705,6 +2790,8 @@ function openLink(hash) {
   if (hash === "#/d/battery") return batteryView();
   if (hash === "#/d/cardmaps") return cardMapsView();
   if (hash === "#/d/epsflash") return epsFlashView();
+  if (hash === "#/d/raceprobe") return raceProbeView();
+  if (hash === "#/d/zoompilot") return zoompilotView();
   if (hash === "#/d/notify") return notifyView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
@@ -2792,7 +2879,7 @@ async function boot() {
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
   if (m && m[1] === "x") vehicleView();
-  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView }[m[2]] || logsView)();
+  if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView, raceprobe: raceProbeView, zoompilot: zoompilotView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address
   if (m && m[1] === "v" && schema.vehicle_settings[m[2]]) openVehicle(m[2], schema.vehicle_settings[m[2]], `#/v/${m[2]}`);

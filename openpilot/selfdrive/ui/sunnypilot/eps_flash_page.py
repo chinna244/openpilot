@@ -20,6 +20,7 @@ from collections.abc import Callable
 from opendbc.car.structs import car
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
+from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
 from openpilot.system.ui.lib.application import gui_app
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
@@ -60,6 +61,7 @@ class EpsFlashController:
     self.last = 0.0
     self.opened = time.monotonic()
     self.beat = 0.0
+    self.wrote: float | None = None   # the heartbeat this page last wrote
     self.holding = False
 
   def open(self):
@@ -79,7 +81,9 @@ class EpsFlashController:
       self.holding = False
       device.set_override_interactive_timeout(None)
       gui_app.remove_nav_stack_tick(self.tick)
-      ui_state.params.remove(self.PAGE)
+      # not a newer heartbeat than this page's own: the phone app's page holds with it, and keeps a run going
+      if not newer_heartbeat(ui_state.params.get(self.PAGE), self.wrote):
+        ui_state.params.remove(self.PAGE)
 
   def tick(self):
     if not self._in_view():
@@ -89,6 +93,7 @@ class EpsFlashController:
     if now - self.beat >= HEARTBEAT_S:
       self.beat = now
       ui_state.params.put(self.PAGE, now)
+      self.wrote = now
       if self.view.busy(self.status):
         # a backup can outlast the timeout: count it from the end of the job, not the opening of the page
         device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
