@@ -389,7 +389,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},
     {"MazdaAutoHold", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
-    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start
+    {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0), race it (1) or the Smart CAN Filter (2, fork), read at car start
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},

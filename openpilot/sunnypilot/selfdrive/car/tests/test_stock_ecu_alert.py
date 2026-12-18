@@ -18,6 +18,7 @@ from opendbc.car import DT_CTRL, structs
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
+from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import FAILED_KEY
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
@@ -129,6 +130,26 @@ class TestStockEcuUnprompted:
       events_sp = _update(car_events, "starting", standstill=True)
       assert events_sp.zp.has(EventNameZP.stockEcuInitializing)
       assert not events_sp.zp.has(EventNameZP.stockEcuNotReady)  # no press, no press alert
+
+  def test_smart_can_filter_never_says_aeb_turning_off(self):
+    # fork: the radar stays online behind the filter, and a board that never answers stays starting:
+    # no standing banner and no "AEB turning off" on a press, stopped or rolling
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    for standstill in (True, False):
+      for _ in range(3):
+        events_sp = _update(car_events, "starting", ButtonType.accelCruise, standstill=standstill)
+        assert not events_sp.zp.has(EventNameZP.stockEcuInitializing)
+        assert not events_sp.zp.has(EventNameZP.stockEcuNotReady)
+
+  def test_the_filter_bit_on_another_brand_changes_nothing(self):
+    car_events = _car_events('toyota', sp_flags=MazdaFlagsSP.CAN_FILTER)
+    assert _update(car_events, "starting", standstill=True).zp.has(EventNameZP.stockEcuInitializing)
+
+  def test_filter_ready_says_no_aeb_off(self):
+    # fork: ready with the radar online (stockEcuOff stays False under the filter)
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    _update(car_events, "starting", stock_ecu_off=False)
+    assert not _update(car_events, "ready", stock_ecu_off=False).zp.has(EventNameZP.stockEcuReady)
 
   def test_moving_clears_it(self):
     car_events = _car_events()
@@ -317,7 +338,7 @@ class TestSoundOnce:
         sounds.append(am.current_alert.audible_alert)
     return sounds
 
-  @pytest.mark.parametrize("event", ["stockEcuReady", "stockEcuHandedBack", "alphaLongNextStop"])
+  @pytest.mark.parametrize("event", ["stockEcuReady", "stockEcuHandedBack", "alphaLongNextStop", "stockEcuLostIdle"])
   def test_back_silent_after_an_interruption(self, event):
     sounds = self.run(self.entry(getattr(EventNameZP, event), event))
     assert sounds[0] == AudibleAlert.prompt and sounds[-1] == AudibleAlert.none
@@ -408,3 +429,81 @@ class TestRaceReadWording:
     car_events = _car_events()
     _update(car_events, "starting", standstill=True, race_read="waiting")
     assert not _update(car_events, "notNeeded", standstill=True, race_read="none").zp.has(EventNameZP.raceReadReady)
+
+
+def _lost_update(car_events: CarSpecificEventsSP, state: str, lost: bool, engaged: bool):
+  CS = structs.CarState()
+  CS.cruiseState.enabled = engaged
+  CS_SP = messaging.new_message('carStateSP').carStateSP
+  CS_SP.zoompilot.stockEcu = state
+  CS_SP.zoompilot.stockEcuLost = lost
+  return car_events.update(CS, Events(), CS_SP)
+
+
+class TestFilterAlertsSoundOnce:
+  def test_registered(self):
+    for event in (EventNameZP.radarLostCameraOnly, EventNameZP.stockEcuLost, EventNameZP.stockEcuLostIdle):
+      assert EVENTS_ZP[event][ET.PERMANENT].sound_once
+
+
+class TestStockEcuLost:
+  """fork: behind Mazda's Smart CAN Filter a lost board drops the car's cruise with no fault, and MADS strips
+  pcmDisable's chime: the loss is said once, loud if openpilot was engaged within the last 0.5 s."""
+
+  def _events(self, engaged: bool):
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    assert not _lost_update(car_events, "ready", False, engaged).zp.events
+    # the loss frame: carstate already shows the cruise dropped
+    first = _lost_update(car_events, "restoring", True, False)
+    later = [_lost_update(car_events, s, True, False) for s in ("restoring", "restored", "restored")]
+    return first, later
+
+  def test_loud_once_when_engaged(self):
+    first, later = self._events(engaged=True)
+    assert first.zp.has(EventNameZP.stockEcuLost) and not first.zp.has(EventNameZP.stockEcuLostIdle)
+    assert not any(e.zp.has(EventNameZP.stockEcuLost) or e.zp.has(EventNameZP.stockEcuLostIdle) for e in later)
+
+  def test_loud_when_carstatesp_trails_carstate(self):
+    # selfdrived reads carState first; carStateSP can be a frame behind it, after the cruise already dropped
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    _lost_update(car_events, "ready", False, True)
+    assert not _lost_update(car_events, "ready", False, False).zp.events
+    assert _lost_update(car_events, "restoring", True, False).zp.has(EventNameZP.stockEcuLost)
+
+  def test_quiet_past_the_window(self):
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    _lost_update(car_events, "ready", False, True)
+    for _ in range(CarSpecificEventsSP.LOST_ENGAGED_FRAMES):
+      _lost_update(car_events, "ready", False, False)
+    assert _lost_update(car_events, "restoring", True, False).zp.has(EventNameZP.stockEcuLostIdle)
+
+  def test_window_is_half_a_second(self):
+    assert CarSpecificEventsSP.LOST_ENGAGED_FRAMES == int(0.5 / DT_CTRL)
+
+  def test_quiet_once_when_not_engaged(self):
+    # also the board that never confirmed: 10 s of starting, then lost
+    first, later = self._events(engaged=False)
+    assert first.zp.has(EventNameZP.stockEcuLostIdle) and not first.zp.has(EventNameZP.stockEcuLost)
+    assert not any(e.zp.has(EventNameZP.stockEcuLostIdle) for e in later)
+
+  def test_a_handback_says_nothing(self):
+    car_events = _car_events(sp_flags=MazdaFlagsSP.CAN_FILTER)
+    for state in ("ready", "restoring", "restored", "notNeeded"):
+      events = _lost_update(car_events, state, False, False)
+      assert not events.zp.has(EventNameZP.stockEcuLost) and not events.zp.has(EventNameZP.stockEcuLostIdle)
+
+  def test_shapes(self):
+    loud = EVENTS_ZP[EventNameZP.stockEcuLost][ET.PERMANENT]
+    # events_zp writes the car enum's warningImmediate (5): the selfdrive enum's warningImmediateSystem
+    assert loud.audible_alert == AudibleAlert.warningImmediateSystem and loud.alert_text_1 == "Cruise Lost"
+    quiet = EVENTS_ZP[EventNameZP.stockEcuLostIdle][ET.PERMANENT]
+    assert quiet.audible_alert == AudibleAlert.prompt
+    radar = EVENTS_ZP[EventNameZP.radarLostCameraOnly][ET.PERMANENT]
+    assert radar.alert_text_1 == "Radar lost" and radar.audible_alert == AudibleAlert.prompt
+
+  @pytest.mark.parametrize("event", ["stockEcuLost", "stockEcuLostIdle", "radarLostCameraOnly"])
+  def test_shows_with_nothing_engaged(self, event):
+    # MADS lateral on, selfdrived already disengaged by the dropped cruise: PERMANENT still reaches the driver
+    events_sp = EventsSP()
+    events_sp.zp.add(getattr(EventNameZP, event))
+    assert _shown(events_sp, "restoring") == [f"{event}/permanent"]

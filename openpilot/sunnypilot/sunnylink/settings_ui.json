@@ -734,7 +734,7 @@
               "key": "MazdaRadarMode",
               "widget": "multiple_button",
               "title": "Radar Method",
-              "description": "Radar Disabled: the default, tested method. Vision only. Radar Active: keeps the radar on for leads. Beta, less tested. Changes only while the car is off.",
+              "description": "Radar Disabled: the default, tested method. Vision only. Radar Active: keeps the radar on for leads. Beta, less tested. CAN Filter: keeps the radar on behind the Smart CAN Filter board (CX-5 2022, board fitted). Changes only while the car is off.",
               "options": [
                 {
                   "value": 0,
@@ -742,14 +742,42 @@
                 },
                 {
                   "value": 1,
-                  "label": "Radar Active (BETA)"
+                  "label": "Radar Active (BETA)",
+                  "enablement": [
+                    {
+                      "type": "capability",
+                      "field": "mazda_race_offered",
+                      "equals": true
+                    }
+                  ]
+                },
+                {
+                  "value": 2,
+                  "label": "CAN Filter",
+                  "enablement": [
+                    {
+                      "type": "capability",
+                      "field": "mazda_can_filter_offered",
+                      "equals": true
+                    }
+                  ]
                 }
               ],
               "visibility": [
                 {
-                  "type": "capability",
-                  "field": "mazda_race_offered",
-                  "equals": true
+                  "type": "any",
+                  "conditions": [
+                    {
+                      "type": "capability",
+                      "field": "mazda_race_offered",
+                      "equals": true
+                    },
+                    {
+                      "type": "capability",
+                      "field": "mazda_can_filter_offered",
+                      "equals": true
+                    }
+                  ]
                 }
               ],
               "enablement": [

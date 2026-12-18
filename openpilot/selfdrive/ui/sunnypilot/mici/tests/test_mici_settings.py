@@ -1189,6 +1189,57 @@ class TestAlphaLongitudinalPanelMici:
     # not validated on an engine part outside the verified classes, kept on the active choice's label
     assert toggles._radar_mode_toggle._options[1] == ("active" if race_pcm else "active\n(pcm not validated)")
 
+  @pytest.mark.parametrize(("fingerprint", "alpha", "visible"), [
+    ("MAZDA_CX5_2022", True, True),
+    ("MAZDA_CX5_2022", False, False),
+    ("MAZDA_CX9_2021", True, False),
+  ])
+  def test_radar_method_shows_for_the_can_filter(self, params, monkeypatch, fingerprint, alpha, visible):
+    # fork: the CX-5 2022 shows the toggle for the Smart CAN Filter with no engine part read
+    from opendbc.car.structs import car
+    from openpilot.cereal import custom
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
+                                                                  alphaLongitudinalAvailable=alpha))
+    monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+    monkeypatch.setattr(ui_state, "is_release", False)
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.update_state()
+    assert toggles._radar_mode_toggle.is_visible == visible
+    assert toggles._radar_mode_toggle._options[2] == "can filter"
+    if visible:
+      # no engine part read: the race is not offered, so a tap skips it
+      assert toggles._blocked_radar_modes() == {1}
+    if fingerprint != "MAZDA_CX5_2022":
+      assert 2 in toggles._blocked_radar_modes()
+
+  @pytest.mark.parametrize(("fingerprint", "pcm", "stored", "shown"), [
+    ("MAZDA_CX9_2021", b'PX2G-188K2-H', 2, "disabled (default)"),
+    ("MAZDA_CX5_2022", None, 1, "disabled (default)"),
+    ("MAZDA_CX5_2022", b'PX2G-188K2-H', 2, "can filter"),
+    ("MAZDA_CX5_2022", b'PX2G-188K2-H', 1, "active"),
+  ])
+  def test_radar_method_shows_the_method_the_car_runs(self, params, monkeypatch, fingerprint, pcm, stored, shown):
+    # fork: a stored method this car is not offered shows as the teardown; the stored value stays
+    from opendbc.car.structs import car
+    from openpilot.cereal import custom
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    params.put("MazdaRadarMode", stored, block=True)
+    fw = [{'ecu': 'engine', 'fwVersion': pcm}] if pcm else []
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
+                                                                  alphaLongitudinalAvailable=True, carFw=fw))
+    monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+    monkeypatch.setattr(ui_state, "is_release", False)
+    toggles = AlphaLongitudinalTogglesMici()
+    toggles.update_state()
+    assert toggles._radar_mode_toggle.value == shown
+    assert params.get("MazdaRadarMode") == stored
+    params.remove("MazdaRadarMode")
+
   def test_not_validated_label_keeps_the_choice(self, params, monkeypatch):
     from opendbc.car.structs import car
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.alpha_longitudinal import AlphaLongitudinalTogglesMici
@@ -1241,6 +1292,9 @@ class TestAlphaLongitudinalPanelMici:
     assert toggle.value == "active" and params.get("MazdaRadarMode") == 1
     # card reads it at the car start: onroad the change cycles onroad
     assert params.get_bool("OnroadCycleRequested")
+    # fork: the third option, the Smart CAN Filter, then back round to the default
+    toggle._handle_mouse_release(None)
+    assert toggle.value == "can filter" and params.get("MazdaRadarMode") == 2
     toggle._handle_mouse_release(None)
     assert toggle.value == "disabled (default)" and params.get("MazdaRadarMode") == 0
 

@@ -10,6 +10,7 @@ from opendbc.car import structs
 
 from opendbc.car.chrysler.values import RAM_DT
 from opendbc.car.mazda.values import MazdaFlags, radar_teardown
+from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY
@@ -58,6 +59,8 @@ class CarSpecificEventsSP:
   # the camera's fault holds lateral this long past its clear, so a fault flickering as it clears
   # cannot toggle steering or replay the onset alert
   CAMERA_FAULT_CLEAR_FRAMES = int(1.0 / DT_CTRL)
+  # fork: a stand-in lost this soon after cruise was engaged is an engaged loss: carStateSP can trail carState by a frame
+  LOST_ENGAGED_FRAMES = int(0.5 / DT_CTRL)
 
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, params=None):
     self.CP = CP
@@ -68,6 +71,10 @@ class CarSpecificEventsSP:
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
     self.stock_ecu_off_prev = False
+    # fork: Mazda's Smart CAN Filter keeps the radar online: its starting turns no AEB off and needs no stop
+    self.stock_ecu_online = CP.brand == 'mazda' and bool(CP_SP.flags & MazdaFlagsSP.CAN_FILTER)
+    self.stock_ecu_lost_prev = False
+    self.frames_since_cruise_enabled = self.LOST_ENGAGED_FRAMES + 1
     self.alpha_long_announced = False
     self.camera_fault_clear_frames = self.CAMERA_FAULT_CLEAR_FRAMES
     self.race_read_prev = RaceRead.none
@@ -228,7 +235,9 @@ class CarSpecificEventsSP:
     # The car's own cruise on the stock radar: SET works there as on a stock car, so no press alert.
     # Not the radar race waiting for its read: there stockCruiseOn means "turn off cruise", which the press alert says.
     stock_cruise = stock_ecu == StockEcuState.stockCruiseOn and CS_SP.zoompilot.raceRead != RaceRead.waiting
-    if str(stock_ecu) not in ENGAGES_NORMALLY and not stock_cruise and \
+    # fork: a SET press before the Smart CAN Filter confirms is silently ignored (the board needs no stop)
+    starting_online = stock_ecu == StockEcuState.starting and self.stock_ecu_online
+    if str(stock_ecu) not in ENGAGES_NORMALLY and not stock_cruise and not starting_online and \
        any(be.pressed and be.type in SET_SPEED_BUTTONS for be in CS.buttonEvents):
       events_sp.zp.add(EventNameZP.stockEcuNotReady)
     # The car plays nothing when its own cruise engages or ends (route 0000012e): openpilot's
@@ -243,7 +252,7 @@ class CarSpecificEventsSP:
     # Unprompted only where waiting changes the outcome: stopped with the takeover still
     # starting (route 0000021b pulled away 5 s short of it). Rolling, the press alert carries
     # "stop to engage"; a standing banner would nag a whole drive. One line on the ready edge.
-    if stock_ecu == StockEcuState.starting and CS.standstill:
+    if stock_ecu == StockEcuState.starting and CS.standstill and not self.stock_ecu_online:
       events_sp.zp.add(EventNameZP.stockEcuInitializing)
     # The radar race waiting for the panda to measure the PCM's read uses the same states (the alerts word
     # it from raceRead), and ends in notNeeded, not ready: its own line when the measurement lands.
@@ -261,6 +270,14 @@ class CarSpecificEventsSP:
     if self.stock_ecu_off_prev and not off and not CS_SP.zoompilot.aebSettingOff:
       events_sp.zp.add(EventNameZP.stockEcuHandedBack)
     self.stock_ecu_off_prev = off
+    # fork: the stand-in lost for the drive (Mazda's Smart CAN Filter): the car's cruise just dropped with no fault, and
+    # with MADS on pcmDisable's chime is stripped, so say it. Loud if it was engaged; a hand-back never sets it.
+    self.frames_since_cruise_enabled = 0 if CS.cruiseState.enabled else self.frames_since_cruise_enabled + 1
+    lost = CS_SP.zoompilot.stockEcuLost
+    if lost and not self.stock_ecu_lost_prev:
+      engaged = self.frames_since_cruise_enabled <= self.LOST_ENGAGED_FRAMES
+      events_sp.zp.add(EventNameZP.stockEcuLost if engaged else EventNameZP.stockEcuLostIdle)
+    self.stock_ecu_lost_prev = lost
     # The request registered, said once per request while driving: the takeover waits for the
     # next stop. Pressed at a stop, it is said on pulling away if no takeover started first.
     if not CS_SP.zoompilot.alphaLongRequested:

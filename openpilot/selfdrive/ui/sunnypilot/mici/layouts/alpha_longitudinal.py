@@ -9,7 +9,8 @@ Set Speed Assist, at the top of the mici Cruise panel. Developer drops its
 copy of the alpha switch (DeveloperLayoutMiciSP) so it appears once.
 """
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import AlphaLongConfirmPage
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, race_offered, race_verified
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_CAN_FILTER, RADAR_MODE_PARAM, RADAR_MODE_RACE, can_filter_offered, \
+  race_offered, race_verified
 from openpilot.selfdrive.ui.mici.widgets.button import BigToggle
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigMultiParamToggleSP, BigParamControlSP
@@ -17,6 +18,16 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 
+
+class RadarModeToggle(BigMultiParamToggleSP):
+  """fork: a stored method this car is not offered (a blocked option) shows as the teardown, which the car runs in its
+  place (long_mode.apply_long_mode / apply_can_filter). Display only: the stored value is left alone."""
+  def _get_param_index(self) -> int:
+    idx = super()._get_param_index()
+    # the base's __init__ loads the value before set_blocked_options can run
+    blocked_options = getattr(self, "_blocked_options", None)
+    blocked = blocked_options() if blocked_options is not None else set()
+    return 0 if idx in blocked else idx
 
 class AlphaLongitudinalTogglesMici:
   """Not a panel: CruiseLayoutMici lists `items` in its own scroller and drives the two hooks."""
@@ -34,10 +45,12 @@ class AlphaLongitudinalTogglesMici:
     # being proven), wherever the race is offered (long_mode.race_offered). card reads it at the car start, so onroad a change
     # cycles onroad, after any radar hand-back. Live only with alpha long on, as it only applies then.
     # options in RADAR_MODE_* order: the toggle stores the index
-    self._radar_mode_toggle = BigMultiParamToggleSP(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active")],
+    # fork: the third option is the Smart CAN Filter (RADAR_MODE_CAN_FILTER)
+    self._radar_mode_toggle = RadarModeToggle(tr("radar"), RADAR_MODE_PARAM, [tr("disabled (default)"), tr("active"), tr("can filter")],
                                                     select_callback=lambda _: ui_state.request_car_setup_cycle(),
                                                     description=tr("radar disabled: the default, tested method. Vision only.\n" +
                                                                    "radar active: keeps the radar on for leads. Not validated on some PCMs.\n" +
+                                                                   "can filter: keeps the radar on behind the Smart CAN Filter board.\n" +
                                                                    "Changes only while disengaged."))
 
     self._refresh_toggles = (
@@ -51,6 +64,9 @@ class AlphaLongitudinalTogglesMici:
     self._radar_mode_toggle.set_enabled(lambda: not ui_state.engaged)
     # alpha off: locked with a grey pill, keeping its value
     self._radar_mode_toggle.set_superseded(lambda: not ui_state.has_longitudinal_control)
+    # fork: a tap skips a method this car is not offered (the teardown always is), as tizi greys it out
+    self._radar_mode_toggle.set_blocked_options(self._blocked_radar_modes)
+    self._radar_blocked_prev: set[int] = set()
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
 
@@ -61,9 +77,22 @@ class AlphaLongitudinalTogglesMici:
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.set_superseded(not has_long)
-    self._radar_mode_toggle.set_visible(CP is not None and race_offered(CP) and not ui_state.is_release)
+    self._radar_mode_toggle.set_visible(CP is not None and (race_offered(CP) or can_filter_offered(CP)) and not ui_state.is_release)
+    # show the method the car runs as soon as what it is offered changes
+    blocked = self._blocked_radar_modes()
+    if blocked != self._radar_blocked_prev:
+      self._radar_blocked_prev = blocked
+      self._radar_mode_toggle.refresh()
     if CP is not None:
-      self._radar_mode_toggle.set_options([tr("disabled (default)"), tr("active") if race_verified(CP) else tr("active\n(pcm not validated)")])
+      self._radar_mode_toggle.set_options([tr("disabled (default)"), tr("active") if race_verified(CP) else tr("active\n(pcm not validated)"),
+                                           tr("can filter")])
+
+  @staticmethod
+  def _blocked_radar_modes() -> set[int]:
+    CP = ui_state.CP
+    if CP is None:
+      return set()
+    return ({RADAR_MODE_RACE} if not race_offered(CP) else set()) | ({RADAR_MODE_CAN_FILTER} if not can_filter_offered(CP) else set())
 
   def refresh(self):
     for key, item in self._refresh_toggles:

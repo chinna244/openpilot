@@ -8,12 +8,13 @@ The alpha switch, on a Mazda how alpha long takes the car (radar teardown or rad
 modes that run on openpilot longitudinal control, at the top of the tizi Cruise panel.
 Developer drops its copy of the alpha switch (DeveloperLayoutSP) so it appears once.
 """
-from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_PARAM, RADAR_MODE_TEARDOWN, race_offered, race_verified
+from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_CAN_FILTER, RADAR_MODE_PARAM, RADAR_MODE_RACE, RADAR_MODE_TEARDOWN, \
+  can_filter_offered, race_offered, race_verified
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
-from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, toggle_item_sp
+from openpilot.system.ui.sunnypilot.widgets.list_view import ListItemSP, MultipleButtonActionSP, toggle_item_sp
 from openpilot.system.ui.widgets import DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 
@@ -27,6 +28,17 @@ ALPHA_LONGITUDINAL_DESCRIPTION = tr_noop(
 )
 
 
+class RadarModeAction(MultipleButtonActionSP):
+  """fork: a stored method this car is not offered shows as the teardown, which the car runs in its place
+  (long_mode.apply_long_mode / apply_can_filter). Display only: the stored value is left alone."""
+  def set_selected_button(self, index: int):
+    # the base's __init__ reads the param before enabled_buttons exists
+    offered = getattr(self, "enabled_buttons", None)
+    if offered is not None and index not in offered:
+      index = RADAR_MODE_TEARDOWN
+    super().set_selected_button(index)
+
+
 class AlphaLongitudinalToggles:
   """Not a panel: CruiseLayout lists `items` in its own scroller and drives the two hooks."""
   def __init__(self):
@@ -38,15 +50,20 @@ class AlphaLongitudinalToggles:
 
     # Mazda, wherever the race is offered (long_mode.race_offered): radar teardown (the default) or the race, read at
     # the car start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
-    self._radar_mode = multiple_button_item_sp(
+    self._radar_mode = ListItemSP(
       title=lambda: tr("Radar Method"),
       description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
                              "Radar Active: keeps the radar on for leads.") + self._unverified_note() +
+                          "<br>" + tr("CAN Filter: keeps the radar on behind the Smart CAN Filter board (CX-5 2022, " +
+                                      "board fitted).") +
                           "<br>" + tr("Changes only while disengaged."),
-      buttons=[lambda: tr("Radar Disabled"), lambda: tr("Radar Active")], button_width=500,
-      selected_index=RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM, inline=False,
-      # buttons in RADAR_MODE_* order: the index is the stored value
-      callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i))
+      # fork: the third button is the Smart CAN Filter (RADAR_MODE_CAN_FILTER)
+      action_item=RadarModeAction(
+        [lambda: tr("Radar Disabled"), lambda: tr("Radar Active"), lambda: tr("CAN Filter")], 380,
+        RADAR_MODE_TEARDOWN, param=RADAR_MODE_PARAM,
+        # buttons in RADAR_MODE_* order: the index is the stored value
+        callback=lambda i: ui_state.set_car_setup_param(RADAR_MODE_PARAM, i)),
+      inline=False)
     self._radar_mode.action_item.set_enabled(lambda: not ui_state.engaged and ui_state.has_longitudinal_control)
 
     self._set_speed_toggle = toggle_item_sp(
@@ -69,7 +86,14 @@ class AlphaLongitudinalToggles:
     CP = ui_state.CP
     has_long = CP is not None and ui_state.has_longitudinal_control
     self._alpha_long_toggle.set_visible(CP is not None and CP.alphaLongitudinalAvailable)
-    self._radar_mode.set_visible(CP is not None and race_offered(CP))
+    self._radar_mode.set_visible(CP is not None and (race_offered(CP) or can_filter_offered(CP)))
+    # fork: a method this car is not offered greys out (the teardown always is)
+    if CP is not None:
+      offered = {RADAR_MODE_TEARDOWN} | ({RADAR_MODE_RACE} if race_offered(CP) else set()) | \
+                ({RADAR_MODE_CAN_FILTER} if can_filter_offered(CP) else set())
+      if offered != self._radar_mode.action_item.enabled_buttons:
+        self._radar_mode.action_item.set_enabled_buttons(offered)
+        self._radar_mode.action_item._read_param()  # show the method the car runs at once
     self._set_speed_toggle.set_visible(longitudinal_reachable(ui_state))
     # alpha off: locked, keeping its value
     self._set_speed_toggle.action_item.set_enabled(has_long)

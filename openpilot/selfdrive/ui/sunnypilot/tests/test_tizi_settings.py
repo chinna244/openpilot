@@ -56,6 +56,52 @@ def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand
   assert ("not validated" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
 
 
+@pytest.mark.parametrize(("fingerprint", "alpha", "visible"), [
+  ("MAZDA_CX5_2022", True, True),
+  ("MAZDA_CX5_2022", False, False),
+  ("MAZDA_CX9_2021", True, False),
+])
+def test_radar_method_shows_for_the_can_filter(params, monkeypatch, fingerprint, alpha, visible):
+  # fork: the CX-5 2022 shows the row for the Smart CAN Filter with no engine part read; its third button stores 2
+  from opendbc.car.structs import car
+  from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_CAN_FILTER
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
+                                                                alphaLongitudinalAvailable=alpha))
+  alpha_toggles = AlphaLongitudinalToggles()
+  alpha_toggles.update_state()
+  assert alpha_toggles._radar_mode.is_visible == visible
+  assert len(alpha_toggles._radar_mode.action_item.buttons) == RADAR_MODE_CAN_FILTER + 1
+  if visible:
+    # no engine part read: the race is not offered, so its button greys out
+    assert alpha_toggles._radar_mode.action_item.enabled_buttons == {0, RADAR_MODE_CAN_FILTER}
+
+
+@pytest.mark.parametrize(("fingerprint", "pcm", "stored", "shown"), [
+  ("MAZDA_CX9_2021", b'PX2G-188K2-H', 2, 0),  # the filter is CX-5 2022 only: the car runs the teardown
+  ("MAZDA_CX5_2022", None, 1, 0),             # no engine part read: no race
+  ("MAZDA_CX5_2022", b'PX2G-188K2-H', 2, 2),
+  ("MAZDA_CX5_2022", b'PX2G-188K2-H', 1, 1),
+])
+def test_radar_method_shows_the_method_the_car_runs(params, monkeypatch, fingerprint, pcm, stored, shown):
+  # fork: a stored method this car is not offered shows as the teardown; the stored value stays
+  from opendbc.car.structs import car
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  params.put("MazdaRadarMode", stored, block=True)
+  fw = [{'ecu': 'engine', 'fwVersion': pcm}] if pcm else []
+  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
+                                                                alphaLongitudinalAvailable=True, carFw=fw))
+  alpha_toggles = AlphaLongitudinalToggles()
+  alpha_toggles.update_state()
+  assert alpha_toggles._radar_mode.action_item.selected_button == shown
+  assert params.get("MazdaRadarMode") == stored
+  params.remove("MazdaRadarMode")
+
+
 def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
   from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
