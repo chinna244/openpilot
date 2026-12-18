@@ -605,6 +605,18 @@ class TestSettingsWeb(OpenpilotTestCase):
     ok, msg = sw.models_action({"action": "refresh"})
     assert not ok and "Park" in msg
 
+  def test_models_state_names_the_jetsons_model(self):
+    # a pick made in Jetlink runs on the Jetson while the C4's list still holds the old one
+    jl = SimpleNamespace(enabled=True, active_model="Impala Model v1.3 (December 17, 2026)", default_model=None)
+    with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=jl):
+      big = next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")
+      small = next(s for s in sw.models_state()["sources"] if s["source"] == "qcom")
+    assert big["jetson"] == "Impala Model v1.3 (December 17, 2026)" and small["jetson"] is None
+    with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=SimpleNamespace(**{**vars(jl), "enabled": False})):
+      assert next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")["jetson"] is None
+    with mock.patch("openpilot.sunnypilot.jetlink_adapter.status", return_value=None):
+      assert next(s for s in sw.models_state()["sources"] if s["source"] == "chestnut")["jetson"] is None
+
   # ---- device power ----
   def test_device_power(self):
     assert not sw.device_action({"action": "format"})[0]

@@ -2048,8 +2048,12 @@ function modelsView(panel) {
     if (!ms.offroad) kids.push(h("div", { class: "hmeta", style: "color:var(--orange)" }, "Park and turn the car off to change models."));
     hero.replaceChildren(...kids);
     srcWrap.replaceChildren(...ms.sources.map((src) => {
+      const pick = src.selected ? src.selected.name : `${src.default || "Default"} (Default)`;
+      // a pick made in Jetlink runs on the Jetson before (or without) reaching the C4's list: name both
+      const undated = (s) => (s || "").replace(/\s*\([^()]*\)$/, "");
+      const desc = src.jetson && undated(src.jetson) !== undated(src.selected ? src.selected.name : src.default || "") ? `Jetson runs ${src.jetson} · C4 pick: ${pick}` : pick;
       const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, src.label, src.active ? h("span", { class: "tag green" }, "driving") : null),
-        h("div", { class: "desc" }, src.selected ? src.selected.name : `${src.default || "Default"} (Default)`)), h("div", { class: "val" }, `${src.bundles.length}`), h("span", { class: "chev", html: CHEV }));
+        h("div", { class: "desc" }, desc)), h("div", { class: "val" }, `${src.bundles.length}`), h("span", { class: "chev", html: CHEV }));
       r.addEventListener("click", () => chooser(src));
       return h("div", {}, h("div", { class: "group-title" }, src.label), h("div", { class: "card" }, r));
     }));

@@ -178,9 +178,47 @@ def _adapter_class():
   return Adapter
 
 
+def _adopt_by_model_file() -> None:
+  """jetlink's Models.adopt asks the model manager for a pick made on the
+  server only by the pick's own ref. A catalog that lists the same ONNX under
+  a newer ref (Impala v1.2 -> v1.3, one sha) leaves the comma's list on the old
+  pick while the Jetson drives the new one. After jetlink's adopt, ask for the
+  ref the index lists that ONNX under, by the same rules as adopt's own. Both
+  callers of adopt (the provisioning run, modeld's link through the hooks) get
+  their adapter from adapter(); the owner, which must stay light, never adopts."""
+  from jetlink.openpilot.models import Models
+  adopt = Models.adopt
+  if getattr(adopt, 'by_model_file', False):
+    return
+
+  def adopt_by_model_file(self) -> None:
+    adopt(self)
+    try:
+      key = self.op.keys.select
+      if not key or self.op.keys.catalog is None or self.op.get(key) is not None:
+        return  # adopt asked already, a user's download is queued, or no model manager
+      if (theirs := self.server_pick()) is None or self._newer_server_pick() is None or not theirs.get('sha256'):
+        return
+      refs = self._catalog_refs()
+      if theirs.get('ref') in refs:
+        return  # adopt's own case
+      ref = self.ref_for(theirs['sha256'])
+      if ref and ref in refs:
+        self.op.log.warning("jetlink: %s was picked on the server, picking it here too as %s (the same model file)",
+                            theirs.get('name') or theirs['sha256'][:16], ref)
+        self.op.put(key, ref)
+        self._slot_cache = None
+    except Exception:
+      self.op.log.exception("jetlink: could not take the server's pick by its model file")
+
+  adopt_by_model_file.by_model_file = True
+  Models.adopt = adopt_by_model_file
+
+
 def adapter():
   """The adapter, for jetlink's entry points that run as their own process:
   the provisioning run."""
+  _adopt_by_model_file()
   return _adapter_class()()
 
 
