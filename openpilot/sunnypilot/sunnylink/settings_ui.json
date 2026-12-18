@@ -236,6 +236,38 @@
           ]
         },
         {
+          "id": "angle_eps",
+          "title": "Steering Method",
+          "description": "",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "mazda_angle_eps",
+              "equals": true
+            }
+          ],
+          "items": [
+            {
+              "key": "MazdaEpsAngleMode",
+              "widget": "toggle",
+              "title": "Steer by Angle",
+              "description": "Off steers by torque, like stock firmware. Changes only while the car is off.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "mazda_angle_eps",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "id": "blinker",
           "title": "Blinker Control",
           "description": "Lateral pause behavior during turn signals",
@@ -507,38 +539,6 @@
                       "type": "offroad_only"
                     }
                   ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "id": "mazda_angle",
-          "title": "Mazda Steering",
-          "description": "",
-          "visibility": [
-            {
-              "type": "capability",
-              "field": "mazda_angle_eps",
-              "equals": true
-            }
-          ],
-          "items": [
-            {
-              "key": "MazdaEpsAngleMode",
-              "widget": "toggle",
-              "title": "Steer by Angle",
-              "description": "Steers the angle EPS by angle. Off steers by torque, like stock firmware. Changes only while the car is off.",
-              "visibility": [
-                {
-                  "type": "capability",
-                  "field": "mazda_angle_eps",
-                  "equals": true
-                }
-              ],
-              "enablement": [
-                {
-                  "type": "offroad_only"
                 }
               ]
             }

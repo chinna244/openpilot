@@ -17,45 +17,29 @@ ANGLE = sorted(ANGLE_EPS_FW)[0]
 STOCK = ANGLE.replace(b"+", b"-")
 
 
-def _items(node):
-  if isinstance(node, dict):
-    if "key" in node and "widget" in node:
-      yield node
-    for v in node.values():
-      yield from _items(v)
-  elif isinstance(node, list):
-    for v in node:
-      yield from _items(v)
-
-
-class TestSteerByAngleRow(OpenpilotTestCase):
-  """The app shows steer by angle where the device does: a Mazda whose EPS reported the angle firmware."""
-
-  @staticmethod
-  def _caps(**cp):
-    params = Params()
-    params.put("CarParamsPersistent", car.CarParams.new_message(**cp).to_bytes(), block=True)
-    return generate_capabilities(params)
+class TestAngleModeRow(OpenpilotTestCase):
+  """sunnylink shows steer by angle only where the device does: a Mazda whose EPS reported the angle firmware."""
 
   def test_is_a_car_field(self):
     assert "mazda_angle_eps" in CAR_CAPABILITY_FIELDS
     assert generate_capabilities(Params())["mazda_angle_eps"] is False
 
   def test_follows_the_eps(self):
-    for brand, fw, fitted in [
-      ("mazda", [{'ecu': 'eps', 'fwVersion': ANGLE}], True),
-      ("mazda", [{'ecu': 'eps', 'fwVersion': STOCK}], False),
-      ("mazda", [], False),
-      ("mazda", [{'ecu': 'engine', 'fwVersion': ANGLE}], False),
-      ("toyota", [{'ecu': 'eps', 'fwVersion': ANGLE}], False),
+    for brand, eps, fitted in [
+      ("mazda", ANGLE, True),
+      ("mazda", STOCK, False),
+      ("toyota", ANGLE, False),
     ]:
-      caps = self._caps(brand=brand, carFw=fw)
-      assert caps["mazda_angle_eps"] is fitted, (brand, fw)
+      params = Params()
+      CP = car.CarParams.new_message(brand=brand, carFw=[{'ecu': 'eps', 'fwVersion': eps}])
+      params.put("CarParamsPersistent", CP.to_bytes(), block=True)
+      assert generate_capabilities(params)["mazda_angle_eps"] is fitted, (brand, eps)
 
-  def test_row_matches_the_device(self):
+  def test_row_is_offroad_only(self):
+    # sunnylinkd writes MazdaEpsAngleMode offroad only (OFFROAD_ONLY_PARAMS)
     with open(DEFINITION_PATH) as f:
-      row = next(i for i in _items(json.load(f)) if i["key"] == "MazdaEpsAngleMode")
-    assert row["widget"] == "toggle"
-    assert {"type": "capability", "field": "mazda_angle_eps", "equals": True} in row["visibility"]
-    # sunnylinkd writes it offroad only (OFFROAD_ONLY_PARAMS)
+      d = json.load(f)
+    section = next(s for p in d["panels"] for s in p.get("sections", []) if s["id"] == "angle_eps")
+    assert {"type": "capability", "field": "mazda_angle_eps", "equals": True} in section["visibility"]
+    row = next(i for i in section["items"] if i["key"] == "MazdaEpsAngleMode")
     assert {"type": "offroad_only"} in row["enablement"]

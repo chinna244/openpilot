@@ -9,10 +9,10 @@ import json
 from openpilot.cereal import custom, messaging
 from opendbc.car.structs import car
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR
-from opendbc.car.mazda.values import ANGLE_EPS_FW
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm, has_speed_limit
+from opendbc.sunnypilot.car.mazda.angle_mode import angle_eps_fitted
 from opendbc.sunnypilot.car.mazda.long_mode import race_offered
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.params import Params
@@ -51,9 +51,9 @@ CAPABILITY_FIELDS = (
   "toyota_enhanced_bsm_available",
   "toyota_tss2",
   "mazda_race_offered",
+  "mazda_angle_eps",
   "custom_model_active",
   "mazda_cx5_2022",
-  "mazda_angle_eps",
 )
 
 CAPABILITY_LABELS: dict[str, str] = {
@@ -81,7 +81,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "toyota_tss2": "Toyota TSS2 platform",
   "mazda_cx5_2022": "Mazda CX-5 2022",
   "mazda_race_offered": "Mazda radar method choice (engine part read, not on the deny list)",
-  "mazda_angle_eps": "Mazda EPS with the angle firmware",
+  "mazda_angle_eps": "Mazda angle EPS fitted (steer by angle or by torque)",
   "custom_model_active": "Non-Default model selected",
 }
 
@@ -211,8 +211,7 @@ def generate_capabilities(params: Params | None = None) -> dict:
       CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
       caps["alpha_long_available"] = bool(CP.alphaLongitudinalAvailable)
       caps["mazda_race_offered"] = race_offered(CP)
-      # as the device's steer by angle row: carFw keeps what the EPS reported whichever way the car is set up
-      caps["mazda_angle_eps"] = CP.brand == "mazda" and any(fw.ecu == "eps" and fw.fwVersion in ANGLE_EPS_FW for fw in CP.carFw)
+      caps["mazda_angle_eps"] = angle_eps_fitted(CP)
       if CP.alphaLongitudinalAvailable:
         caps["has_longitudinal_control"] = params.get_bool("AlphaLongitudinalEnabled")
       else:
