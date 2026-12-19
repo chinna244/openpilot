@@ -13,6 +13,7 @@ from opendbc.car import structs
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.icbm_latch import icbm_active
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
@@ -20,6 +21,17 @@ from openpilot.sunnypilot.selfdrive.locationd.speed_bin_learner import LIVE_TORQ
 from openpilot.sunnypilot.selfdrive.controls.controls_lateral_zp import ControlsLateralZP
 from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import BlinkerPauseLateral
 
+
+
+# s of the plan looked at for planSpeedAhead: a launch shows in it at 2.4-2.6 m/s, a plan that means to stay
+# stopped at 0.06 (gas taps at a stop, all local drives); 1 to 2 s split them the same
+PLAN_SPEED_AHEAD_T = 1.5
+
+
+def plan_speed_ahead(speeds) -> float:
+  """The fastest of longitudinalPlan.speeds (on ModelConstants.T_IDXS) up to PLAN_SPEED_AHEAD_T, m/s; 0 for none."""
+  ahead = [v for t, v in zip(ModelConstants.T_IDXS, speeds, strict=False) if t <= PLAN_SPEED_AHEAD_T]
+  return float(max(ahead)) if ahead else 0.
 
 class ControlsExt(ModelStateBase, ControlsLateralZP):
   def __init__(self, CP: structs.CarParams, params: Params):
@@ -108,6 +120,9 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     # the plan's accel also while the driver's gas overrides, when controlsd's own output is zero: the
     # Mazda radar race keeps the PCM on openpilot's command through a press, as stock MRCC does
     CC_SP.zoompilot.planAccel = float(sm['longitudinalPlan'].aTarget)
+    # the plan's fastest speed over the next PLAN_SPEED_AHEAD_T s: the Mazda's gas-tap stop is the plan's own
+    # stop taken back only while this stays under its stop speed (opendbc GasTapStop)
+    CC_SP.zoompilot.planSpeedAhead = plan_speed_ahead(sm['longitudinalPlan'].speeds)
 
     # lane-change pace clamp telemetry, for offline validation
     CC_SP.zoompilot.laneChangeSmoothing.jerkFactor = float(self.lane_change_smoothing.jerk_factor)

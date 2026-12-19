@@ -764,8 +764,8 @@ struct CarStateZP @0xc879af11c43cb400 {
     # itself (opendbc CarState.angle_fault_self_clearing: a call gap or a state fault, under 5 s):
     # the only angle fault the silent banner may carry
     faultSelfClearing @4 :Bool;
-    # the EPS's engage-seed count (page TBAR's SEEDS, low byte, AngleFeedback.seeds); 0 until the
-    # first TBAR page of the drive
+    # the EPS's engage-seed count (page LAW's SEEDS, low byte, AngleFeedback.seeds); 0 until the
+    # first LAW page of the drive
     seeds @5 :UInt8;
     # the steering delay of the EPS firmware the IDENT page names (opendbc
     # AngleFeedback.steer_actuator_delay), s; 0 while unknown: before the first IDENT page, on a
@@ -788,6 +788,11 @@ struct CarStateZP @0xc879af11c43cb400 {
     hands @14 :UInt8;
     driverAssist @15 :Bool;
     driverOppose @16 :Bool;
+    # The THETA trim the EPS learned (0x6B3 page TRIM, build 0x14; opendbc AngleFeedback.trim_deg), deg, sign of 0x082:
+    # 0x082 minus the EPS's raw angle, at most 1 deg either way; 0 before the first TRIM page of the ignition. Learn: that
+    # page came from a learning tick (>= 55 km/h, AngleFeedback.trim_learn), false once it is older than two of its periods.
+    thetaTrim @17 :Float32;
+    thetaTrimLearn @18 :Bool;
 
     # opendbc angle.Cause, mapped by name (card_ext.py); a cause this schema does not name yet
     # (a later EPS revision) is logged as other; the EPS's own code is in epsReason either way
@@ -929,6 +934,7 @@ struct CarControlZP @0xaadf9bc39b7bd41e {
   laneChangeSmoothing @0 :LaneChangeSmoothing;
   icbmHold @1 :Bool;  # SelfdriveStateZP.icbmHold, for the car's button sender
   planAccel @2 :Float32;  # longitudinalPlan.aTarget, for a car that keeps commanding while the driver's gas overrides
+  planSpeedAhead @3 :Float32;  # fork: the fastest longitudinalPlan.speeds over the next PLAN_SPEED_AHEAD_T s (controlsd_ext), m/s
 
   struct LaneChangeSmoothing {
     jerkFactor @0 :Float32;
@@ -953,6 +959,23 @@ struct LongitudinalPlanZP @0xc3b0556e1118c2db {
   preTurnAccel @8 :Float32;     # m/s^2, the cap; 0 when none
   preTurnState @9 :Text;        # idle, waiting, armed, dead:<why>; with the reason when armed and not braking
   preTurnDistance @10 :Float32;  # m to the target junction; -1 when none
+  # radar_stop: the m under STOP_DISTANCE leadOne has earned
+  radarStopRoom @11 :Float32;
+  rollIn @12 :RollIn;
+
+  # roll_in: the lead MPC as the floor under the model's request for the last metres behind a stopped lead
+  struct RollIn {
+    authority @0 :Float32;  # 0..1; what it would take while roll_in.ENGAGED is off
+    release @1 :Release;    # why the model has the stop back
+    planGap @2 :Float32;    # m between the lead and where the model's plan stops, 0 = not rolling in
+
+    enum Release {
+      none @0;
+      modelBrake @1;   # the model's acceleration fell in a step
+      stopPoint @2;    # the model's planned stop pulled back from the lead
+      standstill @3;   # the car is down to a standstill
+    }
+  }
 
   # Experimental mode's follow-distance assist, retired 2026-10-27 (Set Speed Assist lifts toward the
   # lead MPC too): what it added to the model's acceleration behind a lead and, when nothing, why.

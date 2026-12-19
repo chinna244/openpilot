@@ -200,6 +200,8 @@ def run_planners(secs=5., v_set=30. * MPH, lead_d=None, accel=0.3, stop=False, c
     cs.cruiseState.enabled = True
     model = log.ModelDataV2()
     model.init('leadsV3', 3)
+    for ml in model.leadsV3:  # as modelV2 always sends them: six points each (radar_stop reads x[0])
+      ml.x = [0.] * 6
     model.velocity.t, model.velocity.x = T, [v + (24. * MPH - v) * t / 10. for t in T]
     model.position.t, model.position.x = T, [v * t + (24. * MPH - v) * t * t / 20. for t in T]
     model.action.desiredAcceleration, model.action.shouldStop = accel, stop
