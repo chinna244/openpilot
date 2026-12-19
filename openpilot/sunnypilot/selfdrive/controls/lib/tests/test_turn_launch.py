@@ -573,3 +573,121 @@ def test_a_right_from_a_stop_is_never_lifted():
     launch = armed(lifted=False)
     assert all(step(launch, left=False, right=True, angle=angle, curvature=curvature, accel=a) == 0.
                for a in (0.4, 0.75) for _ in range(30))
+
+
+def test_a_rolling_lift_survives_the_model_ramping_up_through_the_ease_threshold():
+  # route 00000048 9f2db2ce0c t=279.7: the lift started with the model at 0.18 and was barred on the next frame, as the model
+  # (ramping 0 -> 0.2+ over about 1 s, as it does) was still under ROLLING_EASE_ACCEL
+  from openpilot.sunnypilot.selfdrive.controls.lib.turn_launch import ROLLING_EASE_ACCEL
+  launch = rolled()
+  ramp = [0.02 * i for i in range(1, 21)]  # 0.02 .. 0.4 in 1 s
+  outs = [step(launch, accel=a, angle=100.) for a in ramp]
+  assert outs[-1] > 0.3  # still lifting at the top of the ramp
+  assert all(b >= a - 1e-9 for a, b in zip(outs[1:], outs[2:]))  # never let off on the way up
+  assert not launch.barred
+  # once the model has pulled ROLLING_EASE_ACCEL, easing under it is still hesitation
+  for _ in range(20):
+    out = step(launch, accel=ROLLING_EASE_ACCEL - 0.05, angle=100.)
+  assert out == 0. and launch.barred
+
+
+def test_a_model_backing_off_before_it_reached_the_ease_threshold_still_gets_no_second_lift():
+  launch = rolled()
+  _ramp(launch, top=0.15)
+  assert launch.lift > 0.
+  assert step(launch, accel=-0.3, angle=100.) == 0.  # the model braking ends it at once
+  for _ in range(40):
+    step(launch, accel=-0.3, angle=100.)
+  assert after(launch) == 0.  # and pulling again does not bring it back
+
+
+def test_rolling_ease_rule_fuzz():
+  # invariant: once a rolling lift started, it is barred for model hesitation exactly when the model asks 0 or less, or under
+  # ROLLING_EASE_ACCEL once its peak since the lift started reached that, else under that peak - ROLLING_RAMP_SLACK; the driver's
+  # gas frames count toward the peak and are judged the same (as before)
+  from openpilot.sunnypilot.selfdrive.controls.lib.turn_launch import ROLLING_EASE_ACCEL, ROLLING_RAMP_SLACK
+  rng = random.Random(48)
+  for _ in range(400):
+    launch = rolled()
+    started, peak, prev = False, 0., 0.
+    for _ in range(80):
+      a = rng.choice([rng.uniform(-0.3, 0.6), rng.uniform(0.0, 0.25), prev + rng.uniform(-0.03, 0.06)])
+      gas = rng.random() < 0.1
+      angle = rng.choice([100., 100., 100., 40.])
+      expect = started and launch.rolling and (a <= 0. or a < (ROLLING_EASE_ACCEL if peak >= ROLLING_EASE_ACCEL else peak - ROLLING_RAMP_SLACK))
+      was_barred = launch.barred
+      out = step(launch, accel=a, angle=angle, gas=gas)
+      if not was_barred:
+        assert launch.barred == expect, (a, gas, started, peak)
+      if launch.barred:
+        lifts = [step(launch, accel=0.5, angle=100.) for _ in range(10)]
+        assert all(y <= x + 1e-9 for x, y in zip([out] + lifts, lifts))  # barred: only fades out, never rises again
+        break
+      if started:
+        peak = max(peak, a)
+      elif launch.rolling_used:
+        started, peak = True, a
+      prev = a
+
+
+def test_a_model_hovering_under_the_threshold_is_hesitating():
+  # review: a model creeping in while it yields (0.02 <-> 0.15) was lifted to ~0.95 over its ask for as long as it lasted
+  launch = rolled()
+  _ramp(launch, top=0.06)
+  assert launch.lift > 0.
+  for _ in range(10):
+    step(launch, accel=0.15, angle=100.)
+  for _ in range(10):
+    step(launch, accel=0.02, angle=100.)
+  assert launch.barred
+  assert after(launch, accel=0.15) == 0.
+
+
+def test_the_drivers_gas_counts_toward_what_the_model_pulled():
+  # review: gas frames never counted, so a model that asked 0.4 under the gas and eased to 0.1 after it kept the lift
+  launch = rolled()
+  _ramp(launch, top=0.1)
+  for _ in range(10):
+    step(launch, accel=0.4, angle=100., gas=True)
+  step(launch, accel=0.1, angle=100.)
+  assert launch.barred
+
+
+def _ramp(launch, top=0.4, angle=100.):
+  return [step(launch, accel=0.02 * i, angle=angle) for i in range(1, int(round(top / 0.02)) + 1)]
+
+
+def test_the_ease_rule_edges():
+  from openpilot.sunnypilot.selfdrive.controls.lib.turn_launch import ROLLING_EASE_ACCEL
+  launch = rolled()  # a model at exactly 0 after the lift is backing off: no second lift
+  _ramp(launch, top=0.1)
+  assert launch.lift > 0.
+  step(launch, accel=0., angle=100.)
+  assert launch.barred and after(launch) == 0.
+  launch = rolled()  # so it is when the model barely pulled before it (under ROLLING_RAMP_SLACK)
+  step(launch, accel=0.02, angle=100.)
+  assert launch.lift > 0.
+  step(launch, accel=0., angle=100.)
+  assert launch.barred
+  launch = rolled()  # exactly ROLLING_EASE_ACCEL counts as having pulled it
+  _ramp(launch, top=0.1)
+  for _ in range(5):
+    step(launch, accel=ROLLING_EASE_ACCEL, angle=100.)
+  step(launch, accel=ROLLING_EASE_ACCEL - 0.01, angle=100.)
+  assert launch.barred
+
+
+def test_each_left_ramps_up_on_its_own():
+  # the next left's lift is not barred by what the model pulled in the last one
+  launch = rolled()
+  assert _ramp(launch)[-1] > 0. and not launch.barred
+  step(launch, left=False)  # that turn is done
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5)
+  assert _ramp(launch)[-1] > 0.3 and not launch.barred
+  # nor by what the model pulled before this left's lift started (the wheel not yet turned in)
+  launch = rolled()
+  for _ in range(10):
+    assert step(launch, accel=0.3, angle=30.) == 0.
+  step(launch, accel=0.05, angle=30.)
+  assert _ramp(launch)[-1] > 0.3 and not launch.barred

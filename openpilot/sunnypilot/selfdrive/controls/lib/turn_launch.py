@@ -49,6 +49,7 @@ LIFT_FALL = 2.4  # m/s^3
 MODEL_FADE_BP = [0., 0.1]  # m/s^2: the lift needs the model pulling at all; a model easing through the turn is filled in
 MODEL_DROP_ACCEL = 0.  # m/s^2: at or under this (the model not pulling) what is left of the lift goes at once
 ROLLING_EASE_ACCEL = 0.2  # m/s^2: a model easing under this after a rolling lift is hesitating, and gets no second one
+ROLLING_RAMP_SLACK = 0.05  # m/s^2: still ramping up to it, a model falling back this far under its own peak is hesitating too
 PLAN_END_MIN = 12. * CV.MPH_TO_MS  # the plan ends at least this fast
 PLAN_GAIN_T = 2.0  # s
 PLAN_GAIN_MIN = 1. * CV.MPH_TO_MS  # and is this much over the current speed PLAN_GAIN_T from now
@@ -81,6 +82,7 @@ class TurnLaunch:
     self.armed = False
     self.rolling = False  # the model slowed the car for this left and it never stopped
     self.rolling_used = False  # it was lifted for it
+    self.rolling_peak = 0.  # the most the model asked since it was lifted (the driver's gas included)
     self.slowed_t = 0.
     self.barred = False  # a brake, a hazard or a model backing off under ROLLING_END_SPEED: no rolling launch until a stop or over it
     self.lift = 0.
@@ -115,13 +117,19 @@ class TurnLaunch:
     elif block or not cs.leftBlinker or cs.rightBlinker:
       self.rolling = False
     else:
-      # the driver's gas is no yield; a model easing off after a rolling lift is hesitating
+      # the driver's gas is no yield; after a rolling lift the model is hesitating when it backs off, eases under
+      # ROLLING_EASE_ACCEL once it asked that much, or, still ramping up to it, falls back under its own peak: the lift starts as
+      # the model passes 0 and the model takes about 1 s to ramp past ROLLING_EASE_ACCEL, so a model still under it is no
+      # hesitation while it keeps rising (route 00000048 9f2db2ce0c t=279.7: barred on the lift's second frame)
       slowing = a_model <= 0. and not cs.gasPressed
-      if self.rolling and self.rolling_used and a_model < ROLLING_EASE_ACCEL:
+      eased = a_model < (ROLLING_EASE_ACCEL if self.rolling_peak >= ROLLING_EASE_ACCEL else self.rolling_peak - ROLLING_RAMP_SLACK)
+      if self.rolling and self.rolling_used and (a_model <= 0. or eased):
         self.rolling, self.barred = False, True
     self.slowed_t = self.slowed_t + self.dt if slowing else 0.
     if self.slowed_t > ROLLING_SLOWED_T and not self.barred and not self.rolling:
       self.rolling, self.rolling_used = True, False
+    if self.rolling and self.rolling_used and math.isfinite(a_model):
+      self.rolling_peak = max(self.rolling_peak, a_model)
     if block or hazard or cs.brakePressed or cs.gasPressed or not a_model > MODEL_DROP_ACCEL or not math.isfinite(a_e2e):
       self.lift = 0.
       return 0.
@@ -134,6 +142,7 @@ class TurnLaunch:
       ask = max(a_e2e, a_model)
       target = min(max(float(np.interp(v_ego, LAUNCH_ACCEL_BP, LAUNCH_ACCEL_V)) + drag - ask, 0.), LIFT_MAX + drag)
       target *= float(np.interp(lat, LAT_FADE_BP, [1., 0.]) * np.interp(a_model, MODEL_FADE_BP, [0., 1.]))
-      self.rolling_used |= rolling and target > 0.
+      if rolling and target > 0. and not self.rolling_used:
+        self.rolling_used, self.rolling_peak = True, a_model
     self.lift = float(np.clip(target, self.lift - LIFT_FALL * self.dt, self.lift + LIFT_RISE * self.dt))
     return self.lift
