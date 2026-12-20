@@ -98,6 +98,18 @@ class TestSettingsWeb(OpenpilotTestCase):
     ok, msg = self.app.set_value("OffroadModeRequested", True)
     assert not ok and "Disengage" in msg, msg
 
+  def test_offroad_mode_request_withdrawn_while_engaged(self):
+    # requested while driving, not applied yet (still onroad and engaged): the phone can take the request back
+    self._car_on(engaged=True)
+    self.params.put_bool("OffroadModeRequested", True, block=True)
+    for bad in ("false", 0, None):
+      assert not self.app.set_value("OffroadModeRequested", bad)[0], bad
+    ok, msg = self.app.set_value("OffroadModeRequested", False)
+    assert ok, msg
+    assert not self.params.get_bool("OffroadModeRequested")
+    ok, msg = self.app.set_value("OffroadModeRequested", True)  # asking again while engaged stays refused
+    assert not ok and "Disengage" in msg, msg
+
   def test_restart_settings_allowed_car_on_not_engaged(self):
     self._car_on(engaged=False)
     ok, msg = self.app.set_value("RecordFront", True)
