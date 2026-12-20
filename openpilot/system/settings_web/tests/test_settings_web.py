@@ -81,6 +81,23 @@ class TestSettingsWeb(OpenpilotTestCase):
       assert not ok and "Disengage" in msg, (key, msg)
       assert not self.params.get_bool(key), key
 
+  def test_offroad_mode_exit_with_car_on(self):
+    # forced offroad with the ignition on: IsOffroad, and engaged() fails closed (no selfdriveState)
+    self.params.put_bool("OffroadModeRequested", True, block=True)
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.app.engaged = lambda: True
+    ok, msg = self.app.set_value("OffroadModeRequested", True)  # entering again stays locked
+    assert not ok, msg
+    for bad in ("false", 0, None):  # only a real off request is let through
+      assert not self.app.set_value("OffroadModeRequested", bad)[0], bad
+    assert self.params.get_bool("OffroadModeRequested")
+    ok, msg = self.app.set_value("OffroadModeRequested", False)
+    assert ok, msg
+    assert not self.params.get_bool("OffroadModeRequested")
+    self._car_on(engaged=True)  # onroad and engaged: entering still refused
+    ok, msg = self.app.set_value("OffroadModeRequested", True)
+    assert not ok and "Disengage" in msg, msg
+
   def test_restart_settings_allowed_car_on_not_engaged(self):
     self._car_on(engaged=False)
     ok, msg = self.app.set_value("RecordFront", True)

@@ -434,7 +434,10 @@ class App:
       return False, "Use the Software page"
     with _write_lock:
       ctx = {"values": {k: read_value(k) for k in self._keys}, "caps": caps}
-      ctx["values"]["IsEngaged"] = engaged = self.engaged()
+      engaged = self.engaged()
+      if key == "OffroadModeRequested" and value is False and ctx["values"].get("IsOffroad"):
+        engaged = False  # openpilot is stopped, nothing can be engaged: leaving offroad mode is allowed, as on the C4 screen
+      ctx["values"]["IsEngaged"] = engaged
       busy = "Disengage first" if not ctx["values"].get("IsOffroad") else "Turn the car off first"
       if not all(rules_ok(g, ctx) for g in entry["gates"]):
         return False, busy if engaged else "Not available right now"
