@@ -10,6 +10,7 @@ from collections import deque
 from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import LaneTurnGuard
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 TURN_DIRECTIONS = {log.Desire.turnLeft: TurnDirection.turnLeft, log.Desire.turnRight: TurnDirection.turnRight}
@@ -64,6 +65,7 @@ class LaneTurnController:
     self.heading_hist = deque()
     self.turn_waiting = False  # before TURN_STARTED_HEADING a start waited only for the plan hold running now
     self.plan_go_ns = self.plan_seen_ns = 0  # since when, and when last, the plan ended over TURN_MIN_PLAN_END_SPEED
+    self.guard = LaneTurnGuard()  # zoompilot's driver override: torque against the turn on the approach turns it down
     self.reset_stop()
     self.reset_cycle()
     self.read_params()
@@ -158,6 +160,12 @@ class LaneTurnController:
       self.reset_cycle()
       self.delivered_turn = self.interrupted_turn = log.Desire.none
     self.update_heading(sm, now_ns, signal_desire)
+    # the side the blinker and speed arm, as zoompilot's DesireHelper gives its guard; its renewals are not used here
+    armed = TURN_DIRECTIONS.get(signal_desire, TurnDirection.none)
+    if not (math.isfinite(cs.vEgo) and cs.vEgo < self.lane_turn_value) or (cs.leftBlindspot if cs.leftBlinker else cs.rightBlindspot):
+      armed = TurnDirection.none
+    self.guard.update(armed, cs.leftBlinker, cs.rightBlinker, cs.vEgo, cc.latActive and cs.steeringPressed,
+                      cs.steeringTorque, cs.steeringAngleDeg)
     if cs.standstill:
       self.delivered_turn = self.interrupted_turn = log.Desire.none
       self.signal_stop_hold = False
@@ -194,6 +202,8 @@ class LaneTurnController:
         not turn_drives_on(cs.vEgo, plan_end_speed) or (self.turn_started and not (self.turn_ran or self.turn_waiting))):
       return current_desire
     if (cs.leftBlinker and cs.leftBlindspot) or (cs.rightBlinker and cs.rightBlindspot):
+      return current_desire
+    if self.guard.rejected != TurnDirection.none and self.guard.rejected == TURN_DIRECTIONS.get(signal_desire):
       return current_desire
     if not plan_held and not self.turn_started:
       self.turn_waiting = True

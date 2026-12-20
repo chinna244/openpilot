@@ -397,6 +397,76 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
     self.car.vEgo, self.car.standstill = 1., False
     self.assertEqual(self.select(), log.Desire.turnLeft)
 
+  def steer(self, torque, frames):
+    self.car.steeringPressed, self.car.steeringTorque = torque != 0, torque
+    out = [self.step() for _ in range(frames)]
+    self.car.steeringPressed, self.car.steeringTorque = False, 0.
+    return out
+
+  def test_guard_torque_against_the_turn_drops_it_until_the_signal_cycles(self):
+    for _ in range(12):
+      d = self.step()
+    self.assertEqual(d, log.Desire.turnLeft)
+    self.steer(-1., 6)  # torque right against a left turn for 0.3 s
+    for _ in range(40):
+      self.assertEqual(self.step(), log.Desire.none)
+    self.car.leftBlinker = False
+    self.step()
+    self.car.leftBlinker = True
+    self.assertIn(log.Desire.turnLeft, [self.step() for _ in range(25)])
+
+  def test_guard_right_turn_uses_the_mirrored_sign(self):
+    self.car.leftBlinker, self.car.rightBlinker = False, True
+    for _ in range(12):
+      d = self.step()
+    self.assertEqual(d, log.Desire.turnRight)
+    self.assertNotIn(log.Desire.none, self.steer(-1., 10))  # right torque is toward a right turn
+    self.steer(1., 6)  # left torque against it
+    self.assertEqual(self.step(), log.Desire.none)
+
+  def test_guard_unarmed_torque_is_no_override(self):
+    self.car.vEgo = 10.  # over LaneTurnValue (20 mph): the blinker does not arm the turn
+    self.steer(-1., 10)
+    self.car.vEgo = 5.
+    self.assertIn(log.Desire.turnLeft, [self.step() for _ in range(25)])
+    self.car.leftBlinker = False
+    self.step()
+    self.car.leftBlinker, self.car.leftBlindspot = True, True  # blind spot on that side: not armed either
+    self.steer(-1., 10)
+    self.car.leftBlindspot = False
+    self.assertIn(log.Desire.turnLeft, [self.step() for _ in range(25)])
+
+  def test_guard_starting_the_turn_clears_the_override(self):
+    for _ in range(12):
+      self.step()
+    self.steer(-1., 6)
+    self.assertEqual(self.step(), log.Desire.none)
+    self.car.steeringAngleDeg = 50.  # the driver takes the turn: the desire comes back (heading still under 20 deg)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_guard_a_stop_clears_the_override(self):
+    for _ in range(12):
+      self.step()
+    self.steer(-1., 6)
+    self.assertEqual(self.step(), log.Desire.none)
+    self.car.vEgo, self.car.standstill = 0., True
+    self.step()
+    self.car.vEgo, self.car.standstill = 5., False
+    self.assertIn(log.Desire.turnLeft, [self.step() for _ in range(25)])
+
+  def test_guard_ignores_short_toward_turning_and_unengaged_torque(self):
+    for _ in range(12):
+      self.step()
+    self.assertNotIn(log.Desire.none, self.steer(-1., 5))  # 0.25 s against: not an override
+    self.assertNotIn(log.Desire.none, self.steer(1., 20))  # torque toward the turn
+    self.control.latActive = False
+    self.steer(-1., 10)  # a press with lateral off is not counted
+    self.control.latActive = True
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.car.steeringAngleDeg = 50.  # in the turn: torque against it is no override
+    self.steer(-1., 10)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
   def test_setting_limits_speed_and_disabled_does_not_trigger(self):
     self.car.vEgo = 9.
     self.assertEqual(self.select(), log.Desire.none)
