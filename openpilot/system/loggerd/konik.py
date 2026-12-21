@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent, unmetered (Wi-Fi or cellular) archive uploads; only qlogs while driving. No Konik remote-command connection."""
+"""Independent archive uploads; only qlogs while driving, only qlogs and qcameras on metered networks. No Konik remote-command connection."""
 import os
 import threading
 import time
@@ -20,6 +20,7 @@ from openpilot.system.loggerd.konik_queue import ARCHIVE_FILES as ARCHIVE_FILES,
 
 NetworkType = log.DeviceState.NetworkType
 ONROAD_FILES = ('qlog', 'qlog.zst')
+METERED_FILES = ('qlog', 'qlog.zst', 'qcamera.ts')
 
 
 class UploadPaused(Exception):
@@ -43,10 +44,15 @@ class KonikUploader:
     device = self.device_state()
     return (device is not None and not self.exit_event.is_set() and self.params.get_bool('KonikUploadsEnabled')
             and (self.params.get_bool('IsOffroad') or self.params.get_bool('OnroadUploads'))
-            and device.networkType != NetworkType.none and not device.networkMetered)
+            and device.networkType != NetworkType.none)
+
+  def _metered(self) -> bool:
+    device = self.device_state()
+    return device is None or device.networkMetered
 
   def _onroad_blocked(self, path: str) -> bool:
-    return not self.params.get_bool('IsOffroad') and os.path.basename(path) not in ONROAD_FILES
+    name = os.path.basename(path)
+    return (not self.params.get_bool('IsOffroad') and name not in ONROAD_FILES) or (self._metered() and name not in METERED_FILES)
 
   def _check_policy(self, *_, force: bool = False):
     if not self.allowed():
@@ -100,7 +106,7 @@ class KonikUploader:
 
   def step(self) -> bool | None:
     if not self.allowed():
-      self._status('waiting for parked, unmetered network')
+      self._status('waiting for park or network')
       return None
     if time.monotonic() < self.registration_retry_at:
       return None
@@ -119,6 +125,7 @@ class KonikUploader:
     if item is None:
       cancelled = konik_queue.control(self.params)['cancelled']
       self._status('driving; videos and rlogs wait for park' if not self.params.get_bool('IsOffroad') else
+                   'metered network; rlogs and videos wait for Wi-Fi' if self._metered() else
                    'retry pending' if self.retry_at else 'files cancelled; request them again to resume' if cancelled else 'backup up to date')
       return None
     key, path = item

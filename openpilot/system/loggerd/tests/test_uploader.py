@@ -173,6 +173,11 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
+  def test_metered_uploads_qcamera_of_unviewed_route(self):
+    qcam = self.make_file_with_data(self.seg_dir, "qcamera.ts", 0.1)
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    assert uploader.next_file_to_upload(metered=True)[2] == str(qcam)
+
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
     locks_cleared = threading.Event()

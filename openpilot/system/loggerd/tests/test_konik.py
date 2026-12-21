@@ -126,22 +126,46 @@ def test_other_forbidden_responses_are_not_queued_acknowledgements(context, url,
   assert getxattr(str(path), 'user.konik.upload') is None
 
 
-@pytest.mark.parametrize('blocked', ['onroad', 'disabled', 'metered', 'metered_cellular', 'offline'])
-def test_upload_requires_enabled_offroad_unmetered_network(context, blocked):
+@pytest.mark.parametrize('blocked', ['onroad', 'disabled', 'offline'])
+def test_upload_requires_enabled_offroad_network(context, blocked):
   file(context)
   if blocked == 'onroad':
     context.params.values['IsOffroad'] = False
   elif blocked == 'disabled':
     context.params.values['KonikUploadsEnabled'] = False
-  elif blocked == 'metered':
-    context.device.networkMetered = True
-  elif blocked == 'metered_cellular':
-    context.device.networkType, context.device.networkMetered = konik.NetworkType.cell4G, True
   else:
     context.device.networkType = konik.NetworkType.none
   assert context.worker.step() is None
   context.put.assert_not_called()
   context.client.get.assert_not_called()
+
+
+@pytest.mark.parametrize('network', [konik.NetworkType.wifi, konik.NetworkType.cell4G])
+def test_metered_uploads_only_qlogs_and_qcameras(context, network):
+  previews = [file(context, name) for name in ('qlog.zst', 'qcamera.ts')]
+  rest = [file(context, name) for name in ('rlog.zst', 'fcamera.hevc', 'ecamera.hevc')]
+  context.device.networkType, context.device.networkMetered = network, True
+  context.params.values['KonikUploadControl'] = {'requested': [{'id': 'r1', 'key': '00000001--abc--0/fcamera.hevc', 'priority': 0}]}
+  assert context.worker.step() is True
+  assert context.worker.step() is True
+  assert context.worker.step() is None
+  assert all(getxattr(str(p), 'user.konik.upload') == b'1' for p in previews)
+  assert all(getxattr(str(p), 'user.konik.upload') is None for p in rest)
+  assert context.params.get('KonikUploadStatus') == 'metered network; rlogs and videos wait for Wi-Fi'
+  context.device.networkMetered = False
+  for _ in rest:
+    assert context.worker.step() is True
+  assert all(getxattr(str(p), 'user.konik.upload') == b'1' for p in rest)
+
+
+def test_metered_while_driving_uploads_only_qlogs(context):
+  qlog, qcam, rlog = (file(context, name) for name in ('qlog.zst', 'qcamera.ts', 'rlog.zst'))
+  context.params.values.update(IsOffroad=False, OnroadUploads=True)
+  context.device.networkMetered = True
+  assert context.worker.step() is True
+  assert context.worker.step() is None
+  assert getxattr(str(qlog), 'user.konik.upload') == b'1'
+  assert getxattr(str(qcam), 'user.konik.upload') is None and getxattr(str(rlog), 'user.konik.upload') is None
 
 
 def test_unmetered_cellular_uploads(context):
@@ -319,7 +343,7 @@ def test_success_marker_survives_worker_restart(context):
 
 @pytest.mark.parametrize('change', ['metered', 'offline'])
 def test_network_change_aborts_stream(context, change):
-  path = file(context)
+  path = file(context, 'rlog.zst')
   def transfer(*args, **kwargs):
     if change == 'metered':
       context.device.networkMetered = True
