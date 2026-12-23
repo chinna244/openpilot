@@ -11,6 +11,7 @@ from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
+from openpilot.common.time_helpers import system_time_valid
 
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallable
@@ -23,7 +24,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces, tire_pressure
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
 from openpilot.sunnypilot.selfdrive.car.tpms_read import TpmsPoller
 
@@ -181,7 +182,8 @@ class Car:
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
     self.card_ext = CardExt(self.CP, self.CP_SP, self.params, self.sm, self.v_cruise_helper, self.CI)
     # process replay sets REPLAY after this module is imported: read it here
-    self.tpms = TpmsPoller(self.CP.carFingerprint, replay="REPLAY" in os.environ)
+    self.tires = self.params.get(tire_pressure.PARAM)
+    self.tpms = TpmsPoller(self.CP.carFingerprint, replay="REPLAY" in os.environ, save=self.save_tire_pressures)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -288,6 +290,11 @@ class Car:
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
+
+  def save_tire_pressures(self, psi: list[float | None]) -> None:
+    t = time.time() if system_time_valid() else None  # noqa: TID251 - wall clock (the time the C4 and the phone show)
+    self.tires = tire_pressure.merge(self.tires, psi, t)
+    self.params.put(tire_pressure.PARAM, self.tires)  # written on another thread
 
   def step(self):
     CS, CS_SP, RD = self.state_update()

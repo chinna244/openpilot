@@ -151,6 +151,19 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .foot { color: var(--sub); font-size: 12px; text-align: center; margin-top: 26px; }
 /* software update */
 [hidden] { display: none !important; }
+.tcard { padding: 14px 14px 12px; text-align: center; }
+.thead { font-weight: 600; font-size: 17px; color: var(--sub); }
+.tgrid { display: grid; grid-template: 1fr 1fr / 1fr 116px 1fr; gap: 10px 8px; margin: 12px 0 10px; }
+.tcarbox { grid-area: 1 / 2 / 3 / 3; position: relative; width: 104px; margin: 0 auto; } .tcar { display: block; position: relative; width: 104px; }
+.twheel { position: absolute; width: 13px; height: 34px; border-radius: 4px; background: var(--track); transition: background .3s; }
+.twheel.front { top: 17%; } .twheel.rear { bottom: 16%; } .twheel.left { left: 4px; } .twheel.right { right: 4px; }
+.tcell { display: flex; flex-direction: column; justify-content: center; border-radius: 14px; padding: 8px 4px; border: 2px solid transparent; }
+.tcell.front.left { grid-area: 1 / 1; } .tcell.front.right { grid-area: 1 / 3; } .tcell.rear.left { grid-area: 2 / 1; } .tcell.rear.right { grid-area: 2 / 3; }
+.tn { color: var(--sub); font-size: 13px; } .tp { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; } .tl { font-size: 13px; font-weight: 600; }
+.thead.good, .good .tp { color: var(--green); } .thead.low, .low .tp, .low .tl { color: var(--orange); } .thead.very_low, .very_low .tp, .very_low .tl { color: var(--red); }
+.twheel.good { background: var(--green); } .twheel.low { background: var(--orange); } .twheel.very_low { background: var(--red); }
+.tcell.low { background: rgba(255,159,10,.14); border-color: var(--orange); } .tcell.very_low { background: rgba(255,69,58,.16); border-color: var(--red); }
+.tfoot { color: var(--sub); font-size: 13px; }
 .badge { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--red); color: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; animation: pop .4s cubic-bezier(.3,1.6,.5,1); }
 @keyframes pop { from { transform: scale(0); } }
 .hero { background: var(--card); border-radius: 16px; padding: 26px 20px 20px; text-align: center; margin-bottom: 8px; }

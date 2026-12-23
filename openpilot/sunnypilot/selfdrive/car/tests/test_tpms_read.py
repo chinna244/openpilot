@@ -1,4 +1,5 @@
 import itertools
+import json
 import os
 import random
 import time
@@ -10,6 +11,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.mazda.values import CAR
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
+from openpilot.sunnypilot.selfdrive.car import tire_pressure as TP
 from openpilot.sunnypilot.selfdrive.car import tpms_read as T
 
 CX5 = CAR.MAZDA_CX5_2022
@@ -186,3 +188,76 @@ def test_card_polls_with_its_other_frames(monkeypatch, replay):
     assert reads == ([] if replay else [T.request(did).dat for did in T.DIDS])
     assert events == ([] if replay else [[35.8] * 4])
     assert "REPLAY" in os.environ or not replay
+
+
+def saved_by(answer, seconds):
+  saved = []
+  d = Drive(answer, save=saved.append).run(seconds)
+  return d, saved
+
+
+def test_real_pressures_are_saved_and_sleeping_sensors_are_not():
+  assert saved_by(lambda did: [ok(did, 0xB0)], 5)[1] == [[35.0] * 4]
+  assert saved_by(lambda did: [ok(did, 0)], T.PERIOD_S * 3)[1] == []
+  # one awake: the others have no reading
+  assert saved_by(lambda did: [ok(did, 0xB0 if did == 0x2A06 else 0)], 5)[1] == [[None, 35.0, None, None]]
+  # the cluster goes silent after two answers
+  assert saved_by(lambda did: [ok(did, 0xB0)] if did < 0x2A07 else [], 5)[1] == [[35.0, 35.0, None, None]]
+
+
+def test_ff_is_no_reading_but_an_answer():
+  d, saved = saved_by(lambda did: [ok(did, 0xFF)], T.PERIOD_S * 6 - 1)
+  assert d.psi == [[None] * 4] * 6 and d.events[-1]["active"] and saved == []
+
+
+def test_a_failing_save_stops_the_reads_quietly():
+  d = Drive(lambda did: [ok(did, 0xB0)], save=mock.Mock(side_effect=OSError)).run(T.PERIOD_S * 3)
+  assert not d.poller.active and len(d.events) == 1
+
+
+class TestTirePressure:
+  def test_wheels_as_found_on_the_car(self):
+    # 2026-12-23, route 00000069--1435eae754: front right, rear right, rear left let out in turn: tires 1, 2, 3 fell
+    assert dict(zip(TP.WHEELS, T.DIDS, strict=True)) == {"front_right": 0x2A05, "rear_right": 0x2A06, "rear_left": 0x2A07, "front_left": 0x2A08}
+
+  @pytest.mark.parametrize(("psi", "level"), [(None, None), (29.9, "very_low"), (30.0, "low"), (31.9, "low"), (32.0, "good"), (35.2, "good")])
+  def test_level(self, psi, level):
+    assert TP.level(psi) == level
+
+  def test_view(self):
+    v = TP.view({"psi": [35.4, 28.6, None, 31.0], "t": [9.0, 5.0, None, 7.0]})
+    assert v["t"] == 5.0 and v["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low"}
+    assert v["wheels"]["rear_left"] == {"psi": None, "level": None} and v["wheels"]["front_left"]["level"] == "low"
+
+  @pytest.mark.parametrize("saved", [None, {}, [], "x", {"psi": None}, {"psi": [35.0]}, {"psi": ["x", {}, 0, -1], "t": None},
+                                     {"psi": [float("nan")] * 4, "t": ["x"] * 4}])
+  def test_view_of_nothing_usable(self, saved):
+    v = TP.view(saved)
+    assert v["t"] is None and set(v["wheels"]) == set(TP.WHEELS) and all(x == {"psi": None, "level": None} for x in v["wheels"].values())
+
+  @pytest.mark.parametrize("t", ["x", None, 5.0, ["x", 1.0, 1.0, 1.0], [float("nan"), 1.0, 1.0, 1.0], [1.0]])
+  def test_unknown_time(self, t):
+    v = TP.view({"psi": [35.0] * 4, "t": t})
+    assert v["t"] is None and all(x["psi"] == 35.0 for x in v["wheels"].values())
+
+  def test_fuzz_a_tire_shows_its_last_real_reading_and_never_looks_newer(self):
+    rng = random.Random(0)
+    for _ in range(200):
+      saved, last = None, dict.fromkeys(TP.WHEELS, (None, None))
+      for t in range(1, 30):
+        psi = [rng.choice([None, 0.0, 28.6, 31.0, 35.0]) for _ in range(4)]
+        saved = json.loads(json.dumps(TP.merge(saved, psi, float(t))))  # as the param keeps it
+        last |= {w: (p, t) for w, p in zip(TP.WHEELS, psi, strict=True) if p}
+        v = TP.view(saved)
+        assert {w: x["psi"] for w, x in v["wheels"].items()} == {w: p for w, (p, _) in last.items()}
+        assert v["t"] == min((a for _, a in last.values() if a), default=None)
+
+  def test_card_saves_and_keeps_a_low_tire_that_did_not_answer(self):
+    from openpilot.selfdrive.car.card import Car
+    card = mock.Mock(tires={"psi": [34.8, 27.9, 35.0, 35.0], "t": [5.0] * 4})
+    with mock.patch("openpilot.selfdrive.car.card.system_time_valid", return_value=True), mock.patch("time.time", return_value=9.0):
+      Car.save_tire_pressures(card, [34.6, None, None, None])
+    card.params.put.assert_called_once_with("TirePressures", {"psi": [34.6, 27.9, 35.0, 35.0], "t": [9.0, 5.0, 5.0, 5.0]})
+    with mock.patch("openpilot.selfdrive.car.card.system_time_valid", return_value=False):
+      Car.save_tire_pressures(card, [34.6, 28.0, None, None])
+    assert card.tires["t"] == [None, None, 5.0, 5.0]
