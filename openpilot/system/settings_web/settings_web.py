@@ -1321,6 +1321,12 @@ def vehicle_action(body: dict) -> tuple[bool, str]:
       return False, "Unknown car"
     params.put("CarPlatformBundle", {**data, "name": name}, block=True)  # same as the C4's vehicle picker
     return True, f"Car set to {name}" + ("" if params.get_bool("IsOffroad") else " (applies when the car is off)")
+  if body.get("action") == "tire_side":
+    rotation = tire_pressure.set_side(params.get(tire_pressure.ROTATION_PARAM), body.get("tire"), body.get("side"))
+    if rotation is None:
+      return False, "That side is already known"
+    params.put(tire_pressure.ROTATION_PARAM, rotation, block=True)
+    return True, "Tire sides saved"
   return False, "bad request"
 
 

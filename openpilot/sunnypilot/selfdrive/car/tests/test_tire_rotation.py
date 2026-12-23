@@ -319,6 +319,25 @@ class TestDaemon:
     assert s["seen"] == names[-D.NEW_ROUTES:] and len(s["drives"]) == D.NEW_ROUTES - 1 and s["order"] == list(WHEELS)
     assert D.check(params, str(tmp_path), read) == 0 and read.call_count == D.NEW_ROUTES
 
+  def test_a_side_set_in_the_app_during_a_read_is_kept(self, tmp_path):
+    from openpilot.sunnypilot.selfdrive.car import tire_pressure
+    names = [self.route(tmp_path, n) for n in (1, 2)]
+    now = moved(WHEELS, STRAIGHT)
+    state = R.new_state({"order": [w.split("_")[0] for w in now]})
+    params = mock.Mock(store={"TireRotation": state | {"proven": [True, True]}})
+    params.get, params.put = params.store.get, lambda k, v, block: params.store.update({k: v})
+    def read(logs):
+      if names[0] in logs[0]:  # the driver taps while the first log is read
+        for tire in (1, 2):
+          params.store["TireRotation"] = tire_pressure.set_side(params.store["TireRotation"], tire, now[tire - 1].split("_")[1])
+      return drive(now)
+    assert D.check(params, str(tmp_path), read) == 2
+    s = params.store["TireRotation"]
+    assert s["order"] == now and s["seen"] == names and len(s["drives"]) == 2
+    # and the next rotation starts from there
+    s = run(s, [drive(now)] * 9 + [drive(moved(now, X))] * 6)
+    assert s["order"] == moved(now, X)
+
   def test_a_damaged_state_keeps_the_wheels_and_goes_on(self, tmp_path):
     name = self.route(tmp_path, 1)
     now = moved(WHEELS, X)

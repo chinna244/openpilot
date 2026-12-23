@@ -52,6 +52,17 @@ def order(rotation) -> tuple[str, ...]:
   return tuple(o) if ok else WHEELS
 
 
+def set_side(rotation, tire, side) -> dict | None:
+  """ROTATION_PARAM's value after the driver said on which side tire (1 to 4) is, its axle's other one gets the other side.
+  None unless that side is not known."""
+  o = list(order(rotation))
+  if type(tire) is not int or not 1 <= tire <= len(o) or side not in ("left", "right") or o[tire - 1] not in ("front", "rear"):
+    return None
+  axle, other = o[tire - 1], "right" if side == "left" else "left"
+  o = [w if w != axle else f"{axle}_{side if i == tire - 1 else other}" for i, w in enumerate(o)]
+  return {**rotation, "order": o}
+
+
 def name(wheel: str, unsure) -> str:
   """For a sentence: "rear left", or "one rear tire" while its side is not known."""
   return f"one {wheel.partition('_')[0]} tire" if wheel in unsure else wheel.replace("_", " ")

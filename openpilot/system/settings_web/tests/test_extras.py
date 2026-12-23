@@ -630,6 +630,17 @@ class TestExtras(OpenpilotTestCase):
     self.params.remove("TireRotation")
     assert t["wheels"]["front_left"]["psi"] == 28.6 and t["unsure"] == ["rear_left", "rear_right"]
 
+  def test_set_tire_side(self):
+    act = lambda **kw: sw.vehicle_action({"action": "tire_side", **kw})  # noqa: E731
+    self.params.remove("TireRotation")
+    assert not act(tire=1, side="left")[0] and self.params.get("TireRotation") is None  # every side known
+    self.params.put("TireRotation", {"order": ["rear", "front_left", "front_right", "rear"], "seen": ["a"]}, block=True)
+    assert not act()[0] and not act(tire=2, side="left")[0] and not act(tire="1", side="left")[0]
+    assert act(tire=4, side="left") == (True, "Tire sides saved")
+    assert self.params.get("TireRotation") == {"order": ["rear_right", "front_left", "front_right", "rear_left"], "seen": ["a"]}
+    assert not act(tire=4, side="right")[0]
+    self.params.remove("TireRotation")
+
   def test_vehicle_page_tires_only_on_the_car_that_is_read(self):
     from opendbc.car.structs import car
     self.params.put("TirePressures", {"psi": [35.4, 28.6, 31.0, 35.2], "t": [5.0] * 4}, block=True)

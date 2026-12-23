@@ -100,6 +100,7 @@ def check(params: Params, root: str, read=read_apart) -> int:
   new = [(route, logs) for route, logs in routes(root)[-NEW_ROUTES:] if route not in state["seen"]]
   for route, logs in new:
     drive = read(logs)
+    state = tire_rotation.new_state(params.get(ROTATION_PARAM))  # the driver may have set a side in the app meanwhile
     before = state["order"]
     if drive is not None and any(x is not None for x in drive.values()):
       try:

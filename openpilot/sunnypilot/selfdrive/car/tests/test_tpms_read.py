@@ -273,6 +273,21 @@ class TestTirePressure:
     assert v["unsure"] == ["rear_left", "rear_right"] and set(v["wheels"]) == set(TP.WHEELS)
     assert TP.name("rear_left", v["unsure"]) == "one rear tire" and TP.name("front_left", v["unsure"]) == "front left"
 
+  @pytest.mark.parametrize("tire", [1, 4])
+  @pytest.mark.parametrize("side", ["left", "right"])
+  def test_set_side(self, tire, side):
+    rotation = {"order": ["rear", "front_right", "front_left", "rear"], "drives": [1], "seen": ["a"]}
+    new, other = TP.set_side(rotation, tire, side), {"left": "right", "right": "left"}[side]
+    assert new == rotation | {"order": [f"rear_{side if tire == 1 else other}", "front_right", "front_left", f"rear_{side if tire == 4 else other}"]}
+    assert TP.order(new) == tuple(new["order"]) and rotation["order"][0] == "rear"
+    assert TP.set_side(new, tire, side) is None  # only once
+
+  @pytest.mark.parametrize("tire", [0, 5, -1, 2, True, 1.0, "1", None, [1]])
+  @pytest.mark.parametrize("rotation", [None, "x", {"order": ["rear", "front_right", "front_left", "rear"]}])
+  def test_set_side_refused(self, rotation, tire):
+    assert TP.set_side(rotation, tire, "left") is None
+    assert TP.set_side(rotation, 1, "up") is None and TP.set_side(rotation, 1, ["left"]) is None
+
   def test_fuzz_a_tire_shows_its_last_real_reading_and_never_looks_newer(self):
     rng = random.Random(0)
     for _ in range(200):
