@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.car import tire_pressure
 from openpilot.system.settings_web import storage
 
 FILE = "push.json"
@@ -26,6 +27,7 @@ STORAGE_REPEAT_S = 86400.0
 STORAGE_LOW_PCT = 10
 REPORT_RECENT_S = 6 * 3600  # don't buzz for old drives the report worker catches up on
 BACKOFF_MAX_S = 3600.0
+TIRE_CLEAR_PSI = 1.0  # a tire is only told about again after it was this far above the limit
 BATTERY_WARN_V = 0.15  # parked drain is ~0.1 V/h (C4 logs 2026-12-08): about 1.5 h of warning
 
 
@@ -282,6 +284,22 @@ class Notifier:
     body = f"Car battery {median:.2f} V. The C4 turns off at {limit:.1f} V, {when} at this rate."
     if self.push.send("problem", "Car battery getting low", body, url="/#/d/battery", tag="battery"):
       self.push.set_state("battery_warned", True)
+      return True
+    return False
+
+  def tires(self, saved) -> bool:
+    """Once per tire that falls below VERY_LOW_PSI (saved: the TirePressures param), again only after it was filled."""
+    wheels = tire_pressure.view(saved)["wheels"]
+    told = self.push.state("tires_low") or []
+    keep = [w for w in told if w in wheels and (wheels[w]["psi"] is None or wheels[w]["psi"] < tire_pressure.VERY_LOW_PSI + TIRE_CLEAR_PSI)]
+    if keep != told:
+      self.push.set_state("tires_low", keep)
+    low = [w for w, x in wheels.items() if x["level"] == "very_low"]
+    if not set(low) - set(keep):
+      return False
+    body = ", ".join(f"{w.replace('_', ' ').capitalize()} {wheels[w]['psi']:.1f} psi" for w in low) + ". Add air when you can."
+    if self.push.send("problem", "Low tire pressure", body, url="/#/x/vehicle", tag="tires"):
+      self.push.set_state("tires_low", sorted({*keep, *low}))
       return True
     return False
 

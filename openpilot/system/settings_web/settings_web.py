@@ -32,6 +32,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.sunnypilot.selfdrive.car import tire_pressure
 from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
 from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
@@ -1303,7 +1304,8 @@ def vehicle_state() -> dict:
           "selected_platform": bundle.get("platform") if isinstance(bundle, dict) else None,
           "cars": [{"name": n, "make": d.get("make", ""), "model": d.get("model", ""), "platform": d.get("platform", ""),
                     "year": d.get("year", []), "brand": d.get("brand", "")} for n, d in sorted(cars.items())],
-          "caps": APP.caps() if APP else {}, "offroad": params.get_bool("IsOffroad")}
+          "caps": APP.caps() if APP else {}, "offroad": params.get_bool("IsOffroad"),
+          "tires": tire_pressure.view(params.get(tire_pressure.PARAM)) if detected == "MAZDA_CX5_2022" else None}
 
 
 def vehicle_action(body: dict) -> tuple[bool, str]:
@@ -2380,6 +2382,7 @@ def notify_loop(stop: threading.Event):
       procs = APP.procs[1] if APP and APP.procs and time.monotonic() - APP.procs[0] < 10 else None
       dev = APP.device_stats if APP and APP.device_stats and time.monotonic() - APP.device_stats["t"] < 10 else None
       NOTIFIER.check(desc, procs, dev)
+      NOTIFIER.tires(params.get(tire_pressure.PARAM))
       NOTIFIER.installed(params.get("GitCommit") or "", params.get("GitBranch") or "")
     except Exception:
       cloudlog.exception("settings_web.notify")

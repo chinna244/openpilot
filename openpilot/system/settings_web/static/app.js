@@ -2114,13 +2114,29 @@ function modelsView(panel) {
   if (pushView(v, fns, "#/p/models")) loop();
 }
 
+// ---------- tire pressure (settings_web.vehicle_state "tires") ----------
+const CX5_TOP = `<svg class="tcar" aria-hidden="true" viewBox="0 0 100 220"><defs><linearGradient id="cxb" x1="0" x2="1"><stop offset="0" stop-color="#3c3f45"/><stop offset=".22" stop-color="#6b7078"/><stop offset=".5" stop-color="#858b94"/><stop offset=".78" stop-color="#6b7078"/><stop offset="1" stop-color="#3c3f45"/></linearGradient></defs><path d="M14 74 L4 78 Q1 80 3 85 L13 84Z M86 74 L96 78 Q99 80 97 85 L87 84Z" fill="#4c5057"/><path d="M50 3 C66 3 78 7 83 17 C87 26 88 40 87 58 L88 150 C89 176 88 196 84 207 C80 215 66 217 50 217 C34 217 20 215 16 207 C12 196 11 176 12 150 L13 58 C12 40 13 26 17 17 C22 7 34 3 50 3Z" fill="url(#cxb)" stroke="#a9afb8" stroke-width="1"/><path d="M36 5.5 Q50 3.5 64 5.5 L59 12 Q50 15 41 12Z" fill="#17171a"/><path d="M41 12 Q50 15.5 59 12 L66 6" fill="none" stroke="#d9d9de" stroke-width="1.3"/><path d="M41 12 L34 6" stroke="#d9d9de" stroke-width="1.3"/><path d="M18 20 Q22 10 34 7 L38 12 Q27 14 20 23Z M82 20 Q78 10 66 7 L62 12 Q73 14 80 23Z" fill="#eef3f7"/><path d="M34 16 Q28 36 25 58 M66 16 Q72 36 75 58 M43 18 Q40 38 39 56 M57 18 Q60 38 61 56" fill="none" stroke="#4c5057" stroke-width="1.3"/><path d="M17 66 Q50 48 83 66 L76 91 Q50 82 24 91Z" fill="#1d2228" stroke="#0c0e10"/><path d="M15 72 L22 94 L22 158 L15 176Z M85 72 L78 94 L78 158 L85 176Z" fill="#1d2228"/><path d="M14 122 H22 M78 122 H86 M15 156 H22 M78 156 H85" stroke="#6b7078" stroke-width="2.5"/><path d="M24 93 Q50 85 76 93 L77 172 Q50 178 23 172Z" fill="#757b84"/><rect x="33" y="97" width="34" height="27" rx="4" fill="#1d2228"/><path d="M26 98 V168 M74 98 V168" stroke="#2a2a2e" stroke-width="2" stroke-linecap="round"/><path d="M23 174 Q50 181 77 174 L79 181 Q50 188 21 181Z" fill="#4c5057"/><path d="M22 183 Q50 190 78 183 L82 198 Q50 205 18 198Z" fill="#1d2228"/><path d="M14 196 L18 202 L33 206 L31 211 Q19 210 16 205Z M86 196 L82 202 L67 206 L69 211 Q81 210 84 205Z" fill="#ff4a4a"/><path d="M40 210 H60" stroke="#d9d9de" stroke-width="1.5"/></svg>`;
+const TIRE_POS = [["front_left", "Front left"], ["front_right", "Front right"], ["rear_left", "Rear left"], ["rear_right", "Rear right"]];
+const TIRE_TAG = { low: "Low", very_low: "Very low" };
+function tiresCard(t) {
+  const all = TIRE_POS.map(([k]) => t.wheels[k]), bad = all.filter((x) => TIRE_TAG[x.level]), none = all.every((x) => x.psi == null);
+  const worst = bad.some((x) => x.level === "very_low") ? "very_low" : bad.length ? "low" : none || all.some((x) => x.psi == null) ? "" : "good";
+  const cell = ([k, name]) => { const x = t.wheels[k];
+    return h("div", { class: `tcell ${k.replace("_", " ")} ${x.level || ""}` }, h("div", { class: "tn" }, name), h("div", { class: "tp" }, x.psi == null ? "–" : x.psi.toFixed(1)), TIRE_TAG[x.level] ? h("div", { class: "tl" }, TIRE_TAG[x.level]) : null); };
+  const car = h("div", { class: "tcarbox" }, ...TIRE_POS.map(([k]) => h("i", { class: `twheel ${k.replace("_", " ")} ${t.wheels[k].level || ""}` })), h("div", { html: CX5_TOP }));
+  const head = none ? "No reading yet" : worst === "good" ? "All tires good" : bad.length ? `${bad.length} tire${bad.length > 1 ? "s" : ""} low` : "Some tires have no reading";
+  return h("div", { class: "card tcard" }, h("div", { class: `thead ${worst}` }, head), h("div", { class: "tgrid" }, ...TIRE_POS.map(cell), car),
+    h("div", { class: "tfoot" }, none ? "Drive to update" : "psi" + (t.t ? ` · read ${ago(new Date(t.t * 1000).toISOString())}` : "")));
+}
 // ---------- vehicle ----------
 function vehicleView() {
   const v = makeView("Vehicle", "Settings"); v.append(h("h1", {}, "Vehicle"));
-  const hero = h("div", { class: "hero" }); const carCard = h("div", { class: "card" }); const capCard = h("div", { class: "card" });
-  v.append(hero, h("div", { class: "group-title" }, "Car"), carCard, h("div", { class: "group-title" }, "What this car supports"), capCard);
-  const fns = [];
+  const hero = h("div", { class: "hero" }); const carCard = h("div", { class: "card" }); const capCard = h("div", { class: "card" }); const tires = h("div", {});
+  v.append(hero, tires, h("div", { class: "group-title" }, "Car"), carCard, h("div", { class: "group-title" }, "What this car supports"), capCard);
   let veh = null;
+  const drawTires = () => tires.replaceChildren(...(veh && veh.tires ? [h("div", { class: "group-title" }, "Tire pressure"), tiresCard(veh.tires)] : []));
+  let last = Date.now(); // new pressures every 30 s while driving
+  const fns = [tick(() => { if (document.hidden || Date.now() - last < 15000) return; last = Date.now(); if (!veh) return load(); api("/api/vehicle").then((r) => { veh = r; drawTires(); }).catch(() => {}); })];
   const load = async () => { try { veh = await api("/api/vehicle"); render(); } catch (e) { hero.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); } };
   const act = async (body) => { try { const r = await api("/api/vehicle", body); toast(ICONS.check, r.message); load(); } catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } };
   function picker() {
@@ -2143,6 +2159,7 @@ function vehicleView() {
   }
   function render() {
     const x = veh, c = x.caps || {};
+    drawTires();
     const name = x.selected || x.detected || "No car detected yet";
     hero.replaceChildren(h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff6b22,#ff9f0a)", html: ICONS.vehicle }),
       h("div", { class: "htitle" }, name), h("div", { class: "hsub" }, x.selected ? `Selected manually · ${x.selected_platform}` : x.detected ? "Detected automatically" : "Drive once to detect the car"));
@@ -2782,7 +2799,7 @@ async function swReg() { if (!("serviceWorker" in navigator) || !window.isSecure
 function notifyView() {
   const v = makeView("Notifications", "Settings"); v.append(h("h1", {}, "Notifications"));
   const body = h("div", {}); v.append(body);
-  const EV = [["update", "Update ready", "A new version is downloaded and ready to install"], ["problem", "C4 problem", "A process stopped, overheating, or storage almost full"], ["report", "Drive report", "A short summary after you park"]];
+  const EV = [["update", "Update ready", "A new version is downloaded and ready to install"], ["problem", "C4 problem", "A process stopped, overheating, storage almost full, or a tire below 30 psi"], ["report", "Drive report", "A short summary after you park"]];
   async function turnOn() {
     try {
       if ((await Notification.requestPermission()) !== "granted") { toast(ICONS.warn, "Notifications weren't allowed", true); return render(); }
@@ -2844,6 +2861,7 @@ function openLink(hash) {
   if (hash === "#/d/raceprobe") return raceProbeView();
   if (hash === "#/d/zoompilot") return zoompilotView();
   if (hash === "#/d/notify") return notifyView();
+  if (hash === "#/x/vehicle") return vehicleView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
 // a tapped notification (sw.js): its message, or the copy it leaves in the cache, since iOS can drop the message.

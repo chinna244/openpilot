@@ -592,6 +592,34 @@ class TestExtras(OpenpilotTestCase):
     monkeypatch.setattr(sw.PUSH, "wants", lambda ev: False)  # no phone wants update alerts: remembered, never announced later
     assert not n.installed("dddd111122223333", "develop") and sw.PUSH.state("running") == "dddd111122223333"
 
+  def test_low_tire_told_once_until_filled(self, monkeypatch):
+    calls, ok = [], [1]
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body, kw["url"])) or ok[0])
+    n = sw.NOTIFIER
+    tires = lambda fr, rr, rl, fl: {"psi": [fr, rr, rl, fl], "t": [1.0] * 4}  # noqa: E731
+    assert not n.tires(None) and not n.tires(tires(35.0, 30.0, 31.0, None)) and not calls  # 30.0 is not below 30
+    ok[0] = 0
+    assert not n.tires(tires(35.0, 29.9, 35.0, 35.0)) and len(calls) == 1  # no phone took it: tried again
+    ok[0] = 1
+    assert n.tires(tires(35.0, 29.9, 35.0, 35.0))
+    assert calls[-1] == ("problem", "Low tire pressure", "Rear right 29.9 psi. Add air when you can.", "/#/x/vehicle")
+    # still low, around the limit, asleep, or the app restarted: not again
+    for psi in (29.0, 30.4, 29.8, None, 29.7):
+      assert not sw.Notifier(sw.PUSH).tires(tires(35.0, psi, 35.0, 35.0))
+    assert n.tires(tires(35.0, 29.0, 35.0, 28.0)) and calls[-1][2] == "Rear right 29.0 psi, Front left 28.0 psi. Add air when you can."
+    assert not n.tires(tires(35.0, 35.0, 35.0, 28.0))  # one filled
+    assert n.tires(tires(35.0, 29.0, 35.0, 28.0)) and len(calls) == 4  # and low again
+
+  def test_vehicle_page_tires_only_on_the_car_that_is_read(self):
+    from opendbc.car.structs import car
+    self.params.put("TirePressures", {"psi": [35.4, 28.6, 31.0, 35.2], "t": [5.0] * 4}, block=True)
+    for fp, shown in (("MAZDA_CX5_2022", True), ("MAZDA_CX9_2021", False)):
+      self.params.put("CarParamsPersistent", car.CarParams.new_message(carFingerprint=fp).to_bytes(), block=True)
+      t = sw.vehicle_state()["tires"]
+      assert (t is not None) == shown
+      if shown:
+        assert t["t"] == 5.0 and t["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low"} and t["wheels"]["rear_left"]["level"] == "low"
+
   def test_battery_warning_once_per_parking(self, monkeypatch):
     calls = []
     monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append((ev, title, body)) or 1)
