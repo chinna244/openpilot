@@ -26,15 +26,15 @@ REFRESH_S = 1.0
 
 
 def tires() -> dict:
-  return tire_pressure.view(ui_state.params.get(tire_pressure.PARAM))
+  return tire_pressure.view(ui_state.params.get(tire_pressure.PARAM), ui_state.params.get(tire_pressure.ROTATION_PARAM))
 
 
 def supported() -> bool:
   return ui_state.CP is not None and ui_state.CP.carFingerprint == "MAZDA_CX5_2022"
 
 
-def wheel_name(wheel: str) -> str:
-  return tr(wheel.replace("_", " "))
+def wheel_name(wheel: str, unsure) -> str:
+  return tr(f"{wheel.partition('_')[0]}, side ?" if wheel in unsure else wheel.replace("_", " "))
 
 
 def age_text(t: float | None) -> str:
@@ -54,7 +54,7 @@ def summary(view: dict) -> str:
     return tr("drive to update")
   worst = min(read, key=read.__getitem__)
   if tire_pressure.level(read[worst]) != "good":
-    return f"{wheel_name(worst)} {read[worst]:.1f}"
+    return f"{tr(tire_pressure.name(worst, view["unsure"]))} {read[worst]:.1f}"
   return tr("all good") if len(read) == len(view["wheels"]) else tr("some have no reading")
 
 
@@ -103,14 +103,14 @@ class TiresLayoutMici(NavWidget):
       color = COLORS.get(w["level"], NO_TIRE)
       # the tire sticks out from under the car
       tire = rl.Rectangle(car_x + (4 if left else CAR_W - 16), car_y + (32 if front else CAR_H - 59), 12, 28)
-      rl.draw_rectangle_rounded(tire, 0.5, 6, color)
+      rl.draw_rectangle_rounded(tire, 0.5, 6, NO_TIRE if wheel in self._view["unsure"] else color)  # not a side nobody knows
 
       box = rl.Rectangle(r.x + MARGIN if left else r.x + r.width - MARGIN - BOX_W, r.y + (12 if front else r.height - 12 - BOX_H), BOX_W, BOX_H)
       if w["level"] in ("low", "very_low"):
         rl.draw_rectangle_rounded(box, 0.3, 10, rl.Color(color.r, color.g, color.b, 50))
         rl.draw_rectangle_rounded_lines_ex(box, 0.3, 10, 3, color)
       x, align = (box.x + 14, 0) if left else (box.x + box.width - 14, 1)
-      self._text(self._roman, wheel_name(wheel), NAME_FONT, x, box.y + 8, GREY, align)
+      self._text(self._roman, wheel_name(wheel, self._view["unsure"]), NAME_FONT, x, box.y + 8, GREY, align)
       self._text(self._bold, "–" if w["psi"] is None else f"{w['psi']:.1f}", PSI_FONT, x, box.y + 34, GREY if w["psi"] is None else color, align)
     rl.draw_texture_ex(self._car, rl.Vector2(car_x, car_y), 0.0, 1.0, rl.WHITE)
 

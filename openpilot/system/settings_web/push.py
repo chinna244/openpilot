@@ -287,9 +287,11 @@ class Notifier:
       return True
     return False
 
-  def tires(self, saved) -> bool:
-    """Once per tire that falls below VERY_LOW_PSI (saved: the TirePressures param), again only after it was filled."""
-    wheels = tire_pressure.view(saved)["wheels"]
+  def tires(self, saved, rotation=None) -> bool:
+    """Once per tire that falls below VERY_LOW_PSI (the TirePressures and TireRotation params), again only after it was
+    filled. Remembered by tire number, which stays when a rotation moves the tire."""
+    view = tire_pressure.view(saved, rotation)
+    wheels = {view["tire"][w]: x | {"name": tire_pressure.name(w, view["unsure"])} for w, x in view["wheels"].items()}
     told = self.push.state("tires_low") or []
     keep = [w for w in told if w in wheels and (wheels[w]["psi"] is None or wheels[w]["psi"] < tire_pressure.VERY_LOW_PSI + TIRE_CLEAR_PSI)]
     if keep != told:
@@ -297,7 +299,7 @@ class Notifier:
     low = [w for w, x in wheels.items() if x["level"] == "very_low"]
     if not set(low) - set(keep):
       return False
-    body = ", ".join(f"{w.replace('_', ' ').capitalize()} {wheels[w]['psi']:.1f} psi" for w in low) + ". Add air when you can."
+    body = ", ".join(f"{wheels[w]['name'].capitalize()} {wheels[w]['psi']:.1f} psi" for w in low) + ". Add air when you can."
     if self.push.send("problem", "Low tire pressure", body, url="/#/x/vehicle", tag="tires"):
       self.push.set_state("tires_low", sorted({*keep, *low}))
       return True

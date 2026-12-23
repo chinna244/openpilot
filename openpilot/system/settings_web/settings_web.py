@@ -1305,7 +1305,7 @@ def vehicle_state() -> dict:
           "cars": [{"name": n, "make": d.get("make", ""), "model": d.get("model", ""), "platform": d.get("platform", ""),
                     "year": d.get("year", []), "brand": d.get("brand", "")} for n, d in sorted(cars.items())],
           "caps": APP.caps() if APP else {}, "offroad": params.get_bool("IsOffroad"),
-          "tires": tire_pressure.view(params.get(tire_pressure.PARAM)) if detected == "MAZDA_CX5_2022" else None}
+          "tires": tire_pressure.view(params.get(tire_pressure.PARAM), params.get(tire_pressure.ROTATION_PARAM)) if detected == "MAZDA_CX5_2022" else None}
 
 
 def vehicle_action(body: dict) -> tuple[bool, str]:
@@ -2382,7 +2382,7 @@ def notify_loop(stop: threading.Event):
       procs = APP.procs[1] if APP and APP.procs and time.monotonic() - APP.procs[0] < 10 else None
       dev = APP.device_stats if APP and APP.device_stats and time.monotonic() - APP.device_stats["t"] < 10 else None
       NOTIFIER.check(desc, procs, dev)
-      NOTIFIER.tires(params.get(tire_pressure.PARAM))
+      NOTIFIER.tires(params.get(tire_pressure.PARAM), params.get(tire_pressure.ROTATION_PARAM))
       NOTIFIER.installed(params.get("GitCommit") or "", params.get("GitBranch") or "")
     except Exception:
       cloudlog.exception("settings_web.notify")

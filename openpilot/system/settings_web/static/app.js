@@ -2124,8 +2124,8 @@ function tiresCard(t) {
   const all = TIRE_POS.map(([k]) => t.wheels[k]), bad = all.filter((x) => TIRE_TAG[x.level]), none = all.every((x) => x.psi == null);
   const worst = bad.some((x) => x.level === "very_low") ? "very_low" : bad.length ? "low" : none || all.some((x) => x.psi == null) ? "" : "good";
   const cell = ([k, name]) => { const x = t.wheels[k];
-    return h("div", { class: `tcell ${k.replace("_", " ")} ${x.level || ""}` }, h("div", { class: "tn" }, name), h("div", { class: "tp" }, x.psi == null ? "–" : x.psi.toFixed(1)), TIRE_TAG[x.level] ? h("div", { class: "tl" }, TIRE_TAG[x.level]) : null); };
-  const car = h("div", { class: "tcarbox" }, ...TIRE_POS.map(([k]) => h("i", { class: `twheel ${k.replace("_", " ")} ${t.wheels[k].level || ""}` })), h("div", { html: CX5_TOP }));
+    return h("div", { class: `tcell ${k.replace("_", " ")} ${x.level || ""}` }, h("div", { class: "tn" }, t.unsure.includes(k) ? `${k.startsWith("front") ? "Front" : "Rear"}, side unknown` : name), h("div", { class: "tp" }, x.psi == null ? "–" : x.psi.toFixed(1)), TIRE_TAG[x.level] ? h("div", { class: "tl" }, TIRE_TAG[x.level]) : null); };
+  const car = h("div", { class: "tcarbox" }, ...TIRE_POS.map(([k]) => h("i", { class: `twheel ${k.replace("_", " ")} ${t.unsure.includes(k) ? "" : t.wheels[k].level || ""}` })), h("div", { html: CX5_TOP }));
   const head = none ? "No reading yet" : worst === "good" ? "All tires good" : bad.length ? `${bad.length} tire${bad.length > 1 ? "s" : ""} low` : "Some tires have no reading";
   return h("div", { class: "card tcard" }, h("div", { class: `thead ${worst}` }, head), h("div", { class: "tgrid" }, ...TIRE_POS.map(cell), car),
     h("div", { class: "tfoot" }, none ? "Drive to update" : "psi" + (t.t ? ` · read ${ago(new Date(t.t * 1000).toISOString())}` : "")));

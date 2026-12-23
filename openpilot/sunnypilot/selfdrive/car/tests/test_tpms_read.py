@@ -54,9 +54,10 @@ class Drive:
 def test_four_pressures_every_period():
   d = Drive(lambda did: [ok(did, 0xB0 + (did & 0xF))]).run(T.PERIOD_S * 3 - 1)
   assert d.psi == [[36.0, 36.2, 36.4, 36.6]] * 3
-  assert [m.dat.hex() for _, m in d.sent] == ["03222a0500000000", "03222a0600000000", "03222a0700000000", "03222a0800000000"] * 3
+  assert [m.dat.hex() for _, m in d.sent] == [f"03222a{x}00000000" for x in ("05", "06", "07", "08", "0a", "0b", "0c", "0d")] * 3
   starts = [t for t, m in d.sent if m.dat[3] == 5]
   assert starts[0] - 1000.0 < 0.1
+  assert [e["celsius"] for e in d.events] == [[136, 137, 138, 139]] * 3
   assert all(b - a == pytest.approx(T.PERIOD_S, abs=2 * DT) for a, b in itertools.pairwise(starts))
 
 
@@ -117,15 +118,15 @@ def test_never_raises(monkeypatch, name):
   assert not d.poller.active and len(d.sent) <= 1
 
 
-def test_fuzz_only_the_four_reads_and_one_at_a_time():
+def test_fuzz_only_the_eight_reads_and_one_at_a_time():
   rng = random.Random(0)
-  allowed = {T.request(did) for did in T.DIDS}
+  allowed = {T.request(did) for did in T.DIDS + T.TEMP_DIDS}
   for _ in range(60):
     def answer(did):
       return [bytes(rng.choice([rng.randrange(256), 0x62, 0x7F, 0x22, 0x2A, did & 0xFF, 3, 4]) for _ in range(rng.randrange(9)))
               if rng.random() < 0.5 else ok(did, rng.randrange(256)) for _ in range(rng.randrange(4))]
     d = Drive(answer, delay=rng.uniform(0, 1.0)).run(T.PERIOD_S * 3)
-    assert {m for _, m in d.sent} <= allowed and len(d.sent) <= 4 * 3
+    assert {m for _, m in d.sent} <= allowed and len(d.sent) <= 8 * 3
     assert all(len(p) <= 4 and all(x is None or 0 <= x <= 51 for x in p) for p in d.psi)
 
 
@@ -134,7 +135,7 @@ def test_panda_lets_every_request_out_in_the_car_mode():
   for model, param in ((CarParams.SafetyModel.elm327, 1), (CarParams.SafetyModel.mazda, 0)):
     safety.set_safety_hooks(model, param)
     safety.init_tests()
-    for m in map(T.request, T.DIDS):
+    for m in map(T.request, T.DIDS + T.TEMP_DIDS):
       assert safety.safety_tx_hook(libsafety_py.make_CANPacket(m.address, m.src, m.dat))
 
 
@@ -167,7 +168,7 @@ def test_card_polls_with_its_other_frames(monkeypatch, replay):
     sock = messaging.sub_sock('sendcan', timeout=1)
     events, reads, steers, answer = [], [], 0, []
     monkeypatch.setattr(T.cloudlog, "event", lambda name, **kw: events.append(kw["psi"]))
-    for _ in range(60):
+    for _ in range(90):
       pm.send('can', can_list_to_can_capnp([(0x9F, b"\x00" * 8, 0), *answer]))
       answer = []
       for service in ('carControl', 'carControlSP'):
@@ -185,9 +186,26 @@ def test_card_polls_with_its_other_frames(monkeypatch, replay):
             assert src == 0 and len(frames) > 1
             answer.append((T.RX_ADDR, ok(dat[2] << 8 | dat[3], 0xB4), 0))
     assert steers > 20
-    assert reads == ([] if replay else [T.request(did).dat for did in T.DIDS])
+    assert reads == ([] if replay else [T.request(did).dat for did in T.DIDS + T.TEMP_DIDS])
     assert events == ([] if replay else [[35.8] * 4])
     assert "REPLAY" in os.environ or not replay
+
+
+@pytest.mark.parametrize("temp_answer", [lambda did: [], lambda did: [bytes([3, 0x7F, 0x22, 0x31, 0, 0, 0, 0])]])
+def test_a_cluster_without_temperatures_still_gives_every_pressure(temp_answer):
+  saved = []
+  d = Drive(lambda did: [ok(did, 0xB0)] if did in T.DIDS else temp_answer(did), save=saved.append).run(T.PERIOD_S * 8 - 1)
+  assert d.psi == [[35.0] * 4] * 8 == saved and d.events[-1]["active"]
+  assert not {m.dat[3] for t, m in d.sent if t > 1000.0 + T.PERIOD_S * T.MAX_MISSES} & {x & 0xFF for x in T.TEMP_DIDS}
+
+
+def test_temperatures_alone_do_not_keep_the_reads_going():
+  d = Drive(lambda did: [ok(did, 80)] if did in T.TEMP_DIDS else [bytes([3, 0x7F, 0x22, 0x31, 0, 0, 0, 0])]).run(T.PERIOD_S * 10)
+  assert len(d.events) == T.MAX_MISSES and not d.poller.active
+
+
+def test_celsius():
+  assert [T.to_celsius(r) for r in (("raw", 75), ("raw", 45), ("raw", 0), ("raw", 0xFF), ("refused", 0x31), None)] == [25, -5, None, None, None, None]
 
 
 def saved_by(answer, seconds):
@@ -239,6 +257,21 @@ class TestTirePressure:
   def test_unknown_time(self, t):
     v = TP.view({"psi": [35.0] * 4, "t": t})
     assert v["t"] is None and all(x["psi"] == 35.0 for x in v["wheels"].values())
+
+  @pytest.mark.parametrize("rotation", [None, {}, "x", {"order": None}, {"order": ["front_left"] * 4}, {"order": [1, 2, 3, 4]}, {"order": ["front_left"]},
+                                        {"order": ["front", "front_left", "rear", "rear"]}, {"order": ["front_left", "front_right", "rear", "x"]},
+                                        {"order": ["front_x", "front_right", "rear", "rear"]}, {"order": [[], {}, 1, None]}])
+  def test_an_unusable_order_is_the_first_one(self, rotation):
+    assert TP.order(rotation) == TP.WHEELS
+
+  def test_view_after_a_rotation(self):
+    saved = {"psi": [31.0, 32.0, 33.0, 34.0], "t": [1.0] * 4}
+    v = TP.view(saved, {"order": ["rear_right", "front_left", "front_right", "rear_left"]})
+    assert {w: x["psi"] for w, x in v["wheels"].items()} == {"rear_right": 31.0, "front_left": 32.0, "front_right": 33.0, "rear_left": 34.0}
+    assert v["unsure"] == [] and v["tire"] == {"rear_right": 1, "front_left": 2, "front_right": 3, "rear_left": 4}
+    v = TP.view(saved, {"order": ["rear", "front_left", "front_right", "rear"]})
+    assert v["unsure"] == ["rear_left", "rear_right"] and set(v["wheels"]) == set(TP.WHEELS)
+    assert TP.name("rear_left", v["unsure"]) == "one rear tire" and TP.name("front_left", v["unsure"]) == "front left"
 
   def test_fuzz_a_tire_shows_its_last_real_reading_and_never_looks_newer(self):
     rng = random.Random(0)

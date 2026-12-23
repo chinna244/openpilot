@@ -610,6 +610,26 @@ class TestExtras(OpenpilotTestCase):
     assert not n.tires(tires(35.0, 35.0, 35.0, 28.0))  # one filled
     assert n.tires(tires(35.0, 29.0, 35.0, 28.0)) and len(calls) == 4  # and low again
 
+  def test_low_tire_after_a_rotation(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: calls.append(body) or 1)
+    low = {"psi": [35.0, 28.6, 35.0, 35.0], "t": [1.0] * 4}
+    sides_open = {"order": ["rear", "front", "front", "rear"]}
+    assert sw.NOTIFIER.tires(low, sides_open) and calls == ["One front tire 28.6 psi. Add air when you can."]
+    # the same tire gets its name back: not told again, another one is
+    named = {"order": ["rear_right", "front_right", "front_left", "rear_left"]}
+    assert not sw.NOTIFIER.tires(low, named)
+    assert sw.NOTIFIER.tires({"psi": [35.0, 28.6, 28.0, 35.0], "t": [1.0] * 4}, named) and calls[-1].startswith("Front right 28.6 psi, Front left 28.0")
+
+  def test_vehicle_page_follows_a_rotation(self):
+    from opendbc.car.structs import car
+    self.params.put("TirePressures", {"psi": [35.4, 28.6, 31.0, 35.2], "t": [5.0] * 4}, block=True)
+    self.params.put("TireRotation", {"order": ["rear", "front_left", "front_right", "rear"]}, block=True)
+    self.params.put("CarParamsPersistent", car.CarParams.new_message(carFingerprint="MAZDA_CX5_2022").to_bytes(), block=True)
+    t = sw.vehicle_state()["tires"]
+    self.params.remove("TireRotation")
+    assert t["wheels"]["front_left"]["psi"] == 28.6 and t["unsure"] == ["rear_left", "rear_right"]
+
   def test_vehicle_page_tires_only_on_the_car_that_is_read(self):
     from opendbc.car.structs import car
     self.params.put("TirePressures", {"psi": [35.4, 28.6, 31.0, 35.2], "t": [5.0] * 4}, block=True)

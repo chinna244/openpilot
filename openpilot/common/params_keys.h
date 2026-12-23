@@ -159,6 +159,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SshEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TermsVersion", {PERSISTENT, STRING}},
     {"TirePressures", {PERSISTENT, JSON}},  // the car's last readings (sunnypilot/selfdrive/car/tire_pressure.py)
+    {"TireRotation", {PERSISTENT, JSON}},  // which wheel each tire is on (sunnypilot/selfdrive/car/tire_rotation.py)
     {"TorqueBar", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ConfidenceBall", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TrainingVersion", {PERSISTENT, STRING}},

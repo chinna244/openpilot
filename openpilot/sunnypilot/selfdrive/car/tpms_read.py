@@ -1,13 +1,14 @@
 """
 The four tire pressures from the Mazda instrument cluster while driving (UDS 0x22, 0x720 -> 0x728): logged, and saved for the
-C4 screen and the phone app (tire_pressure.py).
+C4 screen and the phone app (tire_pressure.py). The tire temperatures are only logged, for tire_rotation.py.
 
-The cluster has them but does not broadcast them. Every PERIOD_S card sends one read per tire along with its other
+The cluster has them but does not broadcast them. Every PERIOD_S card sends its reads, one at a time, along with its other
 frames and picks the answer up from the CAN it reads anyway, so nothing waits for the cluster. The panda lets out these
-four exact requests and nothing else to the cluster (mazda_tpms_tx in opendbc's mazda_fork.h).
+eight exact requests and nothing else to the cluster (mazda_tpms_tx in opendbc's mazda_fork.h).
 
 Seen on a 2025 CX-5: each request answered with one byte within 0.02 s, 0 until the car has rolled (sensors asleep).
-KPA_PER_COUNT and 0xFF for "no reading" are from other Mazdas. tire_pressure.WHEELS has the order.
+KPA_PER_COUNT, 0xFF for "no reading" and the temperature reads are from other Mazdas; a cluster without temperatures is
+soon only asked for the pressures. tire_pressure.WHEELS has the order.
 """
 from collections.abc import Callable
 
@@ -17,6 +18,7 @@ from openpilot.common.swaglog import cloudlog
 
 TX_ADDR, RX_ADDR, BUS = 0x720, 0x728, 0
 DIDS = (0x2A05, 0x2A06, 0x2A07, 0x2A08)
+TEMP_DIDS = (0x2A0A, 0x2A0B, 0x2A0C, 0x2A0D)  # same tires, same order
 KPA_PER_COUNT = 1.373
 KPA_PER_PSI = 6.894757
 NO_READING = 0xFF
@@ -36,6 +38,10 @@ def to_psi(reply: tuple[str, int] | None) -> float | None:
   return round(reply[1] * KPA_PER_COUNT / KPA_PER_PSI, 1)
 
 
+def to_celsius(reply: tuple[str, int] | None) -> int | None:
+  return reply[1] - 50 if reply is not None and reply[0] == "raw" and reply[1] not in (0, NO_READING) else None
+
+
 def parse_reply(dat: bytes, did: int) -> tuple[str, int] | None:
   """("raw", count), ("refused", NRC), or None when the frame is not the final answer to this DID."""
   if len(dat) >= 5 and dat[0] == 4 and dat[1] == 0x62 and (dat[2] << 8 | dat[3]) == did:
@@ -50,7 +56,9 @@ class TpmsPoller:
 
   def __init__(self, car_fingerprint: str, replay: bool = False, save: Callable[[list[float | None]], None] | None = None):
     self.active = car_fingerprint == CAR.MAZDA_CX5_2022 and not replay
-    self.replies: list[tuple[str, int] | None] = []  # this round's, in DIDS order
+    self.replies: list[tuple[str, int] | None] = []  # this round's, in dids order
+    self.dids = DIDS + TEMP_DIDS
+    self.temp_misses = 0
     self.sent_t: float | None = None                 # when the request in flight went out
     self.next_t = 0.0                                # when the next round starts
     self.misses = 0
@@ -63,7 +71,7 @@ class TpmsPoller:
       for _, frames in can_list:
         for addr, dat, src in frames:
           if addr == RX_ADDR and src == BUS and self.sent_t is not None:
-            reply = parse_reply(dat, DIDS[len(self.replies)])
+            reply = parse_reply(dat, self.dids[len(self.replies)])
             if reply is not None:
               self._answered(reply)
     except Exception:
@@ -77,14 +85,14 @@ class TpmsPoller:
         if now - self.sent_t < REPLY_S:
           return []
         self._answered(None)
-      if len(self.replies) == len(DIDS) or None in self.replies:  # a silent cluster is not asked for the other tires
+      if len(self.replies) == len(self.dids) or None in self.replies:  # a silent cluster is not asked for the other tires
         self._round_done()
       if not self.active or (not self.replies and now < self.next_t):
         return []
       if not self.replies:
         self.next_t = now + PERIOD_S
       self.sent_t = now
-      return [request(DIDS[len(self.replies)])]
+      return [request(self.dids[len(self.replies)])]
     except Exception:
       self._fail()
       return []
@@ -94,10 +102,15 @@ class TpmsPoller:
     self.sent_t = None
 
   def _round_done(self) -> None:
-    psi = [to_psi(r) for r in self.replies]
-    self.misses = 0 if any(r is not None and r[0] == "raw" for r in self.replies) else self.misses + 1
+    pressures, temps = self.replies[:len(DIDS)], self.replies[len(DIDS):]
+    psi = [to_psi(r) for r in pressures]
+    self.misses = 0 if any(r is not None and r[0] == "raw" for r in pressures) else self.misses + 1
+    if temps:
+      self.temp_misses = 0 if any(r is not None and r[0] == "raw" for r in temps) else self.temp_misses + 1
+      if self.temp_misses >= MAX_MISSES:
+        self.dids = DIDS
     self.active = self.misses < MAX_MISSES
-    cloudlog.event("tpms_read", psi=psi, replies=self.replies, active=self.active)
+    cloudlog.event("tpms_read", psi=psi, celsius=[to_celsius(r) for r in temps], replies=self.replies, active=self.active)
     self.replies = []
     if self.save is not None and any(psi):  # nothing new when all are asleep
       self.save([p or None for p in psi] + [None] * (len(DIDS) - len(psi)))

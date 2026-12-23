@@ -43,6 +43,22 @@ def test_page_shows_the_number_at_its_wheel(params, monkeypatch):
   assert drawn["28.6"] == (True, False, COLORS["very_low"]) and drawn["35.2"] == (True, True, COLORS["good"])
 
 
+def test_page_with_a_side_not_known(params, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import tires
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tires import COLORS, NO_TIRE, TiresBigButton, TiresLayoutMici
+  save(params, [31.0, 34.0, 33.0, 28.6])
+  params.put("TireRotation", {"order": ["rear", "front_right", "front_left", "rear"]}, block=True)
+  assert TiresBigButton().value == "one rear tire 28.6"
+  page, drawn, wheels = TiresLayoutMici(), [], []
+  rounded = tires.rl.draw_rectangle_rounded
+  monkeypatch.setattr(tires.rl, "draw_rectangle_rounded", lambda r, a, b, color: (wheels.append(color) if r.width == 12 else None, rounded(r, a, b, color)))
+  monkeypatch.setattr(page, "_text", lambda font, text, *a: drawn.append(text))
+  helpers.render(page, 536, 240)
+  params.remove("TireRotation")
+  assert wheels.count(NO_TIRE) == 2 and wheels.count(COLORS["good"]) == 2  # no low wheel on a side nobody knows
+  assert drawn.count("rear, side ?") == 2 and "front right" in drawn and "rear left" not in drawn
+
+
 def test_page_follows_new_readings(params, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts import tires
   save(params, GOOD)
