@@ -25,7 +25,7 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
-from openpilot.sunnypilot.selfdrive.car.tpms_read import read_tpms
+from openpilot.sunnypilot.selfdrive.car.tpms_read import TpmsPoller
 
 REPLAY = "REPLAY" in os.environ
 
@@ -118,11 +118,6 @@ class Car:
       self.CP = self.CI.CP
       self.CP_SP = self.CI.CP_SP
 
-      # tire pressures, once, before pandad leaves ELM327 for the car's safety mode. Not in process replay, which sets
-      # REPLAY after this module is imported: read it here
-      if "REPLAY" not in os.environ:
-        read_tpms(*self.can_callbacks, self.CP.carFingerprint)
-
       # continue onto next fingerprinting step in pandad
       self.params.put_bool("FirmwareQueryDone", True, block=True)
     else:
@@ -185,6 +180,8 @@ class Car:
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
     self.card_ext = CardExt(self.CP, self.CP_SP, self.params, self.sm, self.v_cruise_helper, self.CI)
+    # process replay sets REPLAY after this module is imported: read it here
+    self.tpms = TpmsPoller(self.CP.carFingerprint, replay="REPLAY" in os.environ)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -197,6 +194,7 @@ class Car:
 
     can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
     can_list = can_capnp_to_list(can_strs)
+    self.tpms.recv(can_list)
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
@@ -286,6 +284,7 @@ class Car:
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
       self.last_actuators_output, can_sends = self.CI.apply(CC, self.card_ext.controls_update(CS, CC, convert_carControlSP(CC_SP)), now_nanos)
+      can_sends = [*can_sends, *self.tpms.send(now_nanos * 1e-9)]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
