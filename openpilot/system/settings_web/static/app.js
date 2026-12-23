@@ -22,7 +22,7 @@ const ICONS = {
   display: P('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
   visuals: P('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
   toggles: P('<rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>'),
-  device: P('<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/>'),
+  device: '<img src="/icon.png" alt="">', // the app's own icon
   software: P('<path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'),
   developer: P('<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
   models: P('<path d="M12 2 3 7l9 5 9-5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>'),
@@ -777,7 +777,9 @@ function settingsTab() {
   const v = rootView("Settings");
   const fns = [];
   const card = h("div", { class: "card" });
-  { const vr = h("button", { class: "row tap withicon" }, h("span", { class: "ico", style: `background:${PANEL_COLORS.vehicle}`, html: ICONS.vehicle }),
+  { const vi = h("span", { class: "ico" }); let was = null;
+    fns.push(() => { const cx5 = !!state.caps.mazda_cx5_2022; if (cx5 === was) return; was = cx5; vi.classList.toggle("cx5", cx5); vi.style.background = cx5 ? "none" : PANEL_COLORS.vehicle; vi.innerHTML = cx5 ? CX5_FRONT : ICONS.vehicle; }); // same icon as the Vehicle page
+    const vr = h("button", { class: "row tap withicon" }, vi,
       h("div", { class: "body" }, h("div", { class: "title" }, "Vehicle")), h("span", { class: "chev", html: CHEV }));
     vr.addEventListener("click", vehicleView); card.append(vr); }
   const panels = [...schema.panels].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
