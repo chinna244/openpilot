@@ -158,6 +158,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SnoozeUpdate", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"SshEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TermsVersion", {PERSISTENT, STRING}},
+    {"TripFuel", {PERSISTENT, JSON}},  // fuel used and tank level of the last drives (sunnypilot/selfdrive/car/trip_fuel.py)
     {"TirePressures", {PERSISTENT, JSON}},  // the car's last readings (sunnypilot/selfdrive/car/tire_pressure.py)
     {"TireRotation", {PERSISTENT, JSON}},  // which wheel each tire is on (sunnypilot/selfdrive/car/tire_rotation.py)
     {"TorqueBar", {PERSISTENT | BACKUP, BOOL, "0"}},

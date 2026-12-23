@@ -32,12 +32,13 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.sunnypilot.selfdrive.car import tire_pressure
+from openpilot.sunnypilot.selfdrive.car import tire_pressure, trip_fuel
 from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
 from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.battery import BatteryLog
 from openpilot.system.settings_web.push import Notifier, Push
+from openpilot.system.settings_web.vehicle_live import VehicleLive
 
 PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -1308,6 +1309,13 @@ def vehicle_state() -> dict:
           "tires": tire_pressure.view(params.get(tire_pressure.PARAM), params.get(tire_pressure.ROTATION_PARAM)) if detected == "MAZDA_CX5_2022" else None}
 
 
+VEHICLE_LIVE = VehicleLive()
+
+
+def vehicle_live_state() -> dict:
+  return {**VEHICLE_LIVE.read(), "last": trip_fuel.last(params.get(trip_fuel.PARAM))}
+
+
 def vehicle_action(body: dict) -> tuple[bool, str]:
   if APP and APP.engaged():
     return False, "Disengage first"
@@ -2467,6 +2475,10 @@ def shutdown_notice_loop(stop: threading.Event):
       cloudlog.exception("settings_web.shutdown_notice")
 
 
+def _trip_fuel(route: str) -> dict | None:
+  return trip_fuel.view(params.get(trip_fuel.PARAM), route)
+
+
 def _report_ready(rep: dict):
   if PUSH.has_subs():
     NOTIFIER.report_ready(rep)
@@ -2616,6 +2628,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, network_state(today_only=q.get("usage", [""])[0] == "today"))
       if path == "/api/vehicle":
         return self._json(HTTPStatus.OK, vehicle_state())
+      if path == "/api/vehicle/live":
+        return self._json(HTTPStatus.OK, vehicle_live_state())
       if path == "/api/models":
         return self._json(HTTPStatus.OK, models_state())
       if path == "/api/cardmaps":
@@ -2912,7 +2926,7 @@ def main():
   threading.Thread(target=shutdown_notice_loop, args=(stop,), daemon=True, name="shutdown_notice").start()
   BATTERY = BatteryLog()
   threading.Thread(target=battery_loop, args=(stop,), daemon=True, name="battery").start()
-  threading.Thread(target=drive_report.loop, args=(stop, scan_drives, parked, Paths.log_root, _report_ready), daemon=True, name="report").start()
+  threading.Thread(target=drive_report.loop, args=(stop, scan_drives, parked, Paths.log_root, _report_ready, _trip_fuel), daemon=True, name="report").start()
   threading.Thread(target=address_publisher, args=(stop,), daemon=True, name="address").start()
   threading.Thread(target=APP.watch_controls, args=(stop,), daemon=True, name="controls").start()
   USAGE = UsageMeter()

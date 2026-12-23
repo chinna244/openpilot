@@ -356,7 +356,9 @@ class TestExtras(OpenpilotTestCase):
     self._qlog(os.path.join(root, f"{route}--1", "qlog.zst"), steps[300:])
     os.makedirs(os.path.join(root, f"{route}--2"))  # no qlog (yet)
     drives = [{"route": route, "recording": False, "start": 1000.0, "end": 1060.0}]
-    rep = drive_report.make_next(drives, root, lambda: True)
+    fuel = {"gallons": 1.05, "mpg": 24, "start": 48, "end": 40}
+    rep = drive_report.make_next(drives, root, lambda: True, {route: fuel}.get)
+    assert rep["fuel"] == fuel and drive_report.full(route)["fuel"] == fuel
     assert rep and rep["segments"] == 3 and rep["missing"] == 1
     assert 59 <= rep["duration_s"] <= 60 and rep["miles"] == round(20 * 59.9 / 1609.34, 1)
     assert 57 <= rep["engaged_pct"] <= 59  # 35 of 60 s
@@ -549,6 +551,22 @@ class TestExtras(OpenpilotTestCase):
     assert not n.report_ready({"route": "r", "end": time.time() - 7 * 3600})  # noqa: TID251 - old drive: no buzz
     assert n.report_ready({"route": "r", "end": time.time(), "miles": 3.2, "engaged_pct": 80, "disengagements": [{}], "hard_brakes": []})  # noqa: TID251
     assert calls[-1] == ("report", "Drive report")
+
+  def test_report_notification_text(self, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: bodies.append(body) or 1)
+    rep = {"route": "r", "end": time.time(), "miles": 25.4, "duration_s": 1975, "engaged_pct": 80, "disengagements": [{}]}  # noqa: TID251
+    for fuel in ({"gallons": 1.05, "mpg": 24, "start": 48, "end": 40}, {"gallons": 0.01, "mpg": None, "start": 48, "end": 40}, None):
+      sw.NOTIFIER.report_ready({**rep, "fuel": fuel})
+    sw.NOTIFIER.report_ready({**rep, "duration_s": 3900})  # a report from before the fuel numbers
+    assert bodies == ["25.4 mi · 33 min · 24 mpg · fuel 40% · openpilot 80% · 1 disengagement",
+                      "25.4 mi · 33 min · fuel 40% · openpilot 80% · 1 disengagement",
+                      "25.4 mi · 33 min · openpilot 80% · 1 disengagement",
+                      "25.4 mi · 1 h 5 min · openpilot 80% · 1 disengagement"]
+
+  def test_trip_fuel_read_for_the_report(self):
+    self.params.put("TripFuel", {"r": {"counts": 15959, "m": 40877, "start": 47.5, "end": 39.5}}, block=True)
+    assert sw._trip_fuel("r") == {"gallons": 1.05, "mpg": 24, "start": 48, "end": 40} and sw._trip_fuel("other") is None
 
   def test_shutdown_notice_pushed_once_then_acked(self, monkeypatch):
     calls = []

@@ -218,6 +218,11 @@ class Push:
       self._save()
 
 
+def _duration(s: float) -> str:  # like the app's fmtDur
+  m = round(s / 60)
+  return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min"
+
+
 class Notifier:
   """Turns C4 state into notifications, each sent once (or at most every so often)."""
 
@@ -310,7 +315,13 @@ class Notifier:
     if time.time() - end > REPORT_RECENT_S:  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
       return False
     n = len(rep.get("disengagements") or [])
-    body = f"{rep.get('miles', 0)} mi · openpilot {rep.get('engaged_pct', 0)}% · {n} disengagement{'s' if n != 1 else ''}"
+    fuel = rep.get("fuel") or {}
+    parts = [f"{rep.get('miles', 0)} mi", _duration(rep.get("duration_s") or 0)]
+    if fuel.get("mpg") is not None:
+      parts.append(f"{fuel['mpg']} mpg")
+    if fuel.get("end") is not None:
+      parts.append(f"fuel {fuel['end']}%")
+    body = " · ".join([*parts, f"openpilot {rep.get('engaged_pct', 0)}%", f"{n} disengagement{'s' if n != 1 else ''}"])
     hb = len(rep.get("hard_brakes") or [])
     if hb:
       body += f" · {hb} hard brake{'s' if hb != 1 else ''}"

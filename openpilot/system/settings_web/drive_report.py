@@ -223,8 +223,8 @@ _read_fails: dict[str, int] = {}
 _complete: set[str] = set()  # routes whose saved report already has everything
 
 
-def make_next(drives: list[dict], log_root: str, keep_going) -> dict | None:
-  """Builds the newest finished drive without a report. Returns it (or None when nothing was done)."""
+def make_next(drives: list[dict], log_root: str, keep_going, fuel_fn=lambda route: None) -> dict | None:
+  """Builds the newest finished drive without a report. Returns it (or None when nothing was done). fuel_fn: trip_fuel.view of a route."""
   for d in drives[:NEWEST_ROUTES]:
     route = d["route"]
     have = os.path.exists(storage.path(report_file(route)))
@@ -249,6 +249,7 @@ def make_next(drives: list[dict], log_root: str, keep_going) -> dict | None:
       storage.save_json(report_file(route), {**old, "path": rep.get("path") or []})
       return None
     rep["start"], rep["end"] = d.get("start"), d.get("end")
+    rep["fuel"] = fuel_fn(route)
     storage.save_json(report_file(route), rep)
     return rep
   return None
@@ -277,7 +278,7 @@ def prune(log_root: str) -> int:
   return n
 
 
-def loop(stop: threading.Event, drives_fn, parked_fn, log_root_fn, on_ready) -> None:
+def loop(stop: threading.Event, drives_fn, parked_fn, log_root_fn, on_ready, fuel_fn=lambda route: None) -> None:
   try:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)  # this thread only: lowest CPU priority
   except (OSError, AttributeError):
@@ -290,7 +291,7 @@ def loop(stop: threading.Event, drives_fn, parked_fn, log_root_fn, on_ready) -> 
       if time.monotonic() - pruned > PRUNE_S:
         pruned = time.monotonic()
         prune(log_root_fn())
-      rep = make_next(drives_fn(), log_root_fn(), lambda: parked_fn() and not stop.is_set())
+      rep = make_next(drives_fn(), log_root_fn(), lambda: parked_fn() and not stop.is_set(), fuel_fn)
       if rep and not rep.get("error"):
         on_ready(rep)
     except Exception:

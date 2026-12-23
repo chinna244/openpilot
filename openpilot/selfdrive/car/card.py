@@ -26,7 +26,9 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces, tire_pressure
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
+from openpilot.sunnypilot.selfdrive.car.engine_temps import EngineTempsPoller
 from openpilot.sunnypilot.selfdrive.car.tpms_read import TpmsPoller
+from openpilot.sunnypilot.selfdrive.car.trip_fuel import TripFuel
 
 REPLAY = "REPLAY" in os.environ
 
@@ -184,6 +186,9 @@ class Car:
     # process replay sets REPLAY after this module is imported: read it here
     self.tires = self.params.get(tire_pressure.PARAM)
     self.tpms = TpmsPoller(self.CP.carFingerprint, replay="REPLAY" in os.environ, save=self.save_tire_pressures)
+    self.engine_temps = EngineTempsPoller(self.CP.carFingerprint, replay="REPLAY" in os.environ)
+    # its own Params: it saves on the params thread, and non-blocking puts on one handle are not safe from two threads
+    self.trip_fuel = TripFuel(self.CP.carFingerprint, Params(), replay="REPLAY" in os.environ)
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -197,6 +202,8 @@ class Car:
     can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
     can_list = can_capnp_to_list(can_strs)
     self.tpms.recv(can_list)
+    self.engine_temps.recv(can_list)
+    self.trip_fuel.recv(can_list)
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
@@ -286,7 +293,7 @@ class Car:
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
       self.last_actuators_output, can_sends = self.CI.apply(CC, self.card_ext.controls_update(CS, CC, convert_carControlSP(CC_SP)), now_nanos)
-      can_sends = [*can_sends, *self.tpms.send(now_nanos * 1e-9)]
+      can_sends = [*can_sends, *self.tpms.send(now_nanos * 1e-9), *self.engine_temps.send(now_nanos * 1e-9)]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
@@ -318,6 +325,7 @@ class Car:
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
       self.card_ext.update_params()
+      self.trip_fuel.save()
 
       time.sleep(0.1)
 
