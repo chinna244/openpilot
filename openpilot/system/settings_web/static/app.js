@@ -2149,22 +2149,128 @@ function tiresCard(t, act) {
 }
 // ---------- vehicle ----------
 const CX5_FRONT = `<svg aria-hidden="true" viewBox="0 0 180 180"><defs><linearGradient id="cxf-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f1f1f"/><stop offset="1" stop-color="#0f0f0f"/></linearGradient><linearGradient id="cxf-m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c3c9d0"/><stop offset=".3" stop-color="#8f969e"/><stop offset=".42" stop-color="#a7aeb6"/><stop offset=".7" stop-color="#6d747c"/><stop offset="1" stop-color="#4a5057"/></linearGradient><linearGradient id="cxf-w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d3b4c"/><stop offset="1" stop-color="#0b1119"/></linearGradient><linearGradient id="cxf-c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfd6de"/></linearGradient><pattern id="cxf-n" width="5" height="4" patternUnits="userSpaceOnUse"><rect width="5" height="4" fill="#07090c"/><path d="M.8 1.300H2.300M3.300 3.300H4.800" stroke="#39414b" stroke-width=".9"/></pattern></defs><rect width="180" height="180" rx="40" fill="url(#cxf-g)"/><g transform="translate(90 90) scale(1.330) translate(-90 -95)"><rect x="35" y="122" width="20" height="21" rx="5" fill="#30353b"/><path d="M47 70 36 68Q30 67 29.500 72 29.500 77 35 77L46 77Z" fill="#8a9199"/><g transform="translate(180 0) scale(-1 1)"><rect x="35" y="122" width="20" height="21" rx="5" fill="#30353b"/><path d="M47 70 36 68Q30 67 29.500 72 29.500 77 35 77L46 77Z" fill="#8a9199"/></g><path d="M90 44L66 44Q59 44 56 50L45 73Q35 78 33 88Q31 96 31 106L31 126Q31 133 38 133L90 133L142 133Q149 133 149 126L149 106Q149 96 147 88Q145 78 135 73L124 50Q121 44 114 44L90 44Z" fill="url(#cxf-m)"/><path d="M90 50L68 50Q64 50 62 54L53.5 73Q72 70.5 90 70.5Q108 70.5 126.5 73L118 54Q116 50 112 50L90 50Z" fill="url(#cxf-w)"/><path d="M69 51.500H82L70 70.800 56 72.200Z" fill="#fff" opacity=".09"/><path d="M58 76Q66 81 67 87" fill="none" stroke="#565d65" stroke-width="1.600" stroke-linecap="round"/><path d="M45.500 74.500Q68 72.200 90 72.200" fill="none" stroke="#dfe4e9" stroke-width="1.200"/><g transform="translate(180 0) scale(-1 1)"><path d="M58 76Q66 81 67 87" fill="none" stroke="#565d65" stroke-width="1.600" stroke-linecap="round"/><path d="M45.500 74.500Q68 72.200 90 72.200" fill="none" stroke="#dfe4e9" stroke-width="1.200"/></g><path d="M90 89L64 89Q61 89 62 93L65 107Q67 115 75 117L90 119L105 117Q113 115 115 107L118 93Q119 89 116 89L90 89Z" fill="url(#cxf-n)"/><path d="M35.500 86.500Q48 87.500 60 91.500L61.500 98.500Q48 99.500 38 95.500 34.500 91.500 35.500 86.500Z" fill="#0a0e13"/><path d="M39 89.300V93.600H46.500M49.500 91V96H57.500" fill="none" stroke="#fff" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(180 0) scale(-1 1)"><path d="M35.500 86.500Q48 87.500 60 91.500L61.500 98.500Q48 99.500 38 95.500 34.500 91.500 35.500 86.500Z" fill="#0a0e13"/><path d="M39 89.300V93.600H46.500M49.500 91V96H57.500" fill="none" stroke="#fff" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M39 99.500Q52 103.500 62 101L65 109Q67.500 118 76 119.500L90 121.300 104 119.500Q112.500 118 115 109L118 101Q128 103.500 141 99.500" fill="none" stroke="url(#cxf-c)" stroke-width="2.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M36 113.500Q46 112.500 56 115.500L55.500 118Q45 116.500 36 117.500Z" fill="#14181d"/><g transform="translate(180 0) scale(-1 1)"><path d="M36 113.500Q46 112.500 56 115.500L55.500 118Q45 116.500 36 117.500Z" fill="#14181d"/></g><path d="M50 128.500H130" stroke="#1b1f24" stroke-width="4.500" stroke-linecap="round"/><g transform="translate(90 101.5) scale(1.2)" fill="none" stroke="#fff" stroke-width="1.5"><ellipse rx="8" ry="6.3"/><path d="M-7.4-2.2C-3.5-2.6-1.6-.6 0 2.2 1.6-.6 3.5-2.6 7.4-2.2" stroke-linejoin="round"/></g></g></svg>`; // the CarPhone app's icon
-function liveTiles(x) { // the car's values now, or what the last drive left while it is off
-  const tile = (k, val, wide) => h("div", { class: "tile", style: wide ? "grid-column:1/-1" : "" }, h("div", { class: "tk" }, k), h("div", { class: "tv" }, val));
-  const or = (val, unit = "") => (val == null ? "–" : `${val}${unit}`), l = x.last;
-  if (!x.on && !l) return [];
-  return [h("div", { class: "group-title" }, x.on ? "Live" : "Last drive"), h("div", { class: "tiles" }, ...(x.on ? [
-    tile("Fuel", or(x.fuel, "%")), tile("Mpg right now", or(x.mpg)),
-    tile("Engine", x.rpm ? `${x.rpm.toLocaleString()} rpm` : "Off"), tile("Gear", or(x.gear)),
-    tile("Speed", or(x.mph, " mph")), tile("Coolant", or(x.coolant_f, "°F")),
-    tile("Engine oil", or(x.oil_f, "°F")), tile("Transmission", or(x.trans_f, "°F")),
-    tile("Doors", !x.doors ? "–" : !x.doors.length ? "Closed" : x.doors.length > 1 ? `${x.doors.length} open` : `${x.doors[0]} open`, true)] : [
-    tile("Fuel", `${l.end}%`), tile("Trip", l.mpg == null ? `${l.gallons.toFixed(2)} gal` : `${l.mpg} mpg`)]))];
+function foldRow(title, key) { // a row that opens its values below it; the row stays while they are updated, so a tap always lands
+  const desc = h("div", { class: "desc", style: "-webkit-line-clamp:1" }), vals = h("div", { class: "foldvals" });
+  const row = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, title), desc), h("span", { class: "chev", html: CHEV }));
+  const el = h("div", { class: "fold" }, row, vals);
+  const show = (open) => { el.classList.toggle("open", open); row.setAttribute("aria-expanded", open); };
+  try { show(localStorage.getItem(key) === "1"); } catch (e) { show(false); }
+  row.addEventListener("click", () => { const open = !el.classList.contains("open"); show(open); try { localStorage.setItem(key, open ? "1" : "0"); } catch (e) {} });
+  return { el, set: (summary, values) => { desc.textContent = summary.filter(Boolean).join(" · ");
+    vals.replaceChildren(...values.map(([k, val]) => h("div", {}, h("div", { class: "fk" }, k), h("div", { class: "fv" }, val)))); } };
+}
+function driveSections() { // Vehicle page: the car's values while it is on, and the last drive
+  const now = foldRow("Live", "c4foldLive"), last = foldRow("Last drive", "c4foldLast"), note = h("div", { class: "group-desc" });
+  const fuel = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Fuel"), h("div", { class: "desc" }, "Tank level, fuel used and refuels")), h("span", { class: "chev", html: CHEV }));
+  fuel.addEventListener("click", fuelView);
+  const card = h("div", { class: "card", style: "margin-top:22px" }, now.el, last.el, h("div", { class: "fold" }, fuel)), el = h("div", {}, card, note);
+  const or = (val, unit = "") => (val == null ? "–" : `${val}${unit}`);
+  const update = (x) => {
+    const l = x.last, level = l && x.on ? l.end : x.tank; // parked: what is in the tank now
+    now.el.hidden = !x.on; last.el.hidden = !l;
+    if (x.on) now.set([x.fuel != null && `Fuel ${x.fuel}%`, x.mph != null && `${x.mph} mph`, x.gear], [
+      ["Fuel", or(x.fuel, "%")], ["Mpg right now", or(x.mpg)],
+      ["Engine", x.rpm ? `${x.rpm.toLocaleString()} rpm` : "Off"], ["Gear", or(x.gear)],
+      ["Speed", or(x.mph, " mph")], ["Coolant", or(x.coolant_f, "°F")],
+      ["Engine oil", or(x.oil_f, "°F")], ["Transmission", or(x.trans_f, "°F")],
+      ["Doors", !x.doors ? "–" : !x.doors.length ? "Closed" : x.doors.length > 1 ? `${x.doors.length} open` : `${x.doors[0]} open`]]);
+    if (l) last.set([level != null && `Fuel ${level}%`, `${l.miles} mi`, fmtWhen(l.t)], [
+      ["Fuel left", or(level, "%")], ["Fuel used", l.gallons == null ? "–" : `${l.gallons.toFixed(2)} gal`],
+      ["Average mpg", or(l.mpg)], ["Distance", `${l.miles} mi`],
+      ["Time", l.duration_s == null ? "–" : fmtDur(l.duration_s)], ["openpilot", or(l.engaged_pct, "%")],
+      ["Average speed", or(l.avg_mph, " mph")], ["Top speed", or(l.max_mph, " mph")]]);
+    note.textContent = !x.on && x.tank == null ? "Fuel and live values show up once you start the car." : "";
+  };
+  return { el, update };
+}
+// ---------- fuel page: tank level, fuel used and refuels, from every drive ----------
+const REFUEL_PCT = 8; // the level swings a few percent by itself on hills
+function fuelRefuels(drives) { // [{ t, from, to }]: the level went up between two drives (or with the car on)
+  const out = [];
+  drives.forEach((d, i) => { const p = drives[i - 1];
+    if (p && d[2] - p[3] >= REFUEL_PCT) out.push({ t: d[0], from: p[3], to: Math.max(d[2], d[3]) });
+    else if (d[3] - d[2] >= REFUEL_PCT) out.push({ t: d[1], from: d[2], to: d[3] }); });
+  return out;
+}
+function levelSvg(drives, refuels, from, to, sel, onPick) {
+  const W = 320, H = 150, L = 24, R = 6, top = 8, bottom = 18, ns = "http://www.w3.org/2000/svg";
+  const mk = (tag, a, text) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+  const X = (t) => L + (W - L - R) * Math.min(1, Math.max(0, (t - from) / (to - from))), Y = (p) => top + (H - top - bottom) * (1 - p / 100);
+  const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, style: "cursor:pointer" });
+  for (const p of [0, 50, 100]) svg.append(mk("line", { x1: L, x2: W - R, y1: Y(p), y2: Y(p), stroke: "var(--track)", "stroke-width": 1 }), mk("text", { x: L - 4, y: Y(p) + 3, "text-anchor": "end", "font-size": 9, fill: "var(--sub)" }, p));
+  const days = (to - from) / 86400, short = { month: "short", day: "numeric" };
+  for (let i = 0; i < 4; i++) { const t = from + (to - from) * i / 3; svg.append(mk("text", { x: X(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle", "font-size": 9, fill: "var(--sub)" },
+    i === 3 ? "Today" : new Date(t * 1000).toLocaleDateString(undefined, days > 100 ? { month: "short" } : short))); }
+  const before = drives.filter((d) => d[1] < from).pop(), shown = drives.filter((d) => d[1] >= from), pts = [];
+  if (before) pts.push([from, before[3]]);
+  for (const d of shown) { if (pts.length) pts.push([d[0], pts[pts.length - 1][1]]); pts.push([d[0], d[2]], [d[1], d[3]]); } // flat while parked, straight up at a refuel
+  if (pts.length) {
+    pts.push([to, pts[pts.length - 1][1]]);
+    const line = pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`).join(" ");
+    svg.append(mk("polygon", { points: `${X(pts[0][0]).toFixed(1)},${Y(0)} ${line} ${X(to)},${Y(0)}`, fill: "var(--accent)", opacity: .15 }), mk("polyline", { points: line, fill: "none", stroke: "var(--accent)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  }
+  for (const r of refuels) if (r.t >= from) svg.append(mk("circle", { cx: X(r.t), cy: Y(r.to), r: 3.5, fill: "var(--green)" }));
+  if (sel) svg.append(mk("line", { x1: X(sel[1]), x2: X(sel[1]), y1: top, y2: H - bottom, stroke: "var(--sub)", "stroke-width": 1, "stroke-dasharray": "3 3" }), mk("circle", { cx: X(sel[1]), cy: Y(sel[3]), r: 4, fill: "var(--accent)" }));
+  svg.addEventListener("click", (e) => { const b = svg.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W; let best = null;
+    for (const d of shown) if (!best || Math.abs(X(d[1]) - x) < Math.abs(X(best[1]) - x)) best = d; if (best) onPick(best); });
+  return svg;
+}
+function fuelView() {
+  const v = makeView("Fuel", "Settings"); v.append(h("h1", {}, "Fuel"));
+  const stats = h("div", {}), chart = h("div", {}), list = h("div", {});
+  let data = null, picked = null;
+  const saved = (k, ok, d) => { try { const x = localStorage.getItem(k); return ok.includes(x) ? x : d; } catch (e) { return d; } };
+  let show = saved("c4fuelShow", ["level", "used"], "level"), rg = saved("c4fuelRange", ["7d", "30d", "12m"], "30d");
+  const seg = (opts, key, cur, set) => { const el = h("div", { class: "seg ctrl useg", style: "margin:0 0 10px" });
+    for (const [k, lab] of opts) { const b = h("button", { class: cur === k ? "sel" : "" }, lab); el.append(b);
+      b.addEventListener("click", () => { set(k); picked = null; try { localStorage.setItem(key, k); } catch (e) {} [...el.children].forEach((c) => { c.className = c === b ? "sel" : ""; }); draw(); }); }
+    return el; };
+  v.append(stats, seg([["level", "Tank Level"], ["used", "Fuel Used"]], "c4fuelShow", show, (k) => { show = k; }),
+    h("div", { class: "chart" }, seg([["7d", "7D"], ["30d", "30D"], ["12m", "12M"]], "c4fuelRange", rg, (k) => { rg = k; }), chart), list);
+  const mpg = (r) => (r[1] > 0 && r[2] >= .5 ? `${Math.round(r[2] / r[1])} mpg` : "");
+  const used = (r) => [`${r[1].toFixed(1)} gal`, `${r[2].toFixed(1)} mi`, mpg(r)].filter(Boolean).join("  ·  ");
+  function draw() {
+    if (!data) return;
+    const ds = data.drives, last = ds[ds.length - 1];
+    if (!last) { stats.replaceChildren(h("div", { class: "card" }, h("div", { class: "empty" }, "The history starts with your next drive."))); chart.replaceChildren(); list.replaceChildren(); return; }
+    const days = {}, today = localDay(new Date()); // like the data usage: [-, gallons, miles, -] per day
+    for (const d of ds) { const k = localDay(new Date(d[1] * 1000)), r = days[k] = days[k] || [0, 0, 0, 0]; r[1] += d[4]; r[2] += d[5]; }
+    const now = Date.now() / 1000, m30 = ds.filter((d) => d[1] > now - 30 * 86400).reduce((a, d) => [0, a[1] + d[4], a[2] + d[5]], [0, 0, 0]);
+    const left = last[3] / 100 * data.tank_gal, mo = usageSum(days, (d) => d.startsWith(today.slice(0, 7)));
+    const stat = (k, val, ...sub) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, val), ...sub.filter(Boolean).map((x) => h("div", { class: "d" }, x)));
+    stats.replaceChildren(h("div", { class: "bigstats" },
+      stat("In the tank", `${Math.round(last[3])}%`, `About ${left.toFixed(1)} gal`, m30[1] > .2 && `About ${Math.round(left * m30[2] / m30[1] / 5) * 5} mi`),
+      stat(new Date().toLocaleDateString(undefined, { month: "long" }), `${mo[1].toFixed(1)} gal`, `${Math.round(mo[2])} mi`, mpg(mo))));
+    const bk = usageBuckets(days, today, { k: rg }), rname = { "7d": "Last 7 days", "30d": "Last 30 days", "12m": "Last 12 months" }[rg];
+    const refuels = fuelRefuels(ds), cap = h("div", { class: "cap" }), since = h("div", { class: "cap", style: "margin-top:2px" });
+    if (show === "level") {
+      const from = new Date(bk.from + "T00:00:00") / 1000, n = refuels.filter((r) => r.t >= from).length;
+      chart.replaceChildren(levelSvg(ds, refuels, from, now, picked, (d) => { picked = picked === d ? null : d; draw(); }), cap, since);
+      cap.textContent = picked ? `${fmtWhen(picked[1])}: ${Math.round(picked[3])}%` : `${rname}: ${plural(n, "refuel")}`;
+      since.textContent = picked ? used([0, picked[4], picked[5]]) : "Tap the graph for a drive";
+    } else {
+      const ch = chartSvg(bk.list, today, (y) => { picked = picked && picked.k === y.k ? null : y; draw(); }), sel = picked && ch.list.find((y) => y.k === picked.k);
+      const name = (y) => (y.monthly ? y.d.toLocaleDateString(undefined, { month: "long", year: "numeric" }) : y.k === today ? "Today" : y.d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }));
+      chart.replaceChildren(ch.svg, cap, since);
+      cap.textContent = `${sel ? name(sel) : rname}: ${used(sel ? sel.r : bk.total)}`;
+      since.textContent = `Counted since ${new Date(ds[0][0] * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+    }
+    const line = (t, d, val) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t), h("div", { class: "desc" }, d)), h("div", { class: "val" }, val));
+    const rows = refuels.slice(-5).reverse().map((r) => line(fmtWhen(r.t), `${Math.round(r.from)}% → ${Math.round(r.to)}%`, `about ${((r.to - r.from) / 100 * data.tank_gal).toFixed(1)} gal`));
+    list.replaceChildren(...(rows.length ? [h("div", { class: "group-title" }, "Refuels"), h("div", { class: "card" }, ...rows)] : []));
+  }
+  const loop = async () => {
+    if (!v.isConnected) return;
+    if (!document.hidden) try { data = await api("/api/vehicle/fuel"); if (!picked) draw(); } catch (e) { if (!data) stats.replaceChildren(h("div", { class: "empty" }, netErr(e) ? "Couldn't reach your C4" : e.message)); }
+    setTimeout(loop, 30000);
+  };
+  if (pushView(v, [], "#/x/fuel")) loop();
 }
 function vehicleView() {
   const v = makeView("Vehicle", "Settings"); v.append(h("h1", {}, "Vehicle"));
-  const hero = h("div", { class: "hero" }); const carCard = h("div", { class: "card" }); const capCard = h("div", { class: "card" }); const tires = h("div", {}), live = h("div", {});
-  v.append(hero, live, tires, h("div", { class: "group-title" }, "Car"), carCard, h("div", { class: "group-title" }, "What this car supports"), capCard);
+  const hero = h("div", { class: "hero" }); const carCard = h("div", { class: "card" }); const capCard = h("div", { class: "card" }); const tires = h("div", {}), drive = driveSections();
+  drive.el.hidden = true;
+  v.append(hero, drive.el, tires, h("div", { class: "group-title" }, "Car"), carCard, h("div", { class: "group-title" }, "What this car supports"), capCard);
   let veh = null;
   const drawTires = () => tires.replaceChildren(...(veh && veh.tires ? [h("div", { class: "group-title" }, "Tire pressure"), tiresCard(veh.tires, act)] : []));
   let last = Date.now(); // new pressures every 30 s while driving
@@ -2216,10 +2322,11 @@ function vehicleView() {
     const vs = (schema.vehicle_settings || {})[brand];
     if (vs) { const b = sectionBlock({ items: vs.items || [], title: vs.title, description: vs.description }, [], "Vehicle", false); v.append(b.el); fns.push(...b.fns); }
   }
+  let shown = null, fails = 0;
   const liveLoop = async () => { // every second while the car is on
     if (!v.isConnected) return;
     let on = false;
-    if (!document.hidden && veh && veh.tires) try { const x = await api("/api/vehicle/live"); on = x.on; live.replaceChildren(...liveTiles(x)); } catch (e) { live.replaceChildren(); }
+    if (!document.hidden && stack[stack.length - 1].el === v && veh && veh.tires) try { const x = await api("/api/vehicle/live"); on = x.on; shown = x; fails = 0; drive.update(x); drive.el.hidden = false; } catch (e) { on = !!shown && shown.on && ++fails < 3; if (shown && !on) drive.update({ ...shown, on: false }); } // no old values as live
     setTimeout(liveLoop, on || !veh ? 1000 : 5000);
   };
   if (pushView(v, fns, "#/x/vehicle")) load().then(liveLoop);
@@ -2902,6 +3009,7 @@ function openLink(hash) {
   if (hash === "#/d/zoompilot") return zoompilotView();
   if (hash === "#/d/notify") return notifyView();
   if (hash === "#/x/vehicle") return vehicleView();
+  if (hash === "#/x/fuel") return fuelView();
   if (hash === "#/p/software") { const p = schema.panels.find((x) => x.id === "software"); if (p) softwareView(p); }
 }
 // a tapped notification (sw.js): its message, or the copy it leaves in the cache, since iOS can drop the message.
@@ -2987,7 +3095,7 @@ async function boot() {
   if (m && m[1] === "p") { const p = schema.panels.find((x) => x.id === m[2]); if (p) (p.id === "software" ? softwareView(p) : p.id === "models" ? modelsView(p) : openPanel(p, `#/p/${p.id}`)); }
   if (m && m[1] === "c" && (m[2] === "konik" || m[2] === "comma")) cloudView(m[2]);
   if (m && m[1] === "n") networkView();
-  if (m && m[1] === "x") vehicleView();
+  if (m && m[1] === "x") m[2] === "fuel" ? fuelView() : vehicleView();
   if (m && m[1] === "d") ({ history: historyView, backup: backupView, notify: notifyView, battery: batteryView, cardmaps: cardMapsView, epsflash: epsFlashView, raceprobe: raceProbeView, zoompilot: zoompilotView, jetlink: jetlinkView }[m[2]] || logsView)();
   if (/^#\/(r|drive)\//.test(deep)) openLink(deep);
   swReg().then(() => navigator.serviceWorker.ready).then((r) => r.active && r.active.postMessage({ resync: 1 })).catch(() => {}); // sw.js resync: a new push address

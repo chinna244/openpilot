@@ -32,7 +32,7 @@ def test_drive_values():
     live.feed([(0, [engine(p), counters(i * 14, i), level(89), tuple(p.make_can_msg("GEAR", 0, {"GEAR": 4, "GEAR_BOX": 6})),
                     tuple(p.make_can_msg("DOORS", 0, {})), OIL, TRANS])], i / 10)
   v = live.view(8.0)
-  assert v == {"on": True, "rpm": 2180, "mph": 65, "gear": "D6", "mpg": round(14 * 0.2 / 1609.34 / (0.25 / 3785.41)), "fuel": 44,
+  assert v == {"on": True, "rpm": 2180, "mph": 65, "gear": "D6", "mpg": round(14 * 0.2 / 1609.34 / (0.25 / 3785.41)), "fuel": 45,
                "doors": [], "coolant_f": 180, "oil_f": 202, "trans_f": 119}
   assert live.view(7.9 + V.STALE_S + 0.1) == {"on": False}
 
@@ -126,9 +126,63 @@ def test_reads_the_bus_only_while_asked(monkeypatch):
     live.thread.join(3)
 
 
-def test_endpoint_state(monkeypatch):
-  monkeypatch.setattr(sw.VEHICLE_LIVE, "read", lambda: {"on": False})
-  sw.params.put("TripFuel", {"a": {"counts": 15959, "m": 40877, "start": 47.5, "end": 39.5, "t": 5.0}, "b": {}}, block=True)
-  assert sw.vehicle_live_state() == {"on": False, "last": {"gallons": 1.05, "mpg": 24, "start": 48, "end": 40, "t": 5.0}}
-  sw.params.remove("TripFuel")
-  assert sw.vehicle_live_state()["last"] is None
+FUEL = {"counts": 15959, "m": 40877, "start": 47.5, "end": 39.5, "t": 5.0}
+REPORT = {"version": 1, "miles": 25.3, "duration_s": 1975, "engaged_pct": 80, "mads_pct": 5, "avg_mph": 46, "max_mph": 72, "path": []}
+
+
+@pytest.fixture
+def drives(monkeypatch):
+  """(newest first) finished drives the C4 has, their reports, the TripFuel param and the route being recorded."""
+  def setup(routes, reports=None, fuel=None, current=None, on=False, recording=()):
+    monkeypatch.setattr(sw, "_last_drive_cache", (-1e9, False, None))
+    monkeypatch.setattr(sw.VEHICLE_LIVE, "read", lambda: {"on": on})
+    monkeypatch.setattr(sw, "scan_drives", lambda: [{"route": r, "end": 100.0 - i, "recording": r in recording} for i, r in enumerate(routes)])
+    monkeypatch.setattr(sw.drive_report, "summary", lambda r: (reports or {}).get(r))
+    monkeypatch.setattr(sw, "params", {"TripFuel": fuel, "CurrentRoute": current})
+    return sw.vehicle_live_state()
+  return setup
+
+
+def test_parked_shows_the_last_drive_and_the_tank(drives):
+  s = drives(["idle", "b", "a"], {"idle": {**REPORT, "miles": 0.0}, "b": REPORT, "a": {**REPORT, "miles": 3}},
+             {"b": FUEL, "idle": {**FUEL, "m": 0, "end": 90}}, current="idle")
+  assert s["tank"] == 90  # filled up, then started without driving
+  assert s["last"] == {"route": "b", "t": 99.0, "miles": 25.3, "duration_s": 1975, "avg_mph": 46, "max_mph": 72, "engaged_pct": 80,
+                       "gallons": 1.05, "mpg": 24, "end": 40}
+
+
+def test_a_drive_from_before_the_fuel_numbers(drives):
+  s = drives(["a"], {"a": REPORT})
+  assert s["tank"] is None and s["last"]["miles"] == 25.3 and s["last"]["mpg"] is None
+
+
+def test_just_parked_before_the_report(drives):
+  s = drives(["b", "a"], {"a": REPORT}, {"b": FUEL}, current="b")
+  assert (s["last"]["route"], s["last"]["miles"], s["last"]["mpg"], s["last"]["duration_s"]) == ("b", 25.4, 24, None)
+
+
+def test_while_driving_it_is_the_drive_before(drives):
+  s = drives(["now", "b"], {"b": REPORT}, {"b": FUEL, "now": {**FUEL, "end": 30}}, current="now", on=True, recording=("now",))
+  assert s["last"]["route"] == "b" and s["last"]["end"] == 40
+
+
+def test_key_on_while_current_route_still_names_the_last_drive(drives):
+  assert drives(["b", "a"], {"b": REPORT, "a": REPORT}, current="b", on=True)["last"]["route"] == "b"
+
+
+def test_old_fuel_numbers_come_from_the_report(drives):
+  assert drives(["a"], {"a": {**REPORT, "fuel": {"gallons": 0.5, "mpg": 30, "start": 50, "end": 45}}})["last"]["mpg"] == 30
+
+
+def test_nothing_yet(drives):
+  assert drives([]) == {"on": False, "last": None, "tank": None}
+
+
+def test_a_new_start_is_noticed_at_once(drives, monkeypatch):
+  drives(["b"], {"b": REPORT}, current="b")
+  monkeypatch.setattr(sw, "scan_drives", lambda: pytest.fail("cached"))
+  assert sw.vehicle_live_state()["last"]["route"] == "b"
+  monkeypatch.setattr(sw.VEHICLE_LIVE, "read", lambda: {"on": True})
+  monkeypatch.setattr(sw, "scan_drives", lambda: [{"route": "c", "end": 1.0, "recording": True}, {"route": "a", "end": 0.0, "recording": False}])
+  monkeypatch.setattr(sw.drive_report, "summary", lambda r: REPORT)
+  assert sw.vehicle_live_state()["last"]["route"] == "a"

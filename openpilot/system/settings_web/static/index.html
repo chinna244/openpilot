@@ -97,6 +97,14 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .row.locked .ctrl { opacity: .38; pointer-events: none; }
 .row .val { color: var(--sub); font-size: 17px; white-space: nowrap; }
 .row .val.wrap { white-space: normal; overflow-wrap: anywhere; text-align: right; max-width: 68%; }
+.fold[hidden] { display: none; }
+.fold:not([hidden]) ~ .fold { border-top: .5px solid var(--sep); }
+.fold .chev { transition: transform .2s; }
+.fold.open .chev { transform: rotate(90deg); }
+.foldvals { display: none; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 4px 16px 14px; }
+.fold.open .foldvals { display: grid; }
+.foldvals .fk { color: var(--sub); font-size: 13px; }
+.foldvals .fv { font-size: 17px; font-weight: 600; margin-top: 1px; font-variant-numeric: tabular-nums; }
 .row .chev { width: 8px; height: 14px; color: #c4c4c7; flex: none; }
 .row.sub { padding-left: 32px; }
 .row.flash { animation: flash 1.2s ease-out; }

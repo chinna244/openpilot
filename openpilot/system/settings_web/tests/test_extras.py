@@ -566,7 +566,7 @@ class TestExtras(OpenpilotTestCase):
 
   def test_trip_fuel_read_for_the_report(self):
     self.params.put("TripFuel", {"r": {"counts": 15959, "m": 40877, "start": 47.5, "end": 39.5}}, block=True)
-    assert sw._trip_fuel("r") == {"gallons": 1.05, "mpg": 24, "start": 48, "end": 40} and sw._trip_fuel("other") is None
+    assert sw._trip_fuel("r") == {"miles": 25.4, "gallons": 1.05, "mpg": 24, "start": 48, "end": 40} and sw._trip_fuel("other") is None
 
   def test_shutdown_notice_pushed_once_then_acked(self, monkeypatch):
     calls = []

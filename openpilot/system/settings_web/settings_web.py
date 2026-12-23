@@ -34,7 +34,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.sunnypilot.selfdrive.car import tire_pressure, trip_fuel
 from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
-from openpilot.system.settings_web import backup, drive_data, drive_report, jetlink_web, storage
+from openpilot.system.settings_web import backup, drive_data, drive_report, fuel_log, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.battery import BatteryLog
 from openpilot.system.settings_web.push import Notifier, Push
@@ -1312,8 +1312,39 @@ def vehicle_state() -> dict:
 VEHICLE_LIVE = VehicleLive()
 
 
+LAST_DRIVE_TTL_S, LAST_DRIVE_TTL_ONROAD_S = 5.0, 60.0
+LAST_DRIVE_MIN_MILES = 0.1
+_last_drive_cache: tuple[float, bool, dict | None] = (-1e9, False, None)
+
+
+def last_drive(on: bool) -> dict | None:
+  """The newest finished drive that went somewhere: its report (made a minute or two after parking) and its fuel numbers, which
+  may each be missing. on: the car is on, so the drive being recorded is not the last one yet (CurrentRoute can still name the
+  one before for a moment)."""
+  saved = params.get(trip_fuel.PARAM)
+  for d in scan_drives():
+    route = d["route"]
+    if on and d["recording"]:
+      continue
+    rep = drive_report.summary(route) or {}
+    fuel = trip_fuel.view(saved, route) or rep.get("fuel") or {}
+    miles = rep.get("miles", fuel.get("miles"))
+    if miles is not None and miles >= LAST_DRIVE_MIN_MILES:
+      return {"route": route, "t": d["end"], "miles": miles, **{k: rep.get(k) for k in ("duration_s", "avg_mph", "max_mph", "engaged_pct")},
+              **{k: fuel.get(k) for k in ("gallons", "mpg", "end")}}
+  return None
+
+
 def vehicle_live_state() -> dict:
-  return {**VEHICLE_LIVE.read(), "last": trip_fuel.last(params.get(trip_fuel.PARAM))}
+  global _last_drive_cache
+  live = VEHICLE_LIVE.read()
+  on = live["on"]
+  t, was_on, last = _last_drive_cache
+  if on != was_on or time.monotonic() - t > (LAST_DRIVE_TTL_ONROAD_S if on else LAST_DRIVE_TTL_S):
+    last = last_drive(on)
+    _last_drive_cache = (time.monotonic(), on, last)
+  tank = trip_fuel.last(params.get(trip_fuel.PARAM))  # also from a start without a drive
+  return {**live, "last": last, "tank": tank["end"] if tank else None}
 
 
 def vehicle_action(body: dict) -> tuple[bool, str]:
@@ -2451,6 +2482,8 @@ def battery_loop(stop: threading.Event):
       if PUSH.has_subs():
         limit = shutdown_voltage()
         NOTIFIER.battery(BATTERY.recent_median(), BATTERY.hours_to(limit) if limit else None, limit, bool(dev.get("ignition")))
+      if not dev.get("ignition"):
+        fuel_log.sync(params.get(trip_fuel.PARAM), now)
     except Exception:
       cloudlog.exception("settings_web.battery")
   BATTERY.save(0, force=True)
@@ -2628,6 +2661,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(HTTPStatus.OK, network_state(today_only=q.get("usage", [""])[0] == "today"))
       if path == "/api/vehicle":
         return self._json(HTTPStatus.OK, vehicle_state())
+      if path == "/api/vehicle/fuel":
+        return self._json(HTTPStatus.OK, fuel_log.view(params.get(trip_fuel.PARAM)))
       if path == "/api/vehicle/live":
         return self._json(HTTPStatus.OK, vehicle_live_state())
       if path == "/api/models":

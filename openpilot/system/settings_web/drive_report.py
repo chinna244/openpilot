@@ -192,6 +192,7 @@ def report_file(route: str) -> str:
   return os.path.join("reports", f"{route}.json")
 
 
+SUMMARY_KEYS = ("miles", "duration_s", "engaged_pct", "mads_pct", "avg_mph", "max_mph", "fuel")
 _summary_cache: dict[str, tuple[float, dict | None]] = {}
 
 
@@ -206,7 +207,7 @@ def summary(route: str) -> dict | None:
   if hit and hit[0] == mt:
     return hit[1]
   r = storage.load_json(report_file(route), None)
-  s = None if not isinstance(r, dict) or r.get("error") else {k: r.get(k) for k in ("miles", "duration_s", "engaged_pct", "mads_pct")}
+  s = None if not isinstance(r, dict) or r.get("error") else {k: r.get(k) for k in SUMMARY_KEYS}
   if s is not None:
     s["disengagements"] = len(r.get("disengagements") or [])
     s["hard_brakes"] = len(r.get("hard_brakes") or [])

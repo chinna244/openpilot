@@ -100,6 +100,29 @@ def test_card_restart_keeps_the_start_level():
   assert (r.entry()["start"], r.entry()["end"]) == (50, 45)
 
 
+def test_start_and_end_times(monkeypatch):
+  off = [None]  # wall clock minus the rig's; None: not set
+  r = Rig()
+  monkeypatch.setattr(trip_fuel, "system_time_valid", lambda: off[0] is not None)
+  monkeypatch.setattr(trip_fuel.time, "time", lambda: r.t + off[0])
+
+  def times(route=A):
+    r.drive(11)
+    e = r.entry(route)
+    return e["t0"], e["t"]
+  r.can()
+  assert times() == (None, None)
+  off[0] = 1000.0  # weeks off, until the C4 gets the time
+  assert times()[0] == pytest.approx(1100, abs=0.2)
+  off[0] = 9e6
+  t0, t = times()
+  assert t0 == pytest.approx(9e6 + 100, abs=0.2) and t == pytest.approx(9e6 + r.t, abs=SAVE_S)
+  r.restart()
+  assert times()[0] == t0  # still the same drive
+  r.params["CurrentRoute"], began = B, r.t
+  assert times(B)[0] == pytest.approx(9e6 + began, abs=SAVE_S + 1) and r.entry()["t0"] == t0
+
+
 def test_refuel_and_level_limits():
   r = Rig()
   r.can()
@@ -170,7 +193,7 @@ def test_errors_never_reach_card(monkeypatch):
 
 def test_view():
   e = {"counts": 15959, "m": 40877, "start": 47.5, "end": 39.5}
-  assert view({A: e}, A) == {"gallons": 1.05, "mpg": 24, "start": 48, "end": 40}
+  assert view({A: e}, A) == {"miles": 25.4, "gallons": 1.05, "mpg": 24, "start": 48, "end": 40}
   assert view({A: {**e, "m": 700}}, A)["mpg"] is None and view({A: {**e, "counts": 0}}, A)["mpg"] is None
   for bad in (None, "x", {}, {A: None}, {A: {}}, {A: {**e, "m": None}},
               {A: {**e, "end": float("nan")}}, {A: {**e, "end": float("inf")}}, {A: {**e, "counts": -1}}):

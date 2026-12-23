@@ -131,5 +131,5 @@ class VehicleLive:
     temps = {k: get(k, TEMP_STALE_S if k in engine_temps.READS else STALE_S) for k in ("coolant", *engine_temps.READS)}
     fuel = get("fuel")
     return {"on": True, "rpm": round(get("rpm"), -1), "mph": round(get("kph") / 1.609344), "gear": get("gear"), "mpg": get("mpg"),
-            "fuel": round(fuel) if fuel is not None else None, "doors": get("doors"),
+            "fuel": int(fuel + 0.5) if fuel is not None else None, "doors": get("doors"),
             **{f"{k}_f": to_f(c) if c is not None else None for k, c in temps.items()}}

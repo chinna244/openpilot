@@ -17,7 +17,8 @@ from opendbc.car.mazda.values import CAR
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 
-PARAM = "TripFuel"  # {route: {"counts": fuel, "m": distance, "start": level %, "end": level %, "t": wall time or None}}, oldest first
+PARAM = "TripFuel"  # {route: {"counts": fuel, "m": distance, "start": level %, "end": level %, "t0", "t": wall time of the first and last save or None}},
+                      # oldest first
 KEEP_ROUTES = 30    # more than the drives the report worker looks back at
 
 COUNTER_ADDR, LEVEL_ADDR, BUS = 0x420, 0x4F6, 0
@@ -45,6 +46,7 @@ class TripFuel:
     self.base = (0, 0)                               # total when this route began
     self.before: dict = {}                           # this route's entry from before a card restart
     self.start: float | None = None
+    self.card_t = self.began = clock()               # when card and this route started
 
   def recv(self, can_list) -> None:
     if not self.active:
@@ -79,12 +81,15 @@ class TripFuel:
         self.base = (0, 0) if self.route is None else total  # the log starts a new route while card keeps running
         old = saved.get(route)
         self.before = old if view(saved, route) else {}
+        self.began = self.card_t if self.route is None else self.clock()
         self.route, self.start = route, self.before.get("start", level)
       saved.pop(route, None)  # to the end: newest
+      t = time.time() if system_time_valid() else None  # noqa: TID251 - wall clock (the time the phone shows)
       saved[route] = {"counts": self.before.get("counts", 0) + total[1] - self.base[1],
                       "m": round(self.before.get("m", 0) + (total[0] - self.base[0]) * METERS_PER_COUNT),
                       "start": self.start, "end": level,
-                      "t": time.time() if system_time_valid() else None}  # noqa: TID251 - wall clock (the time the phone shows)
+                      # counted back from now: the C4 may start with a wrong clock and correct it later
+                      "t0": self.before.get("t0") or (t and t - (self.clock() - self.began)), "t": t}
       self.params.put(PARAM, dict(list(saved.items())[-KEEP_ROUTES:]))
     except Exception:
       self._fail()
@@ -95,7 +100,7 @@ class TripFuel:
 
 
 def view(saved, route: str) -> dict | None:
-  """{"gallons", "mpg" (None: too short), "start", "end" (level, %)} of one drive from the param's value, whatever is in it."""
+  """{"miles", "gallons", "mpg" (None: too short), "start", "end" (level, %)} of one drive from the param's value, whatever is in it."""
   e = saved.get(route) if isinstance(saved, dict) else None
   if not isinstance(e, dict):
     return None
@@ -104,8 +109,9 @@ def view(saved, route: str) -> dict | None:
     return None
   counts, m, start, end = n
   gal, miles = counts * ML_PER_COUNT / ML_PER_GALLON, m / 1609.34
-  return {"gallons": round(gal, 2), "mpg": round(miles / gal) if gal > 0 and miles >= MIN_MPG_MILES else None,
-          "start": round(start), "end": round(end)}
+  # halves up, as the app rounds
+  return {"miles": round(miles, 1), "gallons": round(gal, 2), "mpg": round(miles / gal) if gal > 0 and miles >= MIN_MPG_MILES else None,
+          "start": int(start + 0.5), "end": int(end + 0.5)}
 
 
 def last(saved) -> dict | None:
