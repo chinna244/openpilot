@@ -1201,7 +1201,8 @@ def network_state(today_only: bool = False) -> dict:
   ap_state, _ = nm.get("ap0", ("", ""))
   hotspot_on_wlan = wl_conn == "Hotspot"
   hotspot = hotspot_on_wlan or ap_state.startswith("connected")
-  ssid = wl_conn.removeprefix("openpilot connection ") if wl_state.startswith("connected") and not hotspot_on_wlan else ""
+  wl_conn = wl_conn.removeprefix("openpilot connection ").removeprefix("sunnypilot connection ")
+  ssid = wl_conn if wl_state.startswith("connected") and not hotspot_on_wlan else ""
   wtx, wrx = _iface_bytes("wlan0")
   cell = {k: ms.get(k) for k in ("state", "connected", "operator", "network_type", "band", "channel", "registration",
                                  "signal_strength", "signal_quality", "ip_address", "temperatures", "modem_version")}
@@ -1219,6 +1220,18 @@ def network_state(today_only: bool = False) -> dict:
   }
 
 
+JOIN_SCRUB_S = 10.0  # the C4 UI takes a request within a second
+
+
+def _scrub_joins(req_id: int | None = None) -> None:
+  """A Wi-Fi password doesn't stay in the request list once the C4 UI has taken it. None: every join (at start)."""
+  with _write_lock:
+    queue = [r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)]
+    keep = [r for r in queue if r.get("op") != "join" or (req_id is not None and r.get("id") != req_id)]
+    if keep != queue:
+      params.put("SettingsWebNetRequest", keep, block=True)
+
+
 def network_action(body: dict) -> tuple[bool, str]:
   """Hotspot / metered changes go to the C4 UI's WifiManager (selfdrive/ui/mici/.../phone_bridge.py)."""
   op, v = body.get("op"), body.get("value")
@@ -1229,18 +1242,37 @@ def network_action(body: dict) -> tuple[bool, str]:
     return True, "Hotspot turns on by itself while driving" if v else "Hotspot stays as you set it"
   ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
         or (op == "password" and isinstance(v, str) and 8 <= len(v) <= 63 and v.isascii() and v.isprintable())
-        or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)))
+        or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)) or (op == "scan" and v is None))
+  if op == "join" and isinstance(v, dict) and set(v) == {"ssid", "password"} and all(isinstance(x, str) for x in v.values()):
+    pw = v["password"]
+    if pw and not (8 <= len(pw) <= 63 and pw.isascii() and pw.isprintable()):
+      return False, "Password must be 8-63 plain letters, numbers or symbols"
+    ok = 1 <= len(v["ssid"].encode("utf-8", "replace")) <= 32
   if not ok:
     return False, "Password must be 8-63 plain letters, numbers or symbols" if op == "password" else "bad request"
+  if op == "join" and not parked():
+    return False, "Park and turn the car off to change Wi-Fi"
   if params.get("SettingsWebNetStatus") is None:
     return False, "The C4 screen isn't ready yet. Try again in a minute."
+  if op == "join":
+    st = params.get("SettingsWebNetStatus")
+    if st.get("on_station"):
+      return False, "Turn off the hotspot first: it is using the C4's Wi-Fi"
+    if ((st.get("wifi") or {}).get("join") or {}).get("state") == "joining":
+      return False, "The C4 is still joining a network"
   with _write_lock:
     queue = [r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)][-4:]
     queue.append({"id": time.monotonic_ns(), "op": op, "value": v})
     if op == "tethering" and HISTORY:  # the C4 screen saves the hand switch within a few seconds
       HISTORY.mark(["SettingsWebHotspotOn"], "phone")
     params.put("SettingsWebNetRequest", queue, block=True)
-  return True, {"tethering": f"Hotspot turning {'on' if v else 'off'}…", "band": f"Hotspot moving to {'5' if v == 'a' else '2.4'} GHz…",
+  if op == "join":
+    t = threading.Timer(JOIN_SCRUB_S, _scrub_joins, (queue[-1]["id"],))
+    t.daemon = True
+    t.start()
+    return True, f"Joining {v['ssid']}…"
+  return True, {"scan": "Looking for networks…",
+                "tethering": f"Hotspot turning {'on' if v else 'off'}…", "band": f"Hotspot moving to {'5' if v == 'a' else '2.4'} GHz…",
                 "password": "Hotspot password changed. Rejoin with the new password.", "metered": "Wi-Fi usage updated"}[op]
 
 
@@ -2860,6 +2892,7 @@ def main():
   global APP, USAGE, WIFI_USAGE, HISTORY, PUSH, NOTIFIER, BATTERY
   os.nice(10)  # before any thread starts, so all inherit it: never compete with driving processes
   APP = App()
+  _scrub_joins()
   stop = threading.Event()
   from openpilot.common.hardware.hw import Paths
   HISTORY = SettingsHistory(history_value, history_keys, HISTORY_HIDDEN, HISTORY_UNSET_OK)

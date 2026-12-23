@@ -927,6 +927,7 @@ function searchView() {
     ["Drive reports", "Drive", "report summary disengagements engaged miles hard braking warnings", () => showTab("drive")],
     ["Network", "Wi-Fi, hotspot, SIM", "wifi wi fi hotspot tethering sim cellular data usage lte apn internet", networkView],
     ["Wi-Fi", "Network", "wifi wi fi wireless internet ssid connected", () => { networkView(); jumpTo("Wi-Fi"); }],
+    ["Choose Wi-Fi network", "Network", "wifi wi fi change switch join network password scan", () => { networkView(); jumpTo("Choose Network"); }],
     ["Wi-Fi metered usage", "Network", "wifi wi fi metered unmetered data uploads", () => { networkView(); jumpTo("Usage on"); }],
     ["Hotspot", "Network", "hotspot tethering share internet wifi wi fi", () => { networkView(); jumpTo("Hotspot"); }],
     ["Auto hotspot", "Network", "auto hotspot automatic tethering driving jetson", () => { networkView(); jumpTo("Auto hotspot"); }],
@@ -1432,6 +1433,42 @@ function passwordSheet(current, warn) {
   save.addEventListener("click", () => { const v = inp.value; if (v.length < 8 || v.length > 63) return toast(ICONS.warn, "Password must be 8-63 characters", true); if (v === current) return closeSheet(); closeSheet(); netAction("password", v); });
   openSheet(h("div", {}, h("div", { class: "stitle" }, "Hotspot Password"), h("div", { class: "sdesc" }, warn), inp, show, save));
 }
+// the networks around the C4; it only switches while parked. The result shows on the Network page's Choose Network row
+function wifiSheet() {
+  const list = h("div", { class: "card" }), again = h("button", { class: "btn" }, "Scan Again");
+  let waiting = Date.now(); // until the C4 screen has taken the scan request
+  const scan = async () => { waiting = Date.now(); render();
+    try { await api("/api/network", { op: "scan" }); setTimeout(() => refreshNet(true), 1000); }
+    catch (e) { waiting = 0; toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); render(); } };
+  const join = (n, password) => confirmSheet(`Join ${n.ssid}?`, "The C4 leaves its current Wi-Fi and its hotspot may drop, so this app can lose it for a minute. It stays away if that network has no internet. If the join fails, the C4 goes back to its current Wi-Fi.",
+    "Join", () => netAction("join", { ssid: n.ssid, password }));
+  const pick = (n) => {
+    if (n.saved || !n.secure) return join(n, "");
+    const inp = h("input", { type: "password", "aria-label": "Wi-Fi password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: 63,
+      style: "width:100%;border:0;outline:0;border-radius:10px;padding:12px;margin-bottom:12px;background:var(--card);color:var(--text);font:16px ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text" });
+    const go = h("button", { class: "btn" }, "Continue");
+    go.addEventListener("click", () => inp.value.length < 8 ? toast(ICONS.warn, "Password must be 8-63 characters", true) : join(n, inp.value));
+    openSheet(h("div", {}, h("div", { class: "stitle" }, n.ssid), h("div", { class: "sdesc" }, "Enter the password for this Wi-Fi."), inp, go));
+  };
+  let sig = "";
+  const render = () => {
+    const w = (net && net.tether && net.tether.wifi) || {}, busy = w.scanning || Date.now() - waiting < 5000;
+    const s = JSON.stringify([w, busy]); if (s === sig) return; sig = s;
+    again.disabled = busy; again.textContent = busy ? "Looking for networks…" : "Scan Again";
+    const rows = (w.nets || []).map((n) => {
+      const cur = n.ssid === w.current;
+      const r = h("button", { class: "row tap" + (cur ? " sel" : "") }, h("div", { class: "body" }, h("div", { class: "title" }, n.ssid),
+        h("div", { class: "desc" }, cur ? "Connected" : n.saved ? "Saved" : n.secure ? "Password needed" : "Open network")), barsEl(n.signal), h("span", { class: "check", html: ICONS.check }));
+      r.addEventListener("click", () => { if (!cur) pick(n); });
+      return r; });
+    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "desc" }, busy ? "Looking for networks…" : w.scan_failed ? "The scan failed. Try again." : "No networks found")))]));
+  };
+  again.addEventListener("click", scan);
+  const content = h("div", {}, h("div", { class: "stitle" }, "Choose Network"), h("div", { class: "sdesc" }, "Wi-Fi networks around your C4"), list, h("div", { style: "height:12px" }), again);
+  openSheet(content);
+  const tick = () => { if (!content.isConnected || !$("#sheet").classList.contains("show")) { netListeners.delete(render); return; } render(); setTimeout(tick, 1000); };
+  netListeners.add(render); scan(); tick();
+}
 function networkView() {
   const v = makeView("Network", "Settings"); v.append(h("h1", {}, "Network"));
   const hero = h("div", { class: "hero" }); v.append(hero);
@@ -1516,6 +1553,15 @@ function networkView() {
     const t = x.tether;
     const kids = [row("Wi-Fi", x.wifi.connected ? x.wifi.ssid : "Not connected"),
       row("Wi-Fi data since boot", x.wifi.rx >= 0 ? `↓ ${fmtB(x.wifi.rx)}  ↑ ${fmtB(x.wifi.tx)}` : "–")];
+    if (t && t.wifi) {
+      const j = t.wifi.join, can = x.offroad && !t.on_station && !(j && j.state === "joining");
+      const b = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, "Choose Network"),
+        h("div", { class: "desc" }, !x.offroad ? "Only while parked" : t.on_station ? "Turn off the hotspot first: it is using the C4's Wi-Fi" : !j || (j.state === "joined" && t.wifi.current !== j.ssid) ? "Join another Wi-Fi"
+          : j.state === "joining" ? `Joining ${j.ssid}…` : j.state === "joined" ? `Joined ${j.ssid}` : `Couldn't join ${j.ssid}. ${t.wifi.current ? `On ${t.wifi.current}` : "Not on Wi-Fi now"}. If its password changed, forget it on the C4 screen first.`)),
+        h("span", { class: "chev", html: CHEV }));
+      b.disabled = !can; b.addEventListener("click", wifiSheet);
+      kids.splice(1, 0, b);
+    }
     if (t) {
       const drop = "If this phone is connected through the C4's hotspot, it disconnects for a moment.";
       const sw = h("button", { class: "sw ctrl" + (t.active ? " on" : "") });

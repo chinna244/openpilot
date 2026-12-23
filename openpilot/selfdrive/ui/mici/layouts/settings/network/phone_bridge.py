@@ -4,13 +4,15 @@ The hotspot (concurrent ap0 or fallback on wlan0), its band and password belong 
 second WifiManager in another process would fight it. The phone app writes SettingsWebNetRequest; this applies it and
 publishes the state back in SettingsWebNetStatus.
 """
+import os
+import re
 import subprocess
 import threading
 import time
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, WifiState
 
 POLL_S = 0.5
 STATUS_S = 2.0
@@ -22,6 +24,9 @@ HOLD_PATTERN = "[j]etlink_hold.py"  # the app's Wake (or the PC's); the [j] keep
 READY_TIMEOUT_S = 120.0  # WifiManager setup at boot
 SETTLE_S = 30.0  # at boot, time for the client radio to join a known Wi-Fi before the hotspot starts
 TRIES, TRY_WAIT_S = 3, 20.0
+JOIN_TIMEOUT_S = 30.0  # joining a network, and going back to the previous one after a failed join
+JOIN_QUEUE_S = 120.0  # hotspot changes asked for before the join run first
+JOIN_GONE_S = 2.0  # not joining any more for this long: the join failed
 
 
 def _full_prime() -> bool:
@@ -151,6 +156,124 @@ def auto_step(wm, params, auto: AutoHotspot) -> bool | None:
   return want
 
 
+def scan_wifi(own_ssid: str) -> list[dict]:
+  """Networks around the C4 that it can join, strongest first. Asks NetworkManager directly: WifiManager only scans while
+  the C4's network page is open. Company logins (802.1X), WEP and WPA3-only are left out, WifiManager can't join them."""
+  out = subprocess.run(["nmcli", "-t", "-f", "SIGNAL,SECURITY,SSID", "device", "wifi", "list", "ifname", "wlan0", "--rescan", "yes"],
+                       capture_output=True, text=True, errors="replace", timeout=30, check=True,
+                       env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout  # nmcli alters names with a curly apostrophe (iPhones) in the C locale
+  nets: dict[str, dict] = {}
+  for line in out.splitlines():
+    signal, _, rest = line.partition(":")
+    security, _, ssid = rest.partition(":")
+    ssid = re.sub(r"\\(.)", r"\1", ssid)  # nmcli -t escapes ':' and '\'
+    kinds = set(security.split()) - {"--"}
+    if not ssid or ssid == own_ssid or not signal.isdigit() or "802.1X" in kinds or (kinds and not kinds & {"WPA1", "WPA2"}):
+      continue
+    if ssid not in nets or int(signal) > nets[ssid]["signal"]:
+      nets[ssid] = {"ssid": ssid, "signal": int(signal), "secure": bool(kinds)}
+  return sorted(nets.values(), key=lambda n: -n["signal"])
+
+
+class WifiPicker:
+  """The phone app's network list: scan, and join with a way back to the previous network. One job at a time."""
+
+  def __init__(self, wm, join_timeout=JOIN_TIMEOUT_S, gone=JOIN_GONE_S, poll=POLL_S):
+    self.wm, self.join_timeout, self.gone, self.poll = wm, join_timeout, gone, poll
+    self.nets: list[dict] | None = None  # None until the first scan
+    self.scanning = False
+    self.scan_failed = False
+    self.join: dict | None = None  # {"ssid", "state": joining | joined | failed}
+    self._busy = threading.Lock()
+
+  def state(self) -> dict:
+    nets = None if self.nets is None else [{**n, "saved": self.wm.is_connection_saved(n["ssid"])} for n in self.nets]
+    return {"nets": nets, "scanning": self.scanning, "scan_failed": self.scan_failed, "join": self.join, "current": self.wm.connected_ssid}
+
+  def request(self, req: dict) -> bool:
+    op, v = req.get("op"), req.get("value")
+    if op == "scan":
+      job, args = self._scan, ()
+    elif op == "join" and isinstance(v, dict) and isinstance(v.get("ssid"), str) and v["ssid"] and isinstance(v.get("password"), str):
+      if self.join is not None and self.join["state"] == "joining":
+        return False  # the phone sees the join that runs
+      if _onroad() or v["ssid"] == self.wm._tethering_ssid or self.wm.tethering_on_station() or not self.wm.ready.is_set():
+        self.join = {"ssid": v["ssid"], "state": "failed"}
+        return False
+      job, args = self._join, (v["ssid"], v["password"])
+    else:
+      return False
+    if op == "scan":
+      if not self.wm.ready.is_set() or not self._busy.acquire(blocking=False):
+        return False
+      self.scanning = True
+    else:
+      self.join = {"ssid": v["ssid"], "state": "joining"}
+
+    def run():
+      if op == "join":
+        self._busy.acquire()  # opening the list starts a scan: a join tapped meanwhile waits for it
+      try:
+        job(*args)
+      except Exception:
+        cloudlog.exception(f"phone_bridge {op}")
+        if op == "join":
+          self.join = {"ssid": v["ssid"], "state": "failed"}
+      finally:
+        self.scanning = False
+        self._busy.release()
+    threading.Thread(target=run, daemon=True, name=f"phone_bridge_{op}").start()
+    return True
+
+  def _scan(self) -> None:
+    self.scan_failed = True  # until it worked
+    self.nets = scan_wifi(self.wm._tethering_ssid)
+    self.scan_failed = False
+
+  def _wait_joined(self, ssid: str) -> bool:
+    started = threading.Event()  # WifiManager runs requests one by one: the time counts from when this one ran
+    self.wm._requests.put(started.set)
+    if not started.wait(JOIN_QUEUE_S):
+      return False
+    t0 = t_joining = time.monotonic()
+    while self.wm.connected_ssid != ssid:
+      t = time.monotonic()
+      if self.wm.wifi_state.status == ConnectStatus.CONNECTING and self.wm.wifi_state.ssid in (ssid, None):
+        t_joining = t
+      if t - t0 > self.join_timeout or t - t_joining > self.gone:
+        try:
+          self.wm._init_wifi_state()  # a missed signal must not undo a join that worked: ask NetworkManager
+        except Exception:  # still goes back to the previous network
+          cloudlog.exception("phone_bridge Wi-Fi state")
+        if t - t0 > self.join_timeout or self.wm.wifi_state != WifiState(ssid, ConnectStatus.CONNECTING):
+          return self.wm.connected_ssid == ssid
+        t_joining = t  # still joining: the state was left over from the previous network
+      time.sleep(self.poll)
+    return True
+
+  def _join(self, ssid: str, password: str) -> None:
+    wm = self.wm
+    prev = wm.wifi_state.ssid  # also one it is still connecting to
+    saved = wm.is_connection_saved(ssid)
+    if wm.connected_ssid != ssid:
+      if saved:  # connect_to_network deletes the saved profile first (its password and metered setting): never for a saved one
+        wm.activate_connection(ssid)
+      else:
+        wm.connect_to_network(ssid, password)
+      if not self._wait_joined(ssid):
+        if not saved:
+          wm.forget_connection(ssid)  # or the wrong password would count as a saved network
+        if not wm._active:  # else "wrong password" shows up when the C4's network page is opened some day
+          wm._callback_queue = []
+        if prev and prev != ssid:  # even if it looks connected: a join that ran late may still take it off
+          wm.activate_connection(prev)
+          self._wait_joined(prev)
+        self.join = {"ssid": ssid, "state": "failed"}
+        cloudlog.warning(f"phone_bridge: Wi-Fi join failed, back on the previous network: {prev is not None and wm.connected_ssid == prev}")
+        return
+    self.join = {"ssid": ssid, "state": "joined"}
+
+
 def _wait(cond, timeout: float) -> bool:
   t0 = time.monotonic()
   while not cond():
@@ -222,12 +345,13 @@ def _loop(wm, auto: AutoHotspot):
   pending = params.get("SettingsWebNetRequest") or []
   last_id = max((r.get("id", 0) for r in pending if isinstance(r, dict)), default=0)  # never replay one from before this start
   last_status, status_t = None, 0.0
+  picker = WifiPicker(wm)
   while True:
     try:
       for req in sorted((r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)), key=lambda r: r.get("id", 0)):
         if req.get("id", 0) > last_id:
           last_id = req["id"]
-          cloudlog.info(f"phone_bridge {req.get('op')} applied={apply_request(wm, req)}")
+          cloudlog.info(f"phone_bridge {req.get('op')} applied={picker.request(req) if req.get('op') in ('scan', 'join') else apply_request(wm, req)}")
           status_t = 0.0
       if time.monotonic() - status_t > STATUS_S:
         status_t = time.monotonic()
@@ -235,7 +359,7 @@ def _loop(wm, auto: AutoHotspot):
           auto_step(wm, params, auto)
         except Exception:  # never stops the status the phone reads
           cloudlog.exception("phone_bridge auto hotspot")
-        cur = status(wm)
+        cur = {**status(wm), "wifi": picker.state()}
         if cur != last_status:  # write only on change
           params.put("SettingsWebNetStatus", cur)
           last_status = cur
