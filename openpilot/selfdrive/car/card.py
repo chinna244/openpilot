@@ -25,6 +25,7 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 from openpilot.sunnypilot.selfdrive.car.card_ext import CardExt
+from openpilot.sunnypilot.selfdrive.car.tpms_read import read_tpms
 
 REPLAY = "REPLAY" in os.environ
 
@@ -116,6 +117,11 @@ class Car:
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP, self.CI.CP_SP)
       self.CP = self.CI.CP
       self.CP_SP = self.CI.CP_SP
+
+      # tire pressures, once, before pandad leaves ELM327 for the car's safety mode. Not in process replay, which sets
+      # REPLAY after this module is imported: read it here
+      if "REPLAY" not in os.environ:
+        read_tpms(*self.can_callbacks, self.CP.carFingerprint)
 
       # continue onto next fingerprinting step in pandad
       self.params.put_bool("FirmwareQueryDone", True, block=True)
