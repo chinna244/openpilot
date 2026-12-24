@@ -25,7 +25,7 @@ def test_drives_stay_after_the_param_drops_them():
 
 def test_the_current_drive_is_shown_and_updated():
   fuel_log.sync({"a": entry(1000)}, 1000)
-  assert fuel_log.view({"a": entry(1000, end=30)})["drives"] == [[400, 1000, 47.5, 30, 1.0, 10.0]]
+  assert fuel_log.view({"a": entry(1000, end=38)})["drives"] == [[400, 1000, 47.5, 38, 1.0, 10.0]]
   assert fuel_log.view(None)["drives"] == [ROW]  # not saved by looking at it
 
 
@@ -61,3 +61,9 @@ def test_a_file_that_cannot_be_read_is_not_replaced():
   with open(storage.path(fuel_log.FILE), "w") as f:
     f.write(whole)
   assert fuel_log.sync({"b": entry(5000)}, 5000) and len(fuel_log.view(None)["drives"]) == 2
+
+
+def test_a_start_level_the_car_takes_back():
+  storage.save_json(fuel_log.FILE, {"odd": [1, 2, 100.0, 87.5, 0.143, 2.4], "long": [3, 4, 44.5, 15.0, 4.276, 101.9], "hill": [5, 6, 50, 45, 0.1, 1],
+                                    "refuel with the car on": [7, 8, 20, 100, 0.1, 1]})
+  assert [d[2] for d in fuel_log.view(None)["drives"]] == [88.4, 44.5, 50, 20]

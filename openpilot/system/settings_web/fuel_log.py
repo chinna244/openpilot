@@ -9,6 +9,7 @@ from openpilot.system.settings_web import storage
 FILE = "fuel.json"  # {route: [start t, end t, start %, end %, gallons, miles]}
 KEEP_S = 2 * 366 * 86400
 TANK_GAL = 15.3     # CX-5 AWD, 58 L
+SETTLE_PCT = 8      # a start level this much above what the drive used and left is not real
 _lock = threading.Lock()
 
 
@@ -33,6 +34,13 @@ def _entries(param) -> dict[str, list]:
   return out
 
 
+def _settled(d: list) -> list:
+  """The car sometimes reports a full tank at the start and slides back to the real level within minutes (10-23: 100 to 87.5 %
+  on 0.14 gal): such a start becomes what the end and the fuel used say, or it would look like a refuel."""
+  start = d[3] + d[4] / TANK_GAL * 100
+  return [*d[:2], round(start, 1), *d[3:]] if d[2] - start > SETTLE_PCT else d
+
+
 def merged(param) -> dict[str, list]:
   return {**_saved(), **_entries(param)}
 
@@ -50,4 +58,4 @@ def sync(param, now: float) -> bool:
 
 
 def view(param) -> dict:
-  return {"drives": sorted(merged(param).values(), key=lambda v: v[1]), "tank_gal": TANK_GAL}
+  return {"drives": sorted(map(_settled, merged(param).values()), key=lambda v: v[1]), "tank_gal": TANK_GAL}
