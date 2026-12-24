@@ -421,7 +421,8 @@ class App:
     loc = device_location()
     if loc:
       loc["place"] = place_name_nowait(loc["lat"], loc["lng"])
-    return {"values": values, "caps": caps, "device": stats, "live": live, "location": loc, "maps": bool(mapbox_token()), "ui": ui_version()}
+    return {"values": values, "caps": caps, "device": stats, "live": live, "location": loc, "maps": bool(mapbox_token()), "ui": ui_version(),
+            "note": PUSH.notes.newest() if PUSH else None}
 
   def set_value(self, key: str, value, source: str = "phone") -> tuple[bool, str]:
     from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
@@ -2397,6 +2398,12 @@ def push_action(body: dict, origin: str) -> tuple[bool, str, dict]:
     del PUSH_TRACE[:-30]
     cloudlog.info(f"settings_web.push_trace {ev} {link}")
     return True, "", {}
+  if action == "read":  # a notification's page was opened: its link, or its id from the list
+    link = body.get("link")
+    if not isinstance(link, str | int) or isinstance(link, bool):
+      return False, "bad request", {}
+    PUSH.notes.read(link)
+    return True, "", {}
   if action == "subscribe":
     ok, msg = PUSH.subscribe(body.get("sub"), body.get("events"), origin)
     return ok, msg, {}
@@ -2501,7 +2508,7 @@ def shutdown_notice_loop(stop: threading.Event):
       done = notice["id"]
       if PUSH.has_subs():
         reason = notice.get("reason") or "power off"
-        PUSH.send("problem", "C4 shutting down", f"Shutting down now: {reason}.", url="/", tag="shutdown", urgent=True)  # even after a failed push
+        PUSH.send("problem", "C4 shutting down", f"Shutting down now: {reason}.", url="/#/d/battery", tag="shutdown", urgent=True)  # even after a failed push
       params.put("ShutdownNoticeSent", done, block=True)
       params.remove("ShutdownNotice")  # a restarted settings_web does not push it again
     except Exception:
@@ -2757,6 +2764,8 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/push":
         if parse_qs(urlsplit(self.path).query).get("trace"):
           return self._json(HTTPStatus.OK, list(PUSH_TRACE))
+        if parse_qs(urlsplit(self.path).query).get("notes"):
+          return self._json(HTTPStatus.OK, {"notes": PUSH.notes.all()})
         return self._json(HTTPStatus.OK, {"key": PUSH.public_key()})
       if path == "/api/timeline":
         q = parse_qs(urlsplit(self.path).query)
@@ -2955,6 +2964,10 @@ def main():
   from openpilot.common.hardware.hw import Paths
   HISTORY = SettingsHistory(history_value, history_keys, HISTORY_HIDDEN, HISTORY_UNSET_OK)
   PUSH = Push()
+  try:
+    PUSH.notes.read("shutdown", key="tag")  # the C4 is on again
+  except OSError:
+    cloudlog.exception("settings_web.notes")  # a full disk must not keep the app from starting
   NOTIFIER = Notifier(PUSH)
   threading.Thread(target=HISTORY.loop, args=(stop,), daemon=True, name="history").start()
   threading.Thread(target=notify_loop, args=(stop,), daemon=True, name="notify").start()

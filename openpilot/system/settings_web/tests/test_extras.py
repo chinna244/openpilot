@@ -552,6 +552,63 @@ class TestExtras(OpenpilotTestCase):
     assert n.report_ready({"route": "r", "end": time.time(), "miles": 3.2, "engaged_pct": 80, "disengagements": [{}], "hard_brakes": []})  # noqa: TID251
     assert calls[-1] == ("report", "Drive report")
 
+  def test_notes_unread_until_opened(self, monkeypatch):
+    notes, clock = push.Notes(), [1000.0]
+    monkeypatch.setattr(push.time, "time", lambda: clock[0])
+    notes._notes = []
+    notes.add("Update ready", "x", "/#/p/software", "update")
+    notes.add("Drive report", "3.6 mi", "/#/r/a", "report-a")
+    clock[0] += 20
+    n = notes.newest()
+    assert (n["title"], n["url"], n["age"], n["read"], n["fresh"]) == ("Drive report", "#/r/a", 20, False, 2)
+    clock[0] += push.Notes.FRESH_S
+    assert notes.newest()["fresh"] == 0
+    clock[0] -= push.Notes.FRESH_S
+    assert [x["title"] for x in push.Notes().all()] == ["Drive report", "Update ready"]  # kept over a restart
+    assert notes.read("#/r/a") and not notes.read("#/r/a") and notes.newest() is None  # an older unread one isn't pushed forward
+    assert [x["read"] for x in notes.all()] == [True, False] and notes.read(notes.all()[1]["id"]) and all(x["read"] for x in notes.all())
+    notes.add("Update ready", "newer", "/#/p/software", "update")
+    notes.add("Update ready", "newest", "/#/p/software", "update")
+    assert [x["read"] for x in notes.all()][:2] == [False, True]  # one per kind
+    clock[0] = 500.0  # the C4 started with an old clock
+    assert notes.newest() is None
+    clock[0] = 1020.0 + push.Notes.SHOW_S
+    assert notes.newest() is None
+    for i in range(40):
+      notes.add("t", "b", "/#/r/x", f"t{i}")
+    ids = [x["id"] for x in notes.all()]
+    assert len(ids) == push.Notes.KEEP and ids == sorted(set(ids), reverse=True)
+    notes.add("C4 shutting down", "b", "/#/d/battery", "shutdown")
+    assert notes.read("shutdown", key="tag") and notes.newest() is None
+    for bad in ("x", {"a": 1}, [1, {"id": 1}]):
+      storage.save_json(push.Notes.FILE, bad)
+      assert push.Notes().all() == []
+
+  def test_a_sent_push_is_remembered_and_a_failed_one_is_not(self, monkeypatch):
+    import requests
+    p, sent = push.Push(), []
+    p.notes._notes = []
+    monkeypatch.setattr(push, "encrypt", lambda *a: b"x")
+    monkeypatch.setattr(push, "vapid_header", lambda *a: "v")
+    p._data["subs"] = [{"endpoint": f"https://web.push.apple.com/{i}", "p256dh": "AA", "auth": "AA", "events": ["report"]} for i in range(2)]
+    status = [500]
+    monkeypatch.setattr(requests, "post", lambda *a, **k: sent.append(a) or type("R", (), {"status_code": status[0], "ok": status[0] < 300, "text": ""})())
+    assert p.send("report", "Drive report", "b", url="/#/r/a", tag="t") == 0 and p.notes.newest() is None
+    p._backoff.clear()
+    status[0] = 201
+    assert p.send("report", "Drive report", "b", url="/#/r/a", tag="t") == 2 and len(p.notes.all()) == 1
+    monkeypatch.setattr(sw, "PUSH", p)
+    assert sw.APP.state()["note"]["url"] == "#/r/a"
+    for bad in (None, True, [], {}):
+      assert not sw.push_action({"action": "read", "link": bad}, "")[0]
+    assert sw.push_action({"action": "read", "link": "#/r/a"}, "")[0] and sw.APP.state()["note"] is None
+
+  def test_every_notification_has_a_page(self):
+    import re
+    for mod in (push, sw):
+      with open(mod.__file__) as f:
+        assert not re.findall(r'send\([^\n]*url="/"', f.read())
+
   def test_report_notification_text(self, monkeypatch):
     bodies = []
     monkeypatch.setattr(sw.PUSH, "send", lambda ev, title, body, **kw: bodies.append(body) or 1)

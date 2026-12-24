@@ -89,9 +89,60 @@ def vapid_header(priv, endpoint: str, sub: str, now: float | None = None) -> str
   return f"vapid t={jwt}, k={b64u(_pub_bytes(priv))}"
 
 
+class Notes:
+  """The last notifications a phone took, each unread until its page was opened in the app. iOS often only brings an app from
+  the background to the front when a notification is tapped, without its link (WebKit bug 268797): the app then asks for the
+  newest one here."""
+  FILE, KEEP, SHOW_S, FRESH_S = "notes.json", 30, 86400, 300
+
+  def __init__(self):
+    self._lock = threading.Lock()
+    data = storage.load_json(self.FILE, [])
+    keys = {"id", "t", "title", "body", "url", "tag", "read"}
+    self._notes = [n for n in data if isinstance(n, dict) and keys <= n.keys()] if isinstance(data, list) else []
+
+  def add(self, title: str, body: str, url: str, tag: str) -> None:
+    with self._lock:
+      now = time.time()  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+      for n in self._notes:  # a newer one of the same kind replaces it
+        n["read"] = n["read"] or n["tag"] == tag
+      last = self._notes[-1]["id"] if self._notes else 0
+      self._notes.append({"id": max(last + 1, int(now * 1000)), "t": now, "title": title, "body": body,
+                          "url": url.removeprefix("/"), "tag": tag, "read": False})
+      del self._notes[:-self.KEEP]
+      storage.save_json(self.FILE, self._notes)
+
+  def read(self, link: str | int, key: str = "url") -> bool:
+    """link: a page (every notification for it) or one notification's id."""
+    with self._lock:
+      hit = [n for n in self._notes if not n["read"] and link == n["id" if isinstance(link, int) else key]]
+      for n in hit:
+        n["read"] = True
+      if hit:
+        storage.save_json(self.FILE, self._notes)
+      return bool(hit)
+
+  def _view(self, n: dict) -> dict:
+    return {**n, "age": round(time.time() - n["t"], 1)}  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
+
+  def newest(self) -> dict | None:
+    """The newest one while it is unread and from the last day, and how many unread ones came in the last minutes ("fresh": a
+    lost tap can be any of them). None with a clock that is behind it (the C4 just started)."""
+    with self._lock:
+      n = self._view(self._notes[-1]) if self._notes and not self._notes[-1]["read"] else None
+      if n:
+        n["fresh"] = sum(not x["read"] and n["t"] + n["age"] - x["t"] < self.FRESH_S for x in self._notes)
+    return n if n and 0 <= n["age"] < self.SHOW_S else None
+
+  def all(self) -> list[dict]:
+    with self._lock:
+      return [self._view(n) for n in reversed(self._notes)]
+
+
 class Push:
   def __init__(self):
     self._lock = threading.Lock()
+    self.notes = Notes()
     data = storage.load_json(FILE, {})
     self._data = data if isinstance(data, dict) else {}
     self._priv = None
@@ -184,6 +235,11 @@ class Push:
           gone.append(s["endpoint"])  # the phone removed the app or turned notifications off
         elif r.ok:
           ok += 1
+          if ok == 1:  # at once: the phone may already be opening it
+            try:
+              self.notes.add(title, body, url, tag or event or "c4")
+            except OSError:
+              cloudlog.exception("settings_web.notes")
           self._backoff.pop(s["endpoint"], None)
         else:
           self._failed(s["endpoint"])
@@ -258,7 +314,7 @@ class Notifier:
       free = device.get("storage_free")
       wall = time.time()  # noqa: TID251 - wall clock (timestamps the phone shows / JWT expiry)
       if free is not None and free < STORAGE_LOW_PCT and wall - (self.push.state("storage", 0) or 0) > STORAGE_REPEAT_S:
-        if self.push.send("problem", "C4 storage almost full", f"{free}% free. Old drives get deleted first.", url="/", tag="storage"):
+        if self.push.send("problem", "C4 storage almost full", f"{free}% free. Old drives get deleted first.", url="/#/t/drive", tag="storage"):
           self.push.set_state("storage", wall)
           sent.append("storage")
     return sent

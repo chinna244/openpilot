@@ -131,7 +131,7 @@ function setOnline(v) {
       fromCache = false; cacheT = Date.now(); $("#banner").textContent = "Reconnecting to your C4…";
       // only a changed settings list needs a reload; these fields change while the C4 runs (model switch, every call)
       const shape = (x) => JSON.stringify({ ...x, generated_at: 0, capabilities: 0, default_big_model: 0, chestnut_active: 0 });
-      api("/api/schema").then((sc) => { const re = shape(sc) !== shape(schema); schema = sc; cacheT = 0; saveCache(); if (re) location.replace(freshHere(false)); }, () => { cacheT = 0; });
+      api("/api/schema").then((sc) => { const re = shape(sc) !== shape(schema); schema = sc; cacheT = 0; saveCache(); if (re) location.replace(freshHere(true)); }, () => { cacheT = 0; });
     }
     saveCache();
   }
@@ -158,7 +158,7 @@ function checkVersion(v) {
   if (v !== uiVersion && !busyUI()) location.replace(freshHere(true));
 }
 // a reload that opens the page on screen again (/?fresh=1 alone landed on the tab's first page: Install on Software ->
-// Settings); with no page open, a new version's reload opens a link tapped in the last minute (it may not have opened yet).
+// Settings); with no page open, a new version's reload opens a link tapped since the app came up (it may not have opened yet).
 // here=1: boot doesn't take the page's link for a tapped one (that would ignore a real tap on it for a minute).
 function freshHere(withLink) {
   // the page on screen, by its own link (a sub-panel has none: the page it was opened from), not the address: a link the
@@ -167,7 +167,7 @@ function freshHere(withLink) {
   let here = "";
   for (let i = stack.length - 1; i > 0 && !here; i--) { const r = stack[i].route || ""; here = /^#\/(drive|d\/jetlink|s\/)/.test(r) ? "" : r; }
   if (here) return "/?fresh=1&here=1" + here;
-  return "/?fresh=1" + (withLink && lastLink.hash && Date.now() - lastLink.at < 60000 ? lastLink.hash : "");
+  return "/?fresh=1" + (withLink && lastLink.hash && lastLink.at > cameUp - 1000 && Date.now() - lastLink.at < 60000 ? lastLink.hash : "");
 }
 (() => {
   const PULL = 80; let y0 = null, dy = 0;
@@ -192,7 +192,7 @@ const tick = (fn) => { fn.tick = true; return fn; };
 let stateSig = "", fullDrawT = 0;
 function applyState(s, changedByDevice) {
   checkVersion(s.ui);
-  const prev = state.values; state = s;
+  const prev = state.values; state = s; noteTick();
   for (const [k, v] of pending) if (eq(state.values[k], v)) pending.delete(k);
   const sig = JSON.stringify([s.values, s.caps, s.maps, [...pending.keys()]]);
   if (sig === stateSig && Date.now() - fullDrawT < 10000) { updaters.forEach((fn) => { if (fn.tick) fn(null); }); return; }
@@ -209,7 +209,7 @@ function openTrace(ok) {
   const line = `snap=${o.snap} kept=${document.documentElement.dataset.kept ? 1 : 0} resp=${Math.round(n.responseStart || 0)} paint=${o.paint} js=${o.js} ui=${o.ui} data=${ok ? Math.round(performance.now()) : "fail"}`;
   api("/api/push", { action: "trace", ev: o.link ? "open-link" : "open", hash: o.link ? `${o.link.slice(0, 24)} ${line}` : line }).catch(() => {});
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden && window.__open && window.__open.sent) api("/api/push", { action: "trace", ev: "show", hash: "" }).catch(() => {}); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && window.__open && window.__open.sent) listedNotes().then((x) => pageTrace("show", x)); });
 async function poll() {
   if (window.__open && window.__open.ui == null) window.__open.ui = Math.round(performance.now());
   clearTimeout(pollTimer);
@@ -257,7 +257,7 @@ function toast(icon, text, bad) {
 }
 function openSheet(content) {
   const s = $("#sheet"); s.replaceChildren(h("div", { class: "grab" }), content);
-  s.scrollTop = 0; $("#scrim").classList.add("show"); s.classList.add("show");
+  delete s.dataset.look; s.scrollTop = 0; $("#scrim").classList.add("show"); s.classList.add("show");
 }
 function closeSheet() { $("#sheet").classList.remove("show"); $("#scrim").classList.remove("show"); sheetUpdater && updaters.delete(sheetUpdater); sheetUpdater = null; }
 let sheetUpdater = null;
@@ -462,6 +462,7 @@ const IOS_APP = navigator.standalone === true;
 let lastPop = -1e9, lastBack = -1e9, swiping = false, ignorePopUntil = 0, baseLen = 1;
 function pushView(v, fns, route) {
   if (performance.now() - lastPush < 450) return false; // double tap
+  if (route) noteOpened(route, false);
   lastPush = performance.now();
   const prev = stack[stack.length - 1];
   v.classList.add("off", "shadowed"); $("#stack").append(v);
@@ -2565,7 +2566,8 @@ async function reportSheet(route, title) {
   const play = h("button", { class: "btn", style: "margin-top:0" }, "Open Drive Page");
   play.addEventListener("click", () => openDrivePage(route));
   const kids = [h("div", { class: "stitle" }, title || "Drive report")];
-  if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); return; }
+  noteOpened(`#/r/${route}`, true);
+  if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); $("#sheet").dataset.look = "1"; return; }
   const t0 = r.start_wall || r.start; // the log's own clock; the folder time is up to a minute late
   const at = (t) => (t0 ? new Date((t0 + t) * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : `${Math.floor(t / 60)} min in`);
   kids.push(h("div", { class: "tiles", style: "margin-bottom:14px" },
@@ -2581,6 +2583,7 @@ async function reportSheet(route, title) {
   kids.push(...list(`Hard braking · ${r.hard_brakes.length}`, r.hard_brakes.map((x) => line(`Hard brake at ${x.mph} mph`, `${Number(x.accel).toFixed(1)} m/s² · ${x.engaged ? "openpilot driving" : "you driving"}`, at(x.t)))));
   if (r.missing) kids.push(h("div", { class: "group-desc" }, `${plural(r.missing, "minute")} of this drive couldn't be read.`));
   openSheet(h("div", {}, ...kids));
+  $("#sheet").dataset.look = "1";
 }
 
 // ---------- drive page: road video with the drive's data under it, synced (drives on the C4, parked) ----------
@@ -2945,7 +2948,14 @@ const b64uBytes = (s) => { const b = atob((s + "===".slice((s.length + 3) % 4)).
 async function swReg() { if (!("serviceWorker" in navigator) || !window.isSecureContext) return null; try { return await navigator.serviceWorker.register("/sw.js"); } catch (e) { return null; } }
 function notifyView() {
   const v = makeView("Notifications", "Settings"); v.append(h("h1", {}, "Notifications"));
-  const body = h("div", {}); v.append(body);
+  const recent = h("div", {}), body = h("div", {}); v.append(recent, body);
+  async function renderRecent() {
+    let notes = []; try { notes = (await api("/api/push?notes=1")).notes; } catch (e) { return; }
+    recent.replaceChildren(...(notes.length ? [h("div", { class: "group-title" }, "Recent"), h("div", { class: "card" }, ...notes.slice(0, 10).map((n) => {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, n.read ? null : h("i", { class: "unread" }), n.title), h("div", { class: "desc" }, n.body), h("div", { class: "desc" }, fmtWhen(n.t))), h("span", { class: "chev", html: CHEV }));
+      r.addEventListener("click", () => { const dot = r.querySelector(".unread"); if (dot) dot.remove(); openLink(n.url); });
+      return r; }))] : []));
+  }
   const EV = [["update", "Update ready", "A new version is downloaded and ready to install"], ["problem", "C4 problem", "A process stopped, overheating, storage almost full, or a tire below 30 psi"], ["report", "Drive report", "A short summary after you park"]];
   async function turnOn() {
     try {
@@ -2993,12 +3003,15 @@ function notifyView() {
     });
     body.replaceChildren(h("div", { class: "group-title" }, "Tell me when"), card, test, off, h("div", { class: "group-desc", style: "text-align:center" }, "Sent by your C4 while it's online (Wi-Fi or SIM)."));
   }
-  if (pushView(v, [], "#/d/notify")) render();
+  if (pushView(v, [], "#/d/notify")) { render(); renderRecent(); }
 }
 // a tapped notification: open what it's about
 let lastLink = { hash: "", at: 0 };
 function openLink(hash) {
   lastLink = { hash, at: Date.now() };
+  if (!/^#\/r\//.test(hash || "")) { noteOpened(hash, true); if (lookOnly()) closeSheet(); } // a report: once it is there (reportSheet)
+  if (stack.length > 1 && stack[stack.length - 1].route === hash) return; // already on screen
+  if (hash === "#/t/drive") { closeSheet(); return showTab("drive"); }
   const rm = (hash || "").match(/^#\/r\/([\w-]+)/); if (rm) return reportSheet(rm[1], "Drive report");
   const dm = (hash || "").match(/^#\/drive\/([\w-]+)/); if (dm) return openDrivePage(dm[1]);
   if (hash === "#/d/logs") return logsView();
@@ -3024,7 +3037,54 @@ async function takeOpen(deep) {
   try { const c = await caches.open("c4-open"), r = await c.match("/__open"); if (!r) return; const j = await r.json(); await c.delete("/__open"); openOnce(j.hash, j.t, deep); } catch (e) {}
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { takeOpen(); setTimeout(takeOpen, 1000); } });
-const pageTrace = (ev, hash) => fetch("/api/push", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify({ action: "trace", ev, hash }) }).catch(() => {});
+const tellC4 = (body) => fetch("/api/push", { method: "POST", credentials: "same-origin", keepalive: true, headers: { "Content-Type": "application/json", "X-C4": "1" }, body: JSON.stringify(body) }).catch(() => {}); // keepalive: a reload right after doesn't drop it
+const pageTrace = (ev, hash) => tellC4({ action: "trace", ev, hash });
+// ---------- a notification whose link iOS dropped ----------
+// A tap opens its page through its link (linkNavigated, or boot with the app closed), but iOS often only brings the app from the
+// background to the front, without the link (WebKit bug 268797). The C4 keeps each notification unread until its page was opened
+// (push.py Notes; the newest comes with every state): when the app comes up without a link, a new one that came in the last
+// minutes opens by itself, and an older one is offered in a bar. The app can't tell a lost tap from its icon.
+// iPhone's app only: other browsers deliver the tap, and would take the phone's notification.
+const LINK_WAIT_MS = 800, RECOVER_S = 300, RECOVER_MS = 15000;
+let cameUp = Date.now(), upPending = true, touched = 0; // upPending: back in view and not decided yet
+const notesDone = new Set(); // opened or dismissed here: a state already on its way can still carry them
+document.addEventListener("pointerdown", () => { touched = Date.now(); }, true);
+const lookOnly = () => $("#sheet").classList.contains("show") && $("#sheet").dataset.look === "1"; // a drive report: nothing to lose under it
+const noteSeen = (id) => { try { if (id === undefined) return +localStorage.getItem("c4noteSeen") || 0; localStorage.setItem("c4noteSeen", id); } catch (e) {} return 0; };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { cameUp = Date.now(); upPending = true; } });
+function noteOpened(link, tapped) { // tapped: a link, which can be an older notification's than the one in the state
+  const n = state.note, mine = n && (n.url === link || n.id === link);
+  if (mine) { notesDone.add(n.id); state.note = null; noteBar(); }
+  if (mine || tapped) tellC4({ action: "read", link });
+}
+function noteBar() {
+  const n = state.note, top = stack[stack.length - 1], el = $("#notebar");
+  const show = !!n && !upPending && !(top && top.route === "#/d/notify") && !document.body.classList.contains("fullframe");
+  if (show && el.dataset.id !== String(n.id)) {
+    const text = h("button", { class: "nt" }, h("b", {}, n.title), h("span", {}, n.body)), open = h("button", { class: "no" }, "Open"), x = h("button", { class: "nx", "aria-label": "Dismiss" }, "✕");
+    for (const b of [text, open]) b.addEventListener("click", () => openLink(n.url));
+    x.addEventListener("click", () => noteOpened(n.id, false));
+    el.replaceChildren(text, open, x); el.dataset.id = n.id;
+  }
+  el.classList.toggle("show", show); document.body.classList.toggle("hasnote", show);
+}
+function noteTick() { // with every state from the C4
+  if (state.note && notesDone.has(state.note.id)) state.note = null;
+  const n = state.note;
+  if (document.hidden || stack.length < 1 || (uiVersion && state.ui && state.ui !== uiVersion && !busyUI())) return; // about to reload: the new page decides
+  if (upPending) {
+    if (Date.now() - cameUp < LINK_WAIT_MS) return; // the link comes first when iOS sends it
+    upPending = false;
+    if (IOS_APP && n && n.id !== noteSeen() && n.age < RECOVER_S && lastLink.at < cameUp - 1000 && touched < cameUp && Date.now() - cameUp < RECOVER_MS && (!busyUI() || lookOnly())) {
+      const link = n.fresh > 1 ? "#/d/notify" : n.url; // several just came: any of them can be the tapped one
+      noteSeen(n.id); pageTrace("recover", link); openLink(link); return;
+    }
+  }
+  if (n) noteSeen(n.id); // it came while the app was in view, or it is in the bar now
+  noteBar();
+}
+// for the trace: iOS may list the notifications still on the phone (a tapped one is gone then), which would tell a tap for sure
+const listedNotes = async () => { try { const l = await (await navigator.serviceWorker.getRegistration()).getNotifications(); return `listed=${l.length} ${l.map((x) => x.tag).join(",")}`.slice(0, 90); } catch (e) { return "listed=?"; } };
 
 // last schema + state, so the app opens with them when the C4 can't be reached
 let fromCache = false, cacheT = 0;
@@ -3074,13 +3134,14 @@ async function boot() {
   }
   (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if (x.key && x.widget && x.title) keyTitles[x.key] ??= x.title; Object.values(x).forEach(walk); } })(schema);
   const deep = location.hash || "";
-  if (deep && !/[?&]here=1/.test(location.search)) lastLink = { hash: deep, at: Date.now() }; // opened by a tap with the app closed: not opened again below (a reload's own page: freshHere)
+  if (deep && !/[?&]here=1/.test(location.search)) { lastLink = { hash: deep, at: Date.now() }; if (!/^#\/r\//.test(deep)) noteOpened(deep, true); } // opened by a tap with the app closed: not opened again below (a reload's own page: freshHere)
   st.replaceChildren(); stack.length = 0; updaters.clear(); swListeners.clear(); cloudListeners.clear(); netListeners.clear();
   for (const [id, make] of [["drive", driveTab], ["settings", settingsTab], ["c4", deviceTab], ["health", healthTab]]) {
     const t = make(); tabs[id] = { el: t.v }; st.append(t.v); t.fns.forEach((f) => { updaters.add(f); f(null); });
   }
   const m = deep.match(/^#\/(p|v|c|n|x|d)\/(\w+)/);
   let first = null; try { first = sessionStorage.getItem("tab"); } catch (e) {}
+  if (deep === "#/t/drive") first = "drive";
   if (!first) first = !m ? "drive" : m[1] === "d" && m[2] === "battery" ? "health" : "cnd".includes(m[1]) ? "c4" : "settings";
   curTab = tabs[first] ? first : "drive"; tabs[curTab].el.classList.remove("tabhide"); stack.push({ el: tabs[curTab].el, fns: [] });
   buildTabBar();
