@@ -9,7 +9,6 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.firm_stop import FirmStop, FIRM_STOP_PLAN_V
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -79,6 +78,7 @@ FOLLOW_COAST_EXIT_JERK = 2.0  # m/s^3, out of it when a check fails
 FOLLOW_COAST_HARD_LEAD_A = -1.0  # m/s^2: a lead braking this hard ends the hold at once
 FOLLOW_COAST_HARD_T = 1.0  # s: closer than this ends the hold at once
 FOLLOW_COAST_HARD_A = -1.0  # m/s^2: the MPC asking this much (a cut-in) ends the hold at once
+FORCE_STOP_STOPPING_V = 0.3  # m/s: under it Vision Force Stop asks Mazda for the stopping state
 # Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
 # the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
 RESUME_LAUNCH_ACCEL = 1.2  # m/s^2: the e2e candidate is lifted to at least this; the other candidates still cap it
@@ -106,7 +106,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
     self.dt = dt
-    self.firm_stop = FirmStop()
     self.vision_force_stop = VisionForceStop(params)
     self.force_stop_plan = StopPlan()
     self.pre_turn = PreTurnPlanner()
@@ -355,14 +354,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         a_cruise = self.a_hill_exit
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    # the model's planned stop, finished steadily instead of tapered: only ever lower than the e2e candidate
-    lead_one = sm['radarState'].leadOne
-    a_firm = self.firm_stop.update(v_ego, sm['modelV2'].velocity.x, sm['modelV2'].position.x,
-                                   self.CP.openpilotLongitudinalControl and not reset_state, output_a_target_e2e,
-                                   lead_one.dRel if lead_one.present else math.inf,
-                                   committed_stop=self.force_stop_plan.forcing)
-    output_a_target_e2e = min(output_a_target_e2e, a_firm)
-    output_should_stop_e2e = output_should_stop_e2e or self.firm_stop.should_stop
     output_a_target_e2e, output_should_stop_e2e = self.resume_launch(sm, v_ego, reset_state, output_a_target_e2e,
                                                                      output_should_stop_e2e, output_a_target_mpc, a_cruise)
 
@@ -374,8 +365,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     # on Mazda ForceStop's stop asks for the stopping state only as slow as every other stop does: above it Mazda's STOPPING
-    # barely brakes (route 59 t=227.8, 0.64 m/s, -1.0 sent, 3.8 s to stand still), so its ceiling and the firm finish brake it down
-    force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FIRM_STOP_PLAN_V)
+    # barely brakes (route 59 t=227.8, 0.64 m/s, -1.0 sent, 3.8 s to stand still), so its ceiling brakes it down
+    force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FORCE_STOP_STOPPING_V)
     self.output_should_stop = force_should_stop or any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
     # the map caps (pre-turn slowdown, card stop slowdown): each only ever lowers the plan

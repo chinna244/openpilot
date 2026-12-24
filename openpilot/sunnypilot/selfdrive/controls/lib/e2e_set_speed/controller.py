@@ -39,7 +39,6 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.firm_stop import plan_stop_distance
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 
@@ -99,19 +98,15 @@ LIFT_RISE_HIGHWAY = 0.25  # m/s^3
 TOWN_LIFT_BP = [12.5, 15.6]  # m/s, 28 to 35 mph
 TOWN_LIFT_MAX = 0.6  # m/s^2
 
-# Plan-lead braking. Before a stop the model's action lags its own plan: route 0000016a t=153-158 the plan slowed
-# to 5 mph within 100-130 m (a constant -0.7 to -1.0 m/s^2) while the action stayed at -0.04 to -0.26, then it
-# braked at -2.3 and the driver took over. Without a lead, once the plan has needed PLB_ON or more for PLB_ARM,
-# the e2e candidate brakes at PLB_GAIN of what the plan needs until it needs less than PLB_OFF. Replayed on routes
-# 00000166-0000016a: 27 episodes, 22 ahead of a real slowdown, 5 ahead of a partial one, none on a clear road.
-PLB_ON = -0.6  # m/s^2
-PLB_OFF = -0.3  # m/s^2
-PLB_ARM = 0.5  # s
-PLB_GAIN = 0.8
-PLB_MIN = -1.5  # m/s^2, past this the model's own braking leads
-PLB_DROP = 0.5  # m/s, plan speeds this far under the start count as slowing
-PLB_JERK = 1.0  # m/s^3, into the brake
-PLB_RELEASE = 1.0  # m/s^3, out of it
+# No lift once the model's plan has needed SLOWING_DECEL or more for SLOWING_T.
+SLOWING_DECEL = -0.3  # m/s^2
+SLOWING_T = 0.5  # s
+SLOWING_DROP = 0.5  # m/s, plan speeds this far under the start count as slowing
+
+# A planned stop: the plan gets under PLAN_STOP_V and stays under PLAN_GO_V for PLAN_STAY_T after it.
+PLAN_STOP_V = 0.3  # m/s
+PLAN_GO_V = 0.5  # m/s
+PLAN_STAY_T = 2.0  # s
 
 # Departure. After an engaged stop the model can crawl at 2-5 mph for seconds across an empty intersection: route
 # 00000066 t=251 a stop-sign departure held 3.7-4.7 mph for 3 s with the plan at -0.1..0.0, 00000037 t=257 2 mph for
@@ -168,10 +163,20 @@ def lift_max(v_ego: float) -> float:
 def plan_decel(vel: np.ndarray, pos: np.ndarray) -> float:
   """Constant acceleration (<= 0) that meets the slowest-to-reach point of the model's plan."""
   v0 = float(vel[0])
-  slow = vel < v0 - PLB_DROP
+  slow = vel < v0 - SLOWING_DROP
   if not slow.any():
     return 0.
   return float(np.min((vel[slow] ** 2 - v0 ** 2) / (2. * np.maximum(pos[slow] - pos[0], 1.))))
+
+
+def plans_stop(vel: np.ndarray) -> bool:
+  """The model's plan stops ahead and stays stopped. One that starts that slow (its first point is the current speed) is
+  pulling away: no stop ahead."""
+  stop = np.flatnonzero(vel < PLAN_STOP_V)
+  if vel[0] < PLAN_STOP_V or not len(stop):
+    return False
+  after = (T_IDXS >= T_IDXS[stop[0]]) & (T_IDXS <= T_IDXS[stop[0]] + PLAN_STAY_T)
+  return not bool((vel[after] >= PLAN_GO_V).any())
 
 
 def lead_launch(lead, v_ego: float) -> float:
@@ -190,7 +195,7 @@ class E2ESetSpeedController:
     self.params = params or Params()
     self.dt = dt
     self.params_frames = int(PARAMS_UPDATE_PERIOD / dt)
-    self.plb_arm_frames = int(round(PLB_ARM / dt))
+    self.slowing_frames = int(round(SLOWING_T / dt))
     self.frame = -1
     self.enabled = False
     # departure tracking runs through resets: a gas override resets the controller every frame
@@ -213,14 +218,8 @@ class E2ESetSpeedController:
     self.floor = 0.
     self.authority = 0.
     self.lift = 0.
-    self.plb_count = 0
-    self.plb_armed = False
     self.slowing_count = 0
     self.depart_ease = False
-    # an invalid model frame lets an active plan-lead brake ease out instead of dropping it
-    if reason != Inhibit.invalid:
-      self.plb = 0.
-      self.plb_active = False
     self.inhibit = reason
     self._fresh = True  # the fade starts from the road as it is, with nothing to smooth yet
 
@@ -282,9 +281,8 @@ class E2ESetSpeedController:
     self._refreshed = False
     self._update_departure(sm, reset_state)
 
-    # switched off with a lift on: it goes out at LIFT_FALL below, then the controller idles; so does a
-    # plan-lead brake, at PLB_RELEASE
-    if not self.enabled and self.lift == 0. and not self.plb_active:
+    # switched off with a lift on: it goes out at LIFT_FALL below, then the controller idles
+    if not self.enabled and self.lift == 0.:
       self._reset(Inhibit.disabled)
       return a_model
     if not is_e2e or reset_state:
@@ -306,11 +304,11 @@ class E2ESetSpeedController:
         not all(math.isfinite(x) for x in (v_ego, a_model, a_chill, throttle_prob, curvature, steer_lat_accel)) or
         math.isnan(v_cruise)):
       self._reset(Inhibit.invalid)
-      return self._plan_lead(a_model, None) if math.isfinite(a_model) else a_model
+      return a_model
 
     # a departure ends at once when the model plans a stop: at a crawl a planned stop sheds too little speed for
     # plan_fade, and too gently for the slowing gate, to let go of it
-    if self.depart_t is not None and math.isfinite(plan_stop_distance(vel, pos)):
+    if self.depart_t is not None and plans_stop(vel):
       self.depart_t, self.depart_ease = None, False
 
     # the road's geometry ahead at the current speed, not the plan's speeds, which flicker
@@ -344,12 +342,11 @@ class E2ESetSpeedController:
       self.inhibit = Inhibit.laneChange
     else:
       self.inhibit = Inhibit.none
-    # No lift once the model's plan has slowed by PLB_OFF or more for PLB_ARM: the old envelope held it off
+    # No lift once the model's plan has slowed by SLOWING_DECEL or more for SLOWING_T: the old envelope held it off
     # there, and a hesitant model under the full floor pushed into stops it saw late (routes 0000016a,
     # 0000016b). A plan whose far end flickers frame to frame never holds that long.
-    req = plan_decel(vel, pos)
-    self.slowing_count = self.slowing_count + 1 if req <= PLB_OFF else 0
-    slowing = self.slowing_count >= self.plb_arm_frames
+    self.slowing_count = self.slowing_count + 1 if plan_decel(vel, pos) <= SLOWING_DECEL else 0
+    slowing = self.slowing_count >= self.slowing_frames
     authority = self.gain * self.fade if self.inhibit == Inhibit.none and not slowing else 0.
     self.authority = min(authority, self.authority + self.reengage_jerk * self.dt / max(gap, MIN_GAP))
     target = min(self.authority * gap, lift_max(v_ego))
@@ -364,26 +361,4 @@ class E2ESetSpeedController:
     self.lift = rate_limit(target, self.lift, -fall, rise_jerk * self.dt)
     if self.lift == 0.:
       self.depart_ease = False
-
-    # Arms on PLB_ARM of consecutive need, only at speed; once armed it stays through the final approach under
-    # MIN_SPEED, where the model's lag would otherwise leave it the hardest braking.
-    if not self.enabled or sm['radarState'].leadOne.present or req > PLB_OFF:
-      self.plb_count, self.plb_armed = 0, False
-    elif not self.plb_armed:
-      self.plb_count = self.plb_count + 1 if req <= PLB_ON and v_ego >= MIN_SPEED else 0
-      self.plb_armed = self.plb_count >= self.plb_arm_frames
-    return self._plan_lead(a_model + self.lift, max(PLB_GAIN * req, PLB_MIN) if self.plb_armed else None)
-
-  def _plan_lead(self, candidate: float, want: float | None) -> float:
-    """The e2e candidate under plan-lead braking. want: the brake it asks for, None when disarmed. It eases from
-    the candidate down to want at PLB_JERK and back up to the candidate at PLB_RELEASE, so neither end steps."""
-    if not self.plb_active:
-      if want is None:
-        return candidate
-      self.plb_active, self.plb = True, candidate
-    target = candidate if want is None else min(candidate, want)
-    self.plb = float(np.clip(target, self.plb - PLB_JERK * self.dt, self.plb + PLB_RELEASE * self.dt))
-    if want is None and self.plb >= candidate:
-      self.plb_active = False
-      return candidate
-    return min(candidate, self.plb)
+    return a_model + self.lift

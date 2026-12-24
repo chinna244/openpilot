@@ -1,6 +1,6 @@
 """
 This fork's tuning on Set Speed Assist (Mazda CX-5): the floor's approach and ceiling, the lift's rise
-and town cap, and plan-lead braking. Values are pinned as literals.
+and town cap, and what a planned slowdown or stop does to them. Values are pinned as literals.
 """
 import numpy as np
 import pytest
@@ -8,7 +8,7 @@ import pytest
 from openpilot.common.realtime import DT_MDL as DT
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed import controller as c
-from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController, Inhibit
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.tests.helpers import ENGAGED, T_IDXS, build_sm
 
 V_EGO = 20.
@@ -65,58 +65,24 @@ def test_town_lift_held_over_a_hesitant_model(v, lift):
   assert out == pytest.approx(0.1 + lift)
 
 
-# Plan-lead braking (route 0000016a t=153-158)
 SLOWING_TO_5MPH = _plan(lambda t: max(V_EGO - 1.0 * t, 2.2))  # a constant -1.0 m/s^2 down to 5 mph
 ARM = 10  # frames, 0.5 s
 
 
-def test_brakes_ahead_of_the_model_once_the_plan_holds():
+@pytest.mark.parametrize("a_model", [-0.4, -0.1, -2.0])
+def test_a_planned_slowdown_never_brakes_ahead_of_the_model(a_model):
+  """The assist only ever lifts: a plan that slows while the model barely brakes gets the model's own braking (2026-12-24)."""
   ctl = new_controller()
-  sm = build_sm(V_EGO, plan_v=SLOWING_TO_5MPH)
-  # a model already easing (-0.4) takes no lift, so only plan-lead braking moves the candidate
-  assert run(ctl, ARM - 1, sm, a_model=-0.4, v_cruise=V_EGO) == pytest.approx(-0.4)  # not before 0.5 s
-  outs = [run(ctl, 1, sm, a_model=-0.4, v_cruise=V_EGO) for _ in range(100)]
-  assert np.diff(outs).min() >= -1.0 * DT - 1e-9  # eased in at 1 m/s^3
-  assert outs[-1] == pytest.approx(0.8 * -1.0, abs=0.05)
+  outs = [run(ctl, 1, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=a_model, v_cruise=V_EGO) for _ in range(ARM + 100)]
+  assert outs == pytest.approx([a_model] * len(outs))
 
 
-def test_never_brakes_less_than_the_model():
-  ctl = new_controller()
-  assert run(ctl, ARM + 100, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=-2.0, v_cruise=V_EGO) == pytest.approx(-2.0)
-
-
-@pytest.mark.parametrize("lead, v_ego", [(True, V_EGO), (False, 4.5)])
-def test_a_lead_or_walking_pace_leaves_the_stop_to_the_model(lead, v_ego):
-  ctl = new_controller()
-  plan = _plan(lambda t: max(v_ego - 1.0 * t, 0.))
-  assert run(ctl, ARM + 100, build_sm(v_ego, plan_v=plan, lead=lead), a_model=-0.1, v_cruise=V_EGO) >= -0.1
-
-
-def test_lets_go_at_the_release_rate_when_the_plan_clears():
-  ctl = new_controller()
-  run(ctl, ARM + 100, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=0.3, v_cruise=V_EGO)
-  assert ctl.plb_active
-  outs = [run(ctl, 1, build_sm(V_EGO), a_model=0.3, v_cruise=V_EGO) for _ in range(100)]
-  assert outs[0] < -0.5
-  assert np.diff(outs).max() <= 1.0 * DT + 1e-9
-  assert not ctl.plb_active
-
-
-def test_arming_needs_a_consecutive_half_second():
-  ctl = new_controller()
-  for _ in range(4 * ARM):  # the need flickers in and out of -0.6
-    run(ctl, 1, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=0., v_cruise=V_EGO)
-    run(ctl, 1, build_sm(V_EGO, plan_v=_plan(lambda t: max(V_EGO - 0.4 * t, 2.2))), a_model=0., v_cruise=V_EGO)
-  assert not ctl.plb_armed
-
-
-def test_an_invalid_model_frame_eases_out_instead_of_dropping():
-  ctl = new_controller()
-  run(ctl, ARM + 100, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=-0.1, v_cruise=V_EGO)
-  before = run(ctl, 1, build_sm(V_EGO, plan_v=SLOWING_TO_5MPH), a_model=-0.1, v_cruise=V_EGO)
-  out = run(ctl, 1, build_sm(V_EGO, plan_v=np.nan), a_model=-0.1, v_cruise=V_EGO)
-  assert ctl.inhibit == Inhibit.invalid
-  assert out == pytest.approx(before + 1.0 * DT, abs=1e-6)
+@pytest.mark.parametrize("plan, stops", [(lambda t: max(5. - t, 0.), True),  # stops and stays
+                                         (lambda t: 5., False),  # drives on
+                                         (lambda t: 0.1 + t, False),  # pulling away from a standstill
+                                         (lambda t: max(5. - t, 0.) if t < 5.5 else 3., False)])  # stop and go
+def test_plans_stop(plan, stops):
+  assert c.plans_stop(_plan(plan)) is stops
 
 
 def test_plan_decel_reads_the_plan():
@@ -141,13 +107,17 @@ def test_no_lift_once_the_plan_holds_a_slowdown():
   assert run(ctl, 1, sm, a_model=-0.15) == pytest.approx(-0.15)
 
 
-def test_switching_off_mid_brake_eases_out():
+# -0.4 m/s^2, but only 1 m/s of it: too small a slowdown for plan_fade to let go of the lift, only the slowing gate does
+SHORT_EASING = _plan(lambda t: max(V_EGO - 0.4 * t, V_EGO - 1.))
+
+
+def test_a_small_slowdown_ends_the_lift_after_half_a_second():
   ctl = new_controller()
-  sm = build_sm(V_EGO, plan_v=SLOWING_TO_5MPH)
-  before = run(ctl, ARM + 100, sm, a_model=-0.4, v_cruise=V_EGO)
-  ctl.params = FakeParams(ExperimentalModeSetSpeed=False)
-  ctl.frame = -1  # the next frame reads the param
-  outs = [run(ctl, 1, sm, a_model=-0.4, v_cruise=V_EGO) for _ in range(40)]
-  assert outs[0] == pytest.approx(before + 1.0 * DT, abs=1e-6)
-  assert np.diff(outs).max() <= 1.0 * DT + 1e-9
-  assert outs[-1] == pytest.approx(-0.4) and not ctl.plb_active
+  run(ctl, SETTLE, build_sm(V_EGO))
+  sm = build_sm(V_EGO, plan_v=SHORT_EASING)
+  run(ctl, ARM - 1, sm)
+  assert ctl.plan_fade > 0. and ctl.authority > 0.
+  run(ctl, 1, sm)
+  assert ctl.authority == 0.
+  run(ctl, SETTLE, sm)
+  assert ctl.lift == 0.

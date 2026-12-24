@@ -144,7 +144,7 @@ class TestRadarStop:
     above = logs[:, 3] >= radar_stop.ROLL_IN_SPEED
     assert logs[above, 6] == pytest.approx(upstream[above, 6], abs=0.01)
     # then it rolls in to the closer stop, never off a standstill
-    # fork: our firm stop already aims 4 m behind a lead (upstream's 6 m stop ends at 4.59 m here), so the room adds less
+    # fork: upstream's 6 m stop ends at 4.59 m here, so the room adds less
     assert stock_follow.STOCK_STOP_DISTANCE['mazda'] <= logs[-1, 6] < upstream[-1, 6] - 0.3
     assert not ((logs[1:, 3] > 0.05) & (logs[:-1, 3] < 0.01)).any()
 

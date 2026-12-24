@@ -99,8 +99,7 @@ def test_coasts_toward_a_stop_the_plan_shows(plan_drop):
   # converged, then the model eases off gently for a stop its plan ends at: the lift lets it coast
   log = simulate(True, coast_at=45., plan_drop=plan_drop)
   after = log[log[:, 0] >= 45.]
-  # the lift lets go; at 6 m/s this fork's plan-lead brake (PLB_ON) also brakes under the model
-  assert np.all(after[:, 3] <= after[:, 2] + 1e-9)
+  assert np.allclose(after[:, 3], after[:, 2])
 
 
 def test_open_road_plan_keeps_the_lift():
