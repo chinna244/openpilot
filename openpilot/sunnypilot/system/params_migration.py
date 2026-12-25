@@ -84,6 +84,19 @@ def _migrate_tesla_mads_screen_button(_params):
     cloudlog.exception(f"Error migrating TeslaMadsScreenButton: {e}")
 
 
+def _migrate_mazda_longitudinal(_params):
+  # fork: upstream runs a radar race platform on the race by default, with no alpha switch and no Radar Method row, and
+  # the Smart CAN Filter is picked on that row. So every Mazda here is held on the alpha interface, a fresh install
+  # (a reflash) too: the driver's alpha switch and Radar Method are what the car runs.
+  try:
+    from opendbc.sunnypilot.car.mazda.long_mode import HOLD_KEPT, HOLD_PARAM  # lazy: avoids heavy import at module level
+    if _params.get(HOLD_PARAM) != HOLD_KEPT:
+      _params.put(HOLD_PARAM, HOLD_KEPT, block=True)
+      cloudlog.info(f"params_migration: {HOLD_PARAM} set to {HOLD_KEPT}")
+  except Exception as e:
+    cloudlog.exception(f"Error migrating Mazda longitudinal: {e}")
+
+
 def _migrate_model_bundle_slots(_params):
   # Pre-split, a chestnut user's big-model selection lived in the single
   # ActiveBundle. Seed both slots; validation drops whichever does not match
@@ -139,6 +152,9 @@ def run_migration(_params):
 
   # seed TeslaMadsScreenButton for existing Tesla installs
   _migrate_tesla_mads_screen_button(_params)
+
+  # keep an existing Mazda install on the longitudinal setup it had
+  _migrate_mazda_longitudinal(_params)
 
   # seed the chestnut model slot from the pre-split single slot
   _migrate_model_bundle_slots(_params)

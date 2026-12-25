@@ -33,7 +33,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.sunnypilot.selfdrive.car import tire_pressure, trip_fuel
-from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat
+from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat, stamp
 from openpilot.system.settings_web import backup, drive_data, drive_report, fuel_log, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.battery import BatteryLog
@@ -1820,8 +1820,36 @@ def _eps_open(now: float) -> set:
   return {c for c, r in _eps["pages"].items() if r["held"] and now - r["last"] < EPS_FRESH_S}
 
 
-def _eps_command(cmd: str) -> None:
-  params.put(EPS_COMMAND, {"cmd": cmd, "id": next(_eps_ids)})
+# a button that is no command of its own, as the C4's page sends it (eps_flash_page.COMMANDS)
+EPS_COMMANDS = {"update_v6": {"cmd": "update", "rom": "R"}}
+
+
+def _eps_command(cmd: str, parked: bool = False) -> None:
+  """parked: the driver confirmed that the car is parked with the engine off (view.ask_parked), for this one operation"""
+  params.put(EPS_COMMAND, {**EPS_COMMANDS.get(cmd, {"cmd": cmd}), "id": next(_eps_ids), **stamp(), **({"parked": True} if parked else {})})
+
+
+def _eps_steps(st: dict | None) -> list:
+  """the last finished step, the current (or failed) one and the next, while an operation runs or after it stopped"""
+  from openpilot.sunnypilot.system.eps_flash import view
+  st = st or {}
+  rows = view.steps_all(st)
+  if not rows or not (view.running(st) or (st.get("state") in ("failed", "fatal") and st.get("action") != "identify")):
+    return []
+  cur = next((k for k, r in enumerate(rows) if r[2] in ("run", "fail")), None)
+  if cur is None:
+    cur = next((k for k, r in enumerate(rows) if r[2] == "todo"), len(rows) - 1)
+  lo = max(0, min(cur - 1, len(rows) - 3))
+  return rows[lo:lo + 3]
+
+
+def _eps_button(view, a: str, enabled: bool, st: dict | None) -> dict:
+  """hold: an erase (or a check, which takes the assist away) is confirmed by press and hold, with the C4's own question; V6 and
+  V5.2 are both "update" on the C4's button, so the name is the confirmation's"""
+  hold = a in view.SLIDER and a != "stop"
+  title = view.SLIDER[a].format(to=view.offered_name(st or {}) or "the angle firmware") if hold else view.TITLES[a]
+  return {"action": a, "enabled": enabled, "title": title, "slider": title if hold else None,
+          "ask": view.confirm(a, st) if hold or (a == "stop" and (st or {}).get("action") == "backup") else None, "parked": hold and view.ask_parked(st)}
 
 
 def _eps_status() -> dict | None:
@@ -1860,13 +1888,15 @@ def epsflash_state(page: str | None = None) -> dict:
   elif page and page in _eps["pages"]:
     _eps["pages"][page].update(last=now, held=False)   # this poll could not hold: the page's earlier hold no longer counts
   opened = min((r["first"] for r in _eps["pages"].values()), default=now)
-  c = view.card(st, view.stale(st, now, opened))   # the C4 page's own card: its step, its countdown and what to do
+  is_stale = view.stale(st, now, opened)
+  c = view.card(st, is_stale)   # the C4 page's own card: its countdown and what to do
+  p = None if is_stale else view.progress(st)
   return {"mazda": mazda, "held": held, "may_hold": _eps_may_hold() and not driving,
           "title": (c.title[:1].upper() + c.title[1:]).replace("Eps", "EPS").replace("eps", "EPS"),
-          "note": ". ".join(view.note(st) or ()).capitalize(),
-          "line": ". ".join(x for x in (c.sub[:1].upper() + c.sub[1:], c.detail) if x), "busy": view.busy(st),
-          "firmware": view.firmware(st or {}), "steps": view.steps(st), "lock": params.get_bool(EPS_LOCK),
-          "buttons": [{"action": a, "enabled": en, "title": view.TITLES[a], "slider": view.SLIDER.get(a)} for a, en in view.buttons(st)],
+          "note": ". ".join(view.NOTE_BACKUP).capitalize() if view.note(st) else "",
+          "line": p.text if p is not None else str(c.detail), "busy": view.busy(st),
+          "firmware": view.firmware(st or {}), "steps": _eps_steps(st), "lock": params.get_bool(EPS_LOCK),
+          "buttons": [_eps_button(view, a, en, st) for a, en in view.buttons(st)],
           "log": view.log_lines(st), "log_path": _eps_log_short((st or {}).get("log"))}
 
 
@@ -1892,9 +1922,13 @@ def epsflash_action(body: dict) -> tuple[bool, str]:
   # (a stopped job is always allowed to stop)
   if a != "stop" and (page not in _eps_open(now) or not _eps_may_hold() or view.stale(st, now, now)):
     return False, "Open the EPS page with the car parked"
-  if a in view.SLIDER and body.get("confirm") != a:
+  hold = a in view.SLIDER and a != "stop"
+  if hold and body.get("confirm") != a:
     return False, "Confirm by holding the button"
-  _eps_command(a)
+  parked = hold and view.ask_parked(st)
+  if parked and body.get("parked") is not True:   # the comma cannot read the engine: the driver has to have been asked
+    return False, "Confirm that the car is parked with the engine off"
+  _eps_command(a, parked=parked)
   return True, {"stop": "Stopping", "backup": "Backup started"}.get(a, "Started")
 
 

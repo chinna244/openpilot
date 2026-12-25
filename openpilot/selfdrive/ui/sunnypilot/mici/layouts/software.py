@@ -10,10 +10,12 @@ import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.layouts.settings.software import (CheckUpdateButton, InstallUpdateButton, SoftwareLayoutMici,
                                                                     TargetBranchButton, UpdaterState, _split_description)
+from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
 from openpilot.selfdrive.ui.mici.widgets.konik import KonikBackupPage
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.system.eps_flash.session import needs_its_backup
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.html_render import LIST_INDENT_PX, ElementType, HtmlRenderer
@@ -254,3 +256,14 @@ class SoftwareLayoutSP(SoftwareLayoutMici):
     self._scroller.add_widget(RollbackButton())
     items = self._scroller.items
     items.insert(install + 2, items.pop())
+    # an uninstall wipes the comma, and with it the only stock backup of an EPS that runs our firmware
+    uninstall = next(item for item in items if isinstance(item, EngagedConfirmationButton))
+    slide = uninstall._click_callback
+
+    def ask():
+      slide()
+      if not ui_state.engaged and needs_its_backup():
+        # over the slider: it is there once this has been read and swiped away
+        gui_app.push_widget(BigDialog("restore stock first", "uninstalling deletes\nyour EPS backup",
+                                      gui_app.texture("icons_mici/setup/red_warning.png", 64, 58)))
+    uninstall.set_click_callback(ask)

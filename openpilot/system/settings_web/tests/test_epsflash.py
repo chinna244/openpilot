@@ -208,13 +208,57 @@ class TestEpsFlash:
     assert sw.epsflash_action({"action": "stop"})[0]
     assert self.sent()["cmd"] == "stop"
 
+  def test_a_command_is_one_the_flasher_takes(self):
+    """The flasher drops a command without the boot and the time it was given in (epsflashd.stale_command)."""
+    from openpilot.sunnypilot.system.eps_flash.epsflashd import stale_command
+    self.open()
+    assert self.sent()["cmd"] == "identify" and stale_command(self.sent()) is None
+    assert self.act(action="install", confirm="install")
+    assert stale_command(self.sent()) is None and "parked" not in self.sent()
+
+  ANGLE = {"identity": {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True},
+           "offers": {"v6": True, "restore": True}, "gates_erase": [], "gates_backup": []}
+
+  def test_v6_is_named_and_sent_as_the_c4_page_sends_it(self):
+    from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import COMMANDS
+    assert sw.EPS_COMMANDS == COMMANDS
+    self.status(self.ANGLE)
+    b = {x["action"]: x for x in self.open()["buttons"]}
+    assert b["update_v6"]["title"] == "update to V6" and b["update_v6"]["ask"].startswith("Update to V6?")
+    self.params.remove("EpsFlashCommand")
+    assert not self.act(action="update_v6") and not self.act(action="update_v6", confirm="update") and self.sent() is None
+    assert not self.act(action="update", confirm="update") and self.sent() is None     # not offered: V5.2 is installed
+    assert self.act(action="update_v6", confirm="update_v6")
+    assert (self.sent()["cmd"], self.sent()["rom"]) == ("update", "R")
+
+  def test_the_parked_question_is_asked_and_only_an_answer_is_sent(self):
+    self.status({**self.ANGLE, "ask_parked": True})
+    b = {x["action"]: x for x in self.open()["buttons"]}
+    assert b["restore_stock"]["parked"] and "engine off" in b["restore_stock"]["ask"]
+    self.params.remove("EpsFlashCommand")
+    for parked in (None, False, "yes", 1):
+      assert not self.act(action="restore_stock", confirm="restore_stock", parked=parked)
+    assert self.sent() is None
+    assert self.act(action="restore_stock", confirm="restore_stock", parked=True) and self.sent()["parked"] is True
+    # an answer nobody asked for is not passed on
+    self.status(self.ANGLE)
+    assert self.act(action="restore_stock", confirm="restore_stock", parked=True) and "parked" not in self.sent()
+
+  def test_a_running_backup_can_be_stopped_without_the_hold(self):
+    self.status({**STOCK_READY, "state": "running", "action": "backup", "busy": True, "pct": 40, "eta_s": 300})
+    s = self.open()
+    assert "40%" in s["line"] and [(b["action"], b["slider"]) for b in s["buttons"]] == [("stop", None)]
+    assert s["buttons"][0]["ask"].startswith("Stop the backup?")
+    self.status({**STOCK_READY, "state": "running", "action": "update", "busy": True})
+    assert [(b["action"], b["ask"]) for b in self.open()["buttons"]] == [("stop", None)]   # no backup to ask about
+
   # what is shown
   def test_state_matches_the_c4_page_and_serialises(self):
     from openpilot.sunnypilot.system.eps_flash import view
     st = self.params.get("EpsFlashStatus")
     s = sw.epsflash_state()
     c = view.card(st, False)
-    assert s["title"].lower() == c.title and s["line"].endswith(c.detail)
+    assert s["title"].lower() == c.title.lower() and s["line"] == c.detail
     assert [(b["action"], b["enabled"]) for b in s["buttons"]] == view.buttons(st)
     json.dumps(s)
 
@@ -222,7 +266,7 @@ class TestEpsFlash:
     self.status({**STOCK_READY, "log": "/data/eps_flash/VIN/logs/x.log", "battery_v": 12.6,
                  "car": {"ignition": False, "engine_off_s": 60.0, "rest_s": 120.0, "rested": False}})
     s = sw.epsflash_state()
-    assert s["title"] == "Engine off" and s["line"].startswith("Step 2 of 5. 1:00 left.")
+    assert s["title"] == "Engine off" and s["line"].startswith("1:00 left.")
     assert s["log_path"] == "eps_flash/logs/x.log"
 
   def test_the_backup_reminder_and_the_eps_title(self):

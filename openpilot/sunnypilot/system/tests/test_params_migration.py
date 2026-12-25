@@ -7,7 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.system.params_migration import _migrate_model_bundle_slots
+from opendbc.car.structs import car
+from openpilot.sunnypilot.system.params_migration import _migrate_mazda_longitudinal, _migrate_model_bundle_slots
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):
@@ -35,3 +36,26 @@ class TestModelBundleSlotMigration(OpenpilotTestCase):
     _migrate_model_bundle_slots(params)
     assert params.get("ModelManager_ActiveBundleChestnut") is None
 
+
+
+class TestMazdaLongitudinalMigration(OpenpilotTestCase):
+  """fork: every install is held on the alpha interface, where the driver's Radar Method (the Smart CAN Filter with it)
+  is what the car runs. Upstream moves a race platform to the race by default."""
+
+  def test_held_on_the_alpha_interface_whatever_was_there(self):
+    for brand in (None, "mazda", "toyota"):
+      for alpha in (None, False, True):
+        for radar_mode in (None, 0, 1, 2):
+          for hold in (None, 0, 1, 2):
+            params = Params()
+            settings = {"AlphaLongitudinalEnabled": alpha, "MazdaRadarMode": radar_mode, "MazdaAlphaLong": hold}
+            for key, value in settings.items():
+              params.remove(key) if value is None else params.put(key, value, block=True)
+            params.remove("CarParamsPersistent")
+            if brand is not None:
+              params.put("CarParamsPersistent", car.CarParams.new_message(brand=brand).to_bytes(), block=True)
+            _migrate_mazda_longitudinal(params)
+            assert params.get("MazdaAlphaLong") == 1
+            # the driver's own choices are not touched
+            assert params.get("MazdaRadarMode") == radar_mode and params.get("AlphaLongitudinalEnabled") == alpha
+            assert not params.get_bool("MazdaStockCruise")

@@ -7,9 +7,12 @@ See the LICENSE.md file in the root directory for more details.
 The alpha switch, on a Mazda how alpha long takes the car (radar teardown or radar race), and the
 modes that run on openpilot longitudinal control, at the top of the tizi Cruise panel.
 Developer drops its copy of the alpha switch (DeveloperLayoutSP) so it appears once.
+
+A Mazda on a radar race platform has longitudinal without the alpha switch (opendbc long_mode.long_tier): in
+its place, the switch back to the car's own cruise.
 """
 from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_CAN_FILTER, RADAR_MODE_PARAM, RADAR_MODE_RACE, RADAR_MODE_TEARDOWN, \
-  can_filter_offered, race_offered, race_verified
+  STOCK_CRUISE_PARAM, can_filter_offered
 from openpilot.selfdrive.ui.sunnypilot.longitudinal_mode import longitudinal_reachable
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -48,12 +51,20 @@ class AlphaLongitudinalToggles:
       callback=self._on_alpha_long,
       enabled=lambda: not ui_state.engaged)
 
-    # Mazda, wherever the race is offered (long_mode.race_offered): radar teardown (the default) or the race, read at
-    # the car start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
+    # Mazda, where longitudinal is the default: back to the car's own radar cruise. Read at the car start, like the
+    # alpha switch it stands in for.
+    self._stock_cruise_toggle = toggle_item_sp(
+      title=lambda: tr("Use Mazda Cruise (MRCC)"),
+      description=self._stock_cruise_description,
+      callback=ui_state.set_mazda_stock_cruise,
+      enabled=lambda: not ui_state.engaged)
+
+    # Mazda under alpha long, wherever the race is offered (long_mode.long_offer): radar teardown (the default) or the
+    # race, read at the car start; onroad a change cycles onroad after any radar hand-back. Live only with alpha long on.
     self._radar_mode = ListItemSP(
       title=lambda: tr("Radar Method"),
-      description=lambda: tr("Radar Disabled: the default, tested method. Vision only.<br>" +
-                             "Radar Active: keeps the radar on for leads.") + self._unverified_note() +
+      description=lambda: self._radar_active_note() + tr("Radar Disabled: the default, tested method. Vision only.<br>" +
+                                                         "Radar Active: keeps the radar on for leads.") +
                           "<br>" + tr("CAN Filter: keeps the radar on behind the Smart CAN Filter board (CX-5 2022, " +
                                       "board fitted).") +
                           "<br>" + tr("Changes only while disengaged."),
@@ -75,21 +86,23 @@ class AlphaLongitudinalToggles:
 
     self._refresh_toggles = (
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
+      (STOCK_CRUISE_PARAM, self._stock_cruise_toggle),
       ("ExperimentalModeSetSpeed", self._set_speed_toggle),
     )
-    self.items = [self._alpha_long_toggle, self._radar_mode, self._set_speed_toggle]
+    self.items = [self._stock_cruise_toggle, self._alpha_long_toggle, self._radar_mode, self._set_speed_toggle]
 
     ui_state.add_offroad_transition_callback(self.refresh)
     ui_state.add_engaged_transition_callback(self.refresh)
 
   def update_state(self):
-    CP = ui_state.CP
+    offer, CP = ui_state.long_offer, ui_state.CP
     has_long = CP is not None and ui_state.has_longitudinal_control
-    self._alpha_long_toggle.set_visible(CP is not None and CP.alphaLongitudinalAvailable)
-    self._radar_mode.set_visible(CP is not None and (race_offered(CP) or can_filter_offered(CP)))
+    self._stock_cruise_toggle.set_visible(offer.stock_switch)
+    self._alpha_long_toggle.set_visible(offer.alpha_switch)
+    self._radar_mode.set_visible(offer.radar_method or (offer.alpha_switch and can_filter_offered(CP)))
     # fork: a method this car is not offered greys out (the teardown always is)
     if CP is not None:
-      offered = {RADAR_MODE_TEARDOWN} | ({RADAR_MODE_RACE} if race_offered(CP) else set()) | \
+      offered = {RADAR_MODE_TEARDOWN} | ({RADAR_MODE_RACE} if offer.radar_method else set()) | \
                 ({RADAR_MODE_CAN_FILTER} if can_filter_offered(CP) else set())
       if offered != self._radar_mode.action_item.enabled_buttons:
         self._radar_mode.action_item.set_enabled_buttons(offered)
@@ -103,11 +116,25 @@ class AlphaLongitudinalToggles:
       item.action_item.set_state(ui_state.params.get_bool(key))
 
   @staticmethod
-  def _unverified_note() -> str:
-    CP = ui_state.CP
-    if CP is None or race_verified(CP):
-      return ""
-    return "<br>" + tr("Radar Active is not validated on this car's PCM.")
+  def _stock_cruise_description() -> str:
+    """Says who has the gas and brakes now, then what the switch changes."""
+    radar_stays = tr("The radar and the car's emergency braking stay on.")
+    if not ui_state.long_offer.on:
+      text = tr("Mazda's radar cruise controls the gas and brakes. zoompilot steers.<br>" +
+                "Turn this off to let zoompilot control them.") + " " + radar_stays
+    else:
+      text = tr("zoompilot controls the gas and brakes.") + " " + radar_stays + "<br>" + \
+             tr("Turn this on to use Mazda's own radar cruise. zoompilot still steers.")
+    return text + "<br>" + tr("Changes only while disengaged.")
+
+  @staticmethod
+  def _radar_active_note() -> str:
+    """What is known of the race on this car, ahead of the two methods."""
+    if ui_state.long_offer.failed:
+      return tr("Radar Active did not work on this car and was turned off.") + "<br>"
+    if ui_state.long_offer.untested:
+      return tr("Radar Active is not tested on this car.") + "<br>"
+    return ""
 
   @staticmethod
   def _confirm(item, callback) -> None:

@@ -112,9 +112,11 @@ def initialize_params(params) -> list[dict[str, Any]]:
 
   # mazda
   keys.extend([
+    "MazdaAlphaLong",
     "MazdaAutoHold",
     "MazdaEpsAngleMode",
     "MazdaRadarMode",
+    "MazdaStockCruise",
     "MazdaTjaButton",
   ])
 

@@ -8,6 +8,7 @@ from opendbc.car import structs
 from opendbc.sunnypilot.car.stock_ecu import StockEcuState
 from openpilot.cereal import custom
 from openpilot.common.params import Params
+from openpilot.sunnypilot.selfdrive.car.angle_eps_off import AngleEpsOff
 from openpilot.sunnypilot.selfdrive.car.race_read import RaceRead
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackServer
 
@@ -62,6 +63,49 @@ def fill_angle_eps(angle_eps, car_state, controller) -> None:
   trim = getattr(fb, "trim_deg", None)
   angle_eps.thetaTrim = float(trim) if trim is not None else 0.0
   angle_eps.thetaTrimLearn = bool(getattr(fb, "trim_learn", False))
+  # item M's measurement pages (build 0x15 with EN_M), raw, for logs; untouched until the first of them
+  offset, conf, lag = getattr(fb, "coarse_offset", None), getattr(fb, "coarse_conf", None), getattr(fb, "meas_lag", None)
+  ok_b, fine_bad = getattr(fb, "abs_ok_b", None), getattr(fb, "fine_bad_raw", None)
+  if any(v is not None for v in (offset, conf, lag, ok_b, fine_bad)):
+    angle_eps.hasMeasurement = True
+    angle_eps.coarseOffset = int(offset) if offset is not None else 0
+    angle_eps.coarseConf = int(conf) & 0xFFFF if conf is not None else 0
+    angle_eps.lagSample = int(lag) if lag is not None else -128
+    angle_eps.absOkB = int(ok_b) & 0xFF if ok_b is not None else 0
+    angle_eps.fineBad = int(fine_bad) & 0xFF if fine_bad is not None else 0
+  timer = getattr(fb, "pass_timer", None)   # MEAS_PASS: TCNT_1 counts of 0.8 us into the main tick. V6 sends it without the others
+  angle_eps.passTimer = int(timer) & 0xFFFF if timer is not None else 0
+  timer_max = getattr(fb, "pass_timer_max", None)
+  angle_eps.passTimerMax = int(timer_max) & 0xFFFF if timer_max is not None else 0
+  # V6's LIMIT page and the log-only checks (opendbc angle_v6.LimitWatch), for logs; untouched until there is something
+  if limit := getattr(fb, "limit", None):
+    angle_eps.hasLimit = True
+    angle_eps.limitSetId = int(limit["set_id"]) & 0xFF
+    angle_eps.limitEnvK = int(limit["env_k"]) & 0xFFFF
+    angle_eps.limitFlags = int(limit["limit_flags"]) & 0xFF
+  # V6's word that its steering law is suspect (car_specific.update_angle_eps makes the alerts of it)
+  angle_eps.lawSuspect, angle_eps.lawFault = bool(getattr(fb, "law_suspect", False)), bool(getattr(fb, "law_fault", False))
+  if getattr(sender, "lat_active", False):
+    angle_eps.lawWarning = int(getattr(car_state, "angle_law_warning", 0))
+  if unasked := getattr(car_state, "unasked_torque", None):
+    angle_eps.unaskedTorque, angle_eps.unaskedTorqueSeen = unasked.on, unasked.seen
+  watch = getattr(car_state, "angle_watch", None)
+  if watch is None or not getattr(watch, "enabled", False):
+    return
+  angle_eps.limitPages, angle_eps.zonePages = int(watch.limit_pages), int(watch.zone_pages)
+  angle_eps.twinPages, angle_eps.ratePages = int(watch.twin_pages), int(watch.rate_pages)
+  angle_eps.flagPagesHandsOff = int(watch.flag_pages_hands_off)
+  angle_eps.appliedLimit = int(watch.dlim) & 0xFFFF if watch.dlim is not None else 0
+  angle_eps.appliedSlew = int(watch.slew) & 0xFFFF if watch.slew is not None else 0
+  if watch.speed_diff is not None:
+    angle_eps.hasSpeedCheck = True
+    angle_eps.epsSpeedDiff, angle_eps.epsSpeedDiffMax = float(watch.speed_diff), float(watch.speed_diff_max)
+  angle_eps.wheelRateExcursions = int(watch.rate_excursions)
+  angle_eps.wheelRateExcursionsHandsOff = int(watch.rate_excursions_hands_off)
+  angle_eps.wheelRateRatioMax = float(watch.rate_ratio_max)
+  angle_eps.ceilingOverFrames = int(watch.ceiling_over_frames)
+  angle_eps.ceilingOverMax = max(-0x8000, min(0x7FFF, int(watch.ceiling_over_max)))
+  angle_eps.wheelRateStopExcursionsHandsOff = int(watch.rate_excursions_stop_hands_off)
 
 
 def fill_coast_model(coast_model, car_state) -> None:
@@ -100,6 +144,10 @@ class CardExt:
     # A controller racing the stock radar's frames (`radar_race`) has the panda measure where the receiver reads
     # them. Built before card signals pandad, which hands the panda the read an earlier drive measured.
     self.race_read = RaceRead(CP, params, bool(getattr(CI.CC, "radar_race", False)))
+    # fork: upstream's race trial (race_trial.py) is not run: it would take the car to the radar teardown, with no radar
+    # emergency braking, without asking the driver
+    # an angle EPS that is done steering for this drive stays so when card restarts
+    self.angle_eps_off = AngleEpsOff(params, self.car_state)
 
   def update_v_cruise_post(self, CS, CS_SP) -> None:
     helper = self.v_cruise_helper
@@ -154,3 +202,4 @@ class CardExt:
     # rides card's params thread, keeping param reads off the 100 Hz path
     self.handback.update_params()
     self.race_read.flush()
+    self.angle_eps_off.flush()

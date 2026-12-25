@@ -33,27 +33,71 @@ def test_moved_switches_appear_once(params):
   assert developer._alpha_long_toggle not in developer._scroller._items
 
   alpha = AlphaLongitudinalToggles()
-  assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "ExperimentalModeSetSpeed"]
-  # the Mazda radar method sits right under the alpha switch it belongs to
-  assert alpha.items == [alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
+  assert [key for key, _ in alpha._refresh_toggles] == ["AlphaLongitudinalEnabled", "MazdaStockCruise", "ExperimentalModeSetSpeed"]
+  # a car shows the Mazda cruise switch or the alpha switch, never both; the Mazda radar method sits right under
+  # the alpha switch it belongs to
+  assert alpha.items == [alpha._stock_cruise_toggle, alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
 
 
-@pytest.mark.parametrize(("brand", "pcm", "visible"), [
-  ("mazda", b'PX2G-188K2-H', True),
-  ("mazda", b'PYFB-188K2-A', True),  # unverified: offered too, with the note
-  ("toyota", b'PX2G-188K2-H', False),
+@pytest.mark.parametrize(("car", "settings", "stock_cruise", "alpha", "radar", "note"), [
+  # a radar race platform: longitudinal with no alpha switch, and the way back to the car's own cruise
+  ({}, {}, True, False, False, None),
+  # held on the alpha interface after the race failed here
+  ({}, {"MazdaAlphaLong": 2}, False, True, True, "did not work"),
+  # an older body: alpha long, the race untested
+  ({"platform": "MAZDA_CX5"}, {}, False, True, True, "not tested"),
+  # a part the race fails on: alpha long by the teardown, fork: or the Smart CAN Filter (CX-5 2022 only)
+  ({"pcm": b'DENY-188K2-A'}, {}, False, True, True, None),
+  ({"platform": "MAZDA_CX8_2023", "pcm": b'DENY-188K2-A'}, {}, False, True, False, None),
+  # fork: a stored Smart CAN Filter keeps the alpha switch and its row, whatever the hold says
+  ({}, {"MazdaRadarMode": 2}, False, True, True, None),
+  # a stock older EPS, and another brand: no longitudinal
+  ({"long_capable": False}, {}, False, False, False, None),
+  ({"brand": "toyota", "long_capable": False}, {}, False, False, False, None),
 ])
-def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand, pcm, visible):
-  from opendbc.car.structs import car
+def test_mazda_rows_follow_how_longitudinal_is_offered(params, mazda_car, monkeypatch, car, settings, stock_cruise, alpha, radar, note):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
+
+  monkeypatch.setattr("opendbc.car.mazda.values.RACE_DENIED_PCM_PREFIXES", (b'DENY-',))
+  mazda_car(settings, **car)
+  rows = AlphaLongitudinalToggles()
+  rows.update_state()
+  assert rows._stock_cruise_toggle.is_visible == stock_cruise
+  assert rows._alpha_long_toggle.is_visible == alpha
+  assert rows._radar_mode.is_visible == radar
+  if note:
+    # what is known of the race on this car leads the description
+    assert rows._radar_mode.description.startswith("Radar Active") and note in rows._radar_mode.description
+
+
+def test_mazda_cruise_switch_sets_longitudinal_and_cycles_onroad(params, mazda_car, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
-  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand=brand, alphaLongitudinalAvailable=True,
-                                                                carFw=[{'ecu': 'engine', 'fwVersion': pcm}]))
-  alpha = AlphaLongitudinalToggles()
-  alpha.update_state()
-  assert alpha._radar_mode.is_visible == visible
-  assert ("not validated" in alpha._radar_mode.description) == (pcm == b'PYFB-188K2-A')
+  mazda_car()
+  monkeypatch.setattr(ui_state, "started", True)
+  rows = AlphaLongitudinalToggles()
+  rows.update_state()
+  assert ui_state.has_longitudinal_control
+  rows._stock_cruise_toggle.action_item.toggle._callback(True)
+  assert params.get_bool("MazdaStockCruise") and params.get_bool("OnroadCycleRequested")
+  # the rows that need longitudinal follow on this frame
+  assert not ui_state.has_longitudinal_control
+  rows.update_state()
+  assert rows._set_speed_toggle.is_visible and not rows._set_speed_toggle.action_item.enabled
+  rows._stock_cruise_toggle.action_item.toggle._callback(False)
+  assert not params.get_bool("MazdaStockCruise") and ui_state.has_longitudinal_control
+  params.remove("OnroadCycleRequested")
+
+
+def test_a_car_taken_off_the_race_keeps_its_alpha_switch(params, mazda_car):
+  """The race trial turns the alpha switch on for the next start: the params pass must leave it."""
+  from openpilot.selfdrive.ui.ui_state import ui_state
+
+  mazda_car({"MazdaAlphaLong": 2, "AlphaLongitudinalEnabled": True})
+  ui_state.update_params()
+  assert params.get_bool("AlphaLongitudinalEnabled")
+  assert ui_state.long_offer.alpha_switch and ui_state.has_longitudinal_control
 
 
 @pytest.mark.parametrize(("fingerprint", "alpha", "visible"), [
@@ -61,15 +105,12 @@ def test_radar_method_shows_where_the_race_is_offered(params, monkeypatch, brand
   ("MAZDA_CX5_2022", False, False),
   ("MAZDA_CX9_2021", True, False),
 ])
-def test_radar_method_shows_for_the_can_filter(params, monkeypatch, fingerprint, alpha, visible):
+def test_radar_method_shows_for_the_can_filter(params, mazda_car, fingerprint, alpha, visible):
   # fork: the CX-5 2022 shows the row for the Smart CAN Filter with no engine part read; its third button stores 2
-  from opendbc.car.structs import car
   from opendbc.sunnypilot.car.mazda.long_mode import RADAR_MODE_CAN_FILTER
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
-  from openpilot.selfdrive.ui.ui_state import ui_state
 
-  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
-                                                                alphaLongitudinalAvailable=alpha))
+  mazda_car({"MazdaAlphaLong": 1}, platform=fingerprint, long_capable=alpha, pcm=None)
   alpha_toggles = AlphaLongitudinalToggles()
   alpha_toggles.update_state()
   assert alpha_toggles._radar_mode.is_visible == visible
@@ -85,21 +126,15 @@ def test_radar_method_shows_for_the_can_filter(params, monkeypatch, fingerprint,
   ("MAZDA_CX5_2022", b'PX2G-188K2-H', 2, 2),
   ("MAZDA_CX5_2022", b'PX2G-188K2-H', 1, 1),
 ])
-def test_radar_method_shows_the_method_the_car_runs(params, monkeypatch, fingerprint, pcm, stored, shown):
+def test_radar_method_shows_the_method_the_car_runs(params, mazda_car, fingerprint, pcm, stored, shown):
   # fork: a stored method this car is not offered shows as the teardown; the stored value stays
-  from opendbc.car.structs import car
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
-  from openpilot.selfdrive.ui.ui_state import ui_state
 
-  params.put("MazdaRadarMode", stored, block=True)
-  fw = [{'ecu': 'engine', 'fwVersion': pcm}] if pcm else []
-  monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(brand="mazda", carFingerprint=fingerprint,
-                                                                alphaLongitudinalAvailable=True, carFw=fw))
+  mazda_car({"MazdaAlphaLong": 1, "MazdaRadarMode": stored}, platform=fingerprint, pcm=pcm)
   alpha_toggles = AlphaLongitudinalToggles()
   alpha_toggles.update_state()
   assert alpha_toggles._radar_mode.action_item.selected_button == shown
   assert params.get("MazdaRadarMode") == stored
-  params.remove("MazdaRadarMode")
 
 
 def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeypatch):
@@ -122,6 +157,7 @@ def test_radar_method_follows_the_alpha_switch_and_cycles_onroad(params, monkeyp
 
 def test_alpha_longitudinal_heads_cruise(params, monkeypatch):
   from opendbc.car.structs import car
+  from opendbc.sunnypilot.car.mazda.long_mode import LongOffer
   from openpilot.cereal import custom
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise import CruiseLayout
   from openpilot.selfdrive.ui.ui_state import ui_state
@@ -129,6 +165,7 @@ def test_alpha_longitudinal_heads_cruise(params, monkeypatch):
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(alphaLongitudinalAvailable=True, openpilotLongitudinalControl=True))
   monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
   monkeypatch.setattr(ui_state, "has_longitudinal_control", True)
+  monkeypatch.setattr(ui_state, "long_offer", LongOffer(alpha_switch=True, on=True))
   params.put_bool("ExperimentalModeSetSpeed", True, block=True)
   cruise = CruiseLayout()
   # plain toggles, no sub-panel
@@ -163,11 +200,13 @@ def test_assists_grey_out_without_long(params, monkeypatch):
 ])
 def test_speed_assist_hidden_without_any_long(params, monkeypatch, alpha, has_long, visible):
   from opendbc.car.structs import car
+  from opendbc.sunnypilot.car.mazda.long_mode import LongOffer
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.alpha_longitudinal_toggles import AlphaLongitudinalToggles
   from openpilot.selfdrive.ui.ui_state import ui_state
 
   monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(alphaLongitudinalAvailable=alpha, openpilotLongitudinalControl=has_long))
   monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
+  monkeypatch.setattr(ui_state, "long_offer", LongOffer(alpha_switch=alpha, on=has_long))
   layout = AlphaLongitudinalToggles()
   layout.update_state()
   assert layout._set_speed_toggle.is_visible == visible
@@ -529,3 +568,27 @@ def test_steer_by_angle_locks_while_engaged_and_cycles_onroad(params, monkeypatc
   item.toggle._callback(False)
   assert not params.get_bool("MazdaEpsAngleMode")
   assert params.get_bool("OnroadCycleRequested") == started
+
+
+@pytest.mark.parametrize("needed", [False, True])
+def test_an_uninstall_says_first_that_it_deletes_the_eps_backup(gui, params, monkeypatch, needed):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import software
+  from openpilot.selfdrive.ui.sunnypilot.tests import helpers
+  from openpilot.system.ui.widgets import DialogResult
+  monkeypatch.setattr(software, "needs_its_backup", lambda: needed)
+  pushed, asked = [], []
+  monkeypatch.setattr(gui, "push_widget", lambda w: pushed.append(w))
+  real = software.ConfirmDialog
+  monkeypatch.setattr(software, "ConfirmDialog", lambda text, *a, **kw: (asked.append(text), real(text, *a, **kw))[1])
+  software.SoftwareLayoutSP._on_uninstall(software.SoftwareLayoutSP.__new__(software.SoftwareLayoutSP))
+  assert len(pushed) == 1 and bool(asked) == needed
+  if needed:
+    assert "Restore the stock EPS firmware first" in asked[0]
+    drawn = helpers.Drawn(monkeypatch)
+    helpers.render(pushed[0], 2160, 1080)
+    assert drawn.wrong(lambda: helpers.render(pushed[0], 2160, 1080), asked, (0, 0, 2160, 1080)) == []
+    pushed[0]._callback(DialogResult.CANCEL)
+    assert not params.get_bool("DoUninstall")
+    pushed[0]._callback(DialogResult.CONFIRM)
+    assert params.get_bool("DoUninstall")
+    params.remove("DoUninstall")

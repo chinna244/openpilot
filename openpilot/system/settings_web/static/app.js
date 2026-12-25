@@ -1791,7 +1791,7 @@ function cardMapsView() {
 // Steering › EPS Firmware (Mazda): the C4's developer page (sunnypilot/system/eps_flash) on the phone. The C4's flasher does the work
 // and decides what is allowed (the same card text, steps and buttons as its page); while this page is open its poll holds the C4
 // offroad. A running backup or flash holds the C4 offroad by itself, so the phone may sleep or drop meanwhile.
-function holdSheet(label, onDone) { // an erase's one confirmation, as the C4's red slider: press and hold 2 s (a tap or a key never does it)
+function holdSheet(label, text, onDone) { // an erase's one confirmation, as the C4's red slider: press and hold 2 s (a tap or a key never does it)
   const HOLD_MS = 2000;
   const fill = h("i", { style: "position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,69,58,.35)" });
   const b = h("button", { class: "row tap", style: "position:relative;overflow:hidden;justify-content:center;color:var(--red);font-weight:600;touch-action:none;user-select:none;-webkit-user-select:none" },
@@ -1803,7 +1803,7 @@ function holdSheet(label, onDone) { // an erase's one confirmation, as the C4's 
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, stop);
   b.addEventListener("contextmenu", (e) => e.preventDefault());
   openSheet(h("div", {}, h("div", { class: "stitle", style: "color:var(--red)" }, label),
-    h("div", { class: "sdesc" }, "This erases and rewrites the steering ECU. Keep the ignition on until it finishes. Press and hold to confirm."),
+    h("div", { class: "sdesc" }, `${text} Press and hold to confirm.`),
     h("div", { class: "card" }, b)));
 }
 function epsFlashView() {
@@ -1840,14 +1840,14 @@ function epsFlashView() {
       r.disabled = b.action !== "log" && (!b.enabled || (!c.held && b.action !== "stop"));
       r.addEventListener("click", () => {
         if (b.action === "log") return logSheet();
-        if (b.slider) return holdSheet(`Hold to ${b.title}`, () => act({ action: b.action, confirm: b.action }));
-        if (b.action === "stop") return confirmSheet("Stop?", "The flasher stops at the next safe point.", "Stop", () => act({ action: "stop" }));
+        if (b.slider) return holdSheet(`Hold to ${b.title}`, b.ask, () => act({ action: b.action, confirm: b.action, parked: b.parked }));
+        if (b.action === "stop") return confirmSheet("Stop?", b.ask || "The flasher stops at the next safe point.", "Stop", () => act({ action: "stop" }));
         act({ action: b.action });
       });
       return r;
     });
     if (btns.length) parts.push(h("div", { class: "group-title" }, "Actions"), h("div", { class: "card" }, ...btns));
-    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 17 min, engine running or a charger on). Install, update and restore rewrite it: engine off, ignition on, and the car must not be driven until it finishes." +
+    parts.push(h("div", { class: "group-desc" }, "Back up reads the steering ECU and changes nothing (about 10 min, engine running or a charger on). Install, update and restore rewrite it: engine off, ignition on, and the car must not be driven until it finishes." +
       ((c.buttons || []).some((b) => b.action !== "log") ? " Greyed actions say why on the card above."
         : ["none", "unread"].includes(c.firmware) ? " Actions appear once the EPS answers." : "")));
     body.replaceChildren(...parts);
