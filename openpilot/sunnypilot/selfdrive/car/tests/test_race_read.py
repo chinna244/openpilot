@@ -200,6 +200,18 @@ def test_a_denso_pcm_is_not_held_for_over_what_an_older_drive_stored(reports):
   assert link.params.get(SEED_KEY) & 0xFFFF == 16070
 
 
+def test_the_cx5s_pw67_is_never_held_for_whatever_an_earlier_drive_stored(reports):
+  # fork: the radar ended cruise four times under holds timed to this read (routes 00000043 and 0000004f), and the race
+  # was never lost without them. The record is the one that car has stored
+  stored = {"pcm": "PW67-188K2-E", "kind": TIMED, "phase": 5984, "lag": 6, "lo": 5684, "width": 600, "seen": True, "drives": 1}
+  for store in ({}, {STORE_KEY: stored}):
+    link = Link(pcm=b"PW67-188K2-E\x00\x00", **store)
+    assert link.params.get(SEED_KEY) == EVERY << 16
+    for state in (NEEDED, SWEEP, NEEDED):   # nor measured at a stop, which would put the timed hold back
+      assert link.step(telemetry(state, SEED, EVERY)) == (False, False)
+    assert reports == []
+
+
 def test_an_answer_the_panda_did_not_take_is_reported_and_the_read_kept(reports):
   # the owner's PX2G, drive 00000200: read at 11.0 ms, one stop answered 9135 with the radar's frame there. The panda
   # keeps its hold where it was (race_cal.h) and says so: the answer goes to zoomlink, the stored read stays
@@ -239,7 +251,7 @@ def test_a_first_drive_starts_from_where_that_part_has_read_on_other_cars(report
     assert link.step(telemetry(FAILED, SEED, TIMED, phase=phase, why=3)) == (False, False)
     assert STORE_KEY not in link.params.values      # nothing measured: nothing kept as this car's
   # a part with no such record starts from nothing, as before
-  assert SEED_KEY not in Link(pcm=b"PW67-188K2-E").params.values
+  assert SEED_KEY not in Link(pcm=b"PX9Z-188K2-A").params.values
   # and this car's own stored read comes first
   link = Link(pcm=b"PXFG-188K2-C", **{STORE_KEY: {**RECORD, "pcm": "PXFG-188K2-C", "kind": BURST, "phase": 0}})
   assert link.params.get(SEED_KEY) == BURST << 16

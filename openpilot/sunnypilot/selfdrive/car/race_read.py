@@ -47,7 +47,10 @@ KIND_NAMES = {READ_BURST: "burst", READ_TIMED: "timed", READ_NONE: "none", READ_
 # of the radar; PX2H, the measurement's answer walking with the radar and no echo lost (zoomlink, 2026-12-17). SH32, two
 # race tests with no hold and no echo lost over a full turn each, and three drives with no hold, 56,465 echoes and none
 # lost (2026-12-21): it checks every 10 ms, and came out Every on some stops and timed on others.
-EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2", "SH32-188K2")
+# fork: PW67 (the owner's CX-5) measures as timed, 6.0-6.2 ms after 0xFD, but loses nothing unheld there: 25 drives before
+# the timed hold, 23 passes of the radar's frame over that read, no frozen or radar command in the echo at any phase. The
+# holds timed to it are what the radar ended cruise under, 4 times in 164 s (routes 00000043 and 0000004f, 2026-12-25).
+EVERY_PCMS = ("PX2H-188K2", "PX2D-188K2", "PW8G-188K2", "SH32-188K2", "PW67-188K2")
 # Where each of these parts has read on every measurement of it in the fleet (zoomlink race_read reports, 2026-12-18:
 # PXFG-C 24 of 24 and PXFG-B 9 of 9 at 15.4-16.1 ms after 0xFD, PXM7-E 8 of 8, PX2K-B 2 of 2; PYKB-B 12 of 12 at
 # 5.6-6.1 ms), as the PCM's read slot there (opendbc MAZDA_RACE_READS_US: 4.016 and 14.016 ms before 0xFD). One car
