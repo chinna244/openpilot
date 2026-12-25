@@ -8,7 +8,10 @@ took a median 5.2 s on openpilot (35 launches) and 3.5 s by the driver (32), ope
 This lifts the e2e candidate toward LAUNCH_ACCEL_V while the model itself pulls and plans to drive on. Going at all stays the
 model's decision: nothing here sees oncoming traffic, so the lift only follows a model already pulling: it goes at once when
 the model stops pulling (asks 0 or less), and at LIFT_FALL when the plan stops gaining speed. It never fills in what another
-limit (curve speed, Set Speed Assist) took off the model. Lefts only: a right turns into a crosswalk at the corner.
+limit (curve speed, Set Speed Assist) took off the model.
+Rights get the same launch, mirrored but for camera-only leads (LEAD_PATH_OFFSET; 2026-12-24, lefts only before). Replayed on
+237 op road rights: it acts in 70, most with the driver's gas; to 12 mph 7.5 -> 6.6 s from a stop and 5.4 -> 4.6 s rolling, peak
+lateral p90 under 2.6 m/s^2. Nothing here sees the crosswalk a right turns into, or traffic crossing it, that no lead reports.
 Through the turn the model eases to 0.3-0.6 while the driver keeps pulling: 26 of 81 open-road op lefts from a stop (all local
 drives) got the driver's gas mid-turn (route 00000046 d6e3d195df t=304: 0.5 asked at a 150 deg wheel gave none, stuck at 9 mph).
 So the lift fills up to the profile while the model asks 0.1 or more (part of it under that), to 15 mph, through the turn force a
@@ -24,7 +27,7 @@ A left the model slowed for without stopping (a yield to oncoming traffic) gets 
 is turned into it:
 route 00000038 b4f0380725 t=295 rolled at 5 mph behind a passed van and took 5.2 s to 10 mph, the driver 3.3 s (39 such lefts).
 With the wheel still straight it is a queue creeping up to the light, where the model often eases off again.
-It is one lift a turn: a model that eases off after it is hesitating, and gets none again. Not for rights: 0.3 s gained in replay.
+It is one lift a turn: a model that eases off after it is hesitating, and gets none again.
 """
 import math
 
@@ -42,7 +45,7 @@ LIFT_MAX = 0.8  # m/s^2 over the model
 # With the wheel turned the car gives about 0.15 less than asked (9560 samples under 15 mph, next to 0.04 straight).
 STEER_DRAG = 0.15  # m/s^2
 STEER_DRAG_ANGLE = 60.  # deg
-ROLLING_ANGLE = 60.  # deg to the left: a rolling launch starts past this
+ROLLING_ANGLE = 60.  # deg to the signalled side: a rolling launch starts past this
 ROLLING_SLOWED_T = 1.  # s the model held the car back without a break, so one frame under zero is no yield
 LIFT_RISE = 0.8  # m/s^3
 LIFT_FALL = 2.4  # m/s^3
@@ -59,6 +62,8 @@ LEAD_V_REL = 6. * CV.MPH_TO_MS  # a lead inside LEAD_D must be pulling away this
 # path the car is about to drive (22 of 56 launches; route 00000036 8ad3cb9477 t=376). The ones really ahead were within 0.3 m of
 # it. So a lead the radar does not confirm holds the lift only on the path, close, or no
 # faster than the car (one stopped in the junction or crossing it); the lead MPC still follows every one.
+# Lefts only: on a right on red the camera-only lead beside the path was a pickup crossing from the left (route 0000006b 9f6c02acad
+# seg 1 t=3.9, the driver braked). Holding the lift for all of them on rights keeps 70 of 71 launches in replay, as quick.
 LEAD_PATH_OFFSET = 1.5  # m
 LEAD_NEAR_D = 8.  # m
 PATH_T = np.linspace(0., 10., 101)  # s
@@ -80,7 +85,8 @@ class TurnLaunch:
   def __init__(self, dt):
     self.dt = dt
     self.armed = False
-    self.rolling = False  # the model slowed the car for this left and it never stopped
+    self.side = 0  # the signalled side: 1 left, -1 right, 0 none (or both)
+    self.rolling = False  # the model slowed the car for this turn and it never stopped
     self.rolling_used = False  # it was lifted for it
     self.rolling_peak = 0.  # the most the model asked since it was lifted (the driver's gas included)
     self.slowed_t = 0.
@@ -90,13 +96,14 @@ class TurnLaunch:
   def _allowed(self, sm, v_ego, a_model, lat) -> bool:
     cs, md = sm['carState'], sm['modelV2']
     vel, t = md.velocity.x, md.velocity.t
-    if not cs.leftBlinker or cs.rightBlinker or len(vel) == 0 or len(vel) != len(t):
+    if cs.leftBlinker == cs.rightBlinker or len(vel) == 0 or len(vel) != len(t):
       return False
     v_end, v_soon = float(vel[len(vel) - 1]), float(np.interp(PLAN_GAIN_T, t, vel))
     if not all(math.isfinite(x) for x in (a_model, v_end, v_soon, lat, cs.steeringAngleDeg)):
       return False
     for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
-      if lead.present and not (lead.dRel >= LEAD_D or lead.vLead - v_ego >= LEAD_V_REL or beside_path(lead, v_ego, md.position)):
+      if lead.present and not (lead.dRel >= LEAD_D or lead.vLead - v_ego >= LEAD_V_REL or
+                               (cs.leftBlinker and beside_path(lead, v_ego, md.position))):
         return False
     return a_model > MODEL_FADE_BP[0] and v_end > PLAN_END_MIN and v_soon > v_ego + PLAN_GAIN_MIN
 
@@ -106,6 +113,8 @@ class TurnLaunch:
     cs = sm['carState']
     a_model = float(sm['modelV2'].action.desiredAcceleration)
     slowing = False
+    side = int(cs.leftBlinker) - int(cs.rightBlinker)
+    flipped, self.side = side != 0 and side == -self.side, side
     if v_ego < ARM_SPEED:
       self.armed = not cs.brakePressed
       self.rolling = self.barred = False
@@ -114,7 +123,7 @@ class TurnLaunch:
       self.barred = not v_ego > ROLLING_END_SPEED
     elif v_ego > ROLLING_END_SPEED:  # a stop launch runs on to END_SPEED; no yield up here, and a new approach after it
       self.rolling = self.barred = False
-    elif block or not cs.leftBlinker or cs.rightBlinker:
+    elif block or side == 0 or flipped:  # a signal to the other side is another turn
       self.rolling = False
     else:
       # the driver's gas is no yield; after a rolling lift the model is hesitating when it backs off, eases under
@@ -135,7 +144,7 @@ class TurnLaunch:
       return 0.
     target = 0.
     lat = v_ego ** 2 * abs(sm['controlsState'].curvature)
-    rolling = self.rolling and cs.steeringAngleDeg > ROLLING_ANGLE
+    rolling = self.rolling and side * cs.steeringAngleDeg > ROLLING_ANGLE
     if (self.armed or rolling) and self._allowed(sm, v_ego, a_model, lat):
       drag = STEER_DRAG if abs(cs.steeringAngleDeg) > STEER_DRAG_ANGLE else 0.
       # from the model's own ask when a limit cut a_e2e under it: the cut stays (curve speed, Set Speed Assist)

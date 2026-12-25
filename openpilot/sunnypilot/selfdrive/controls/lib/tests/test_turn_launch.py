@@ -74,7 +74,7 @@ def test_only_after_a_stop_and_once():
   assert out == 0.
 
 
-@pytest.mark.parametrize('kw', [{'left': False}, {'right': True}, {'accel': 0.}, {'end': 11. * MPH}, {'curvature': 0.7},
+@pytest.mark.parametrize('kw', [{'left': False}, {'right': True}, {'left': False, 'right': False}, {'accel': 0.}, {'end': 11. * MPH}, {'curvature': 0.7},
                                 {'lead1': lead(True, 10., 2.)}, {'lead2': lead(True, 10., 2.)}, {'lead1': lead(True, math.nan, math.nan)},
                                 {'end': math.nan}, {'angle': math.nan}])
 def test_never_starts_without_each_condition(kw):
@@ -317,6 +317,19 @@ def test_a_camera_lead_beside_the_turn_does_not_stop_it():
     assert lift_with(lead1=phantom, lead2=lead(True, 10., 2.)) == 0.
 
 
+def test_on_a_right_every_near_camera_lead_stops_it():
+  # route 0000006b 9f6c02acad seg 1 t=3.9: a pickup crossing on a right on red, 8 m, 3 mph faster, camera only
+  for d, v, y in ((8., 3.4, 3.), (20., 4., 1.5), (16., 4., -2.8), (24., 4., 1.4)):
+    for which in ('lead1', 'lead2'):
+      launch = armed(lifted=False)
+      assert all(step(launch, left=False, right=True, **{which: lead(True, d, v, y=y, radar=False)}) == 0. for _ in range(20))
+  for away in (lead(True, 26., 0., radar=False), lead(True, 10., 5., radar=False)):  # far, or pulling away
+    launch = armed(lifted=False)
+    for _ in range(20):
+      out = step(launch, left=False, right=True, lead1=away)
+    assert out == pytest.approx(LIFT_MAX)
+
+
 def test_a_camera_lead_on_the_path_or_close_still_stops_it():
   for s in (10., 12., 14., 16.):  # driving the same turn ahead of us
     d, y = 12. * math.sin(s / 12.) - 1.52, 12. * (1. - math.cos(s / 12.))
@@ -354,7 +367,9 @@ def test_a_rolling_yield_is_lifted_once_turned_in():
   assert after(launch, angle=59.) == 0.
   assert after(launch) == pytest.approx(LIFT_MAX + STEER_DRAG)
   right = {'left': False, 'right': True}
-  assert after(rolled(**right), angle=-100., **right) == 0.  # lefts only
+  assert after(rolled(**right), angle=-59., **right) == 0.
+  assert after(rolled(**right), angle=100., **right) == 0.  # turned the other way
+  assert after(rolled(**right), angle=-100., **right) == pytest.approx(LIFT_MAX + STEER_DRAG)
 
 
 def test_a_rolling_launch_needs_the_model_to_have_slowed_and_the_wheel_in_the_turn():
@@ -569,12 +584,15 @@ def test_a_yield_under_11_mph_still_counts_and_a_brake_over_it_does_not_bar_one(
   assert after(launch) > 0.
 
 
-def test_a_right_from_a_stop_is_never_lifted():
-  # review: the right blinker alone passed, and with the wider turn-force fade a right was lifted mid-turn
+def test_a_right_from_a_stop_is_lifted_like_a_left():
+  # never lifted until 2026-12-24
   for angle, curvature in ((0., 0.), (-150., 0.1), (-150., 0.4)):
-    launch = armed(lifted=False)
-    assert all(step(launch, left=False, right=True, angle=angle, curvature=curvature, accel=a) == 0.
-               for a in (0.4, 0.75) for _ in range(30))
+    left, right = armed(lifted=False), armed(lifted=False)
+    for _ in range(30):
+      a = step(left, angle=-angle, curvature=-curvature)
+      b = step(right, left=False, right=True, angle=angle, curvature=curvature)
+    assert a == b > 0.
+    assert step(right, left=False, right=True, angle=angle, accel=0.) == 0.  # the model stops pulling (a red light): gone at once
 
 
 def test_a_rolling_lift_survives_the_model_ramping_up_through_the_ease_threshold():
@@ -693,3 +711,66 @@ def test_each_left_ramps_up_on_its_own():
     assert step(launch, accel=0.3, angle=30.) == 0.
   step(launch, accel=0.05, angle=30.)
   assert _ramp(launch)[-1] > 0.3 and not launch.barred
+
+
+def test_a_signal_to_the_other_side_is_another_turn():
+  launch = rolled()
+  assert after(launch, angle=-100., left=False, right=True) == 0.
+  for _ in range(25):
+    step(launch, v=2.3, accel=-0.5, left=False, right=True)  # the model slows for that one too
+  assert after(launch, angle=-100., left=False, right=True) > 0.
+
+
+def test_only_the_slowing_with_the_signal_on_counts_from_its_first_frame():
+  for on, turned in (({}, 100.), ({'left': False, 'right': True}, -100.)):
+    launch = TurnLaunch(DT)
+    for _ in range(40):
+      step(launch, v=2.3, accel=-0.5, left=False)  # slowed without a signal
+    assert after(launch, angle=turned, **on) == 0.
+    launch = TurnLaunch(DT)
+    for _ in range(20):
+      step(launch, v=2.3, accel=-0.5, **on)  # ROLLING_SLOWED_T, the frame the signal came on included
+    first = launch.rolling
+    launch = TurnLaunch(DT)
+    step(launch, v=2.3, accel=0.3, left=False)
+    for _ in range(20):
+      step(launch, v=2.3, accel=-0.5, **on)
+    assert first and launch.rolling
+
+
+def mirrored(data):
+  """The same scene turned the other way."""
+  cs, pos = data['carState'], data['modelV2'].position
+  cs.leftBlinker, cs.rightBlinker, cs.steeringAngleDeg = cs.rightBlinker, cs.leftBlinker, -cs.steeringAngleDeg
+  pos.y = [-y for y in pos.y]
+  data['controlsState'].curvature *= -1.
+  for ld in (data['radarState'].leadOne, data['radarState'].leadTwo):
+    ld.yRel = -ld.yRel
+  return data
+
+
+def test_a_right_is_the_mirror_of_a_left_for_any_input():
+  rng = random.Random(1)
+  left, right, lifted, rolls = TurnLaunch(DT), TurnLaunch(DT), 0, 0
+  v = accel = angle = 0.
+  signal = (True, False)
+  for i in range(40000):
+    if i % 150 == 0:  # from a stop, or rolling and slowed by the model
+      v, accel, angle = (0., rng.uniform(-1., 1.), 0.) if rng.random() < .5 else (rng.uniform(1., 4.), -0.6, 80.)
+    if rng.random() < .01:
+      signal = rng.choice([(True, False), (True, False), (False, True), (False, False), (True, True)])
+    v = min(max(v + rng.uniform(-0.06, 0.1), 0.), 9.)
+    accel = min(max(accel + rng.uniform(-0.05, 0.07), -2.), 2.)
+    angle = min(max(angle + rng.uniform(-10., 12.), -300.), 300.)
+    kw = {'v': v, 'accel': accel, 'left': signal[0], 'right': signal[1], 'angle': angle, 'curvature': angle / 1500., 'gas': rng.random() < .005,
+          'brake': rng.random() < .003, 'radius': 12.}
+    if rng.random() < .1:
+      kw['lead1'] = (True, rng.uniform(5., 30.), rng.uniform(0., 8.), rng.uniform(-4., 4.))  # radar leads: a camera-only one is judged differently on a right
+    ld = kw.pop('lead1', None)
+    block, hazard = rng.random() < .005, rng.random() < .003
+    a = left.update(sm(**kw, lead1=lead(*ld) if ld else None), v, accel, block=block, hazard=hazard)
+    b = right.update(mirrored(sm(**kw, lead1=lead(*ld) if ld else None)), v, accel, block=block, hazard=hazard)
+    assert a == pytest.approx(b, abs=1e-9)
+    lifted += a > .1
+    rolls += a > .1 and left.rolling
+  assert lifted > 1000 and rolls > 100
