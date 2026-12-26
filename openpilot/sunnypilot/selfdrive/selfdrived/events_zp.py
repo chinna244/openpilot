@@ -531,6 +531,14 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
                         Priority.HIGH, VisualAlert.none, AudibleAlert.warningImmediate, 4.),
   },
 
+  # fork: the EPS let go of a rolling car openpilot steers, about 3 s at a time (Mazda, CarStateZP.steerDropout). There while it
+  # lasts and until a hand turns the wheel. PERMANENT: steering may be on without cruise. No visual alert: that one goes to the car.
+  # HIGH: the radar fallback's lines (MID) must not cover it; openpilot's own immediate disable goes over it.
+  EventNameZP.steerDropout: {
+    ET.PERMANENT: Alert("Steering Off", "Hold the wheel", AlertStatus.critical, AlertSize.mid,
+                        Priority.HIGH, VisualAlert.none, AudibleAlert.warningImmediate, .5),
+  },
+
 }
 
 # The radar messages chime once: another alert shown over one (an engage chime, a gear change)

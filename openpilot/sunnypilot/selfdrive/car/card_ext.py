@@ -186,6 +186,8 @@ class CardExt:
     CS_SP.zoompilot.stockEcuLost = bool(getattr(self.controller, "stock_ecu_lost", False))
     # fork: the radar race's fallback on a radar fault (Mazda), for its alerts
     CS_SP.zoompilot.radarFallback = getattr(self.controller, "radar_fallback_alert", "none")
+    # fork: the EPS let go of a rolling car openpilot steers (Mazda), for its alert
+    CS_SP.zoompilot.steerDropout = bool(getattr(self.car_state, "steer_dropout", False))
 
   @property
   def stock_ecu_state(self) -> StockEcuState:

@@ -768,6 +768,8 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     radarOffPressSet @47;
     radarOffPressMain @48;
     radarFaultCruiseLost @49;
+    # fork: the EPS let go of a rolling car openpilot steers (CarStateZP.steerDropout)
+    steerDropout @50;
   }
 }
 
@@ -1005,6 +1007,9 @@ struct CarStateZP @0xc879af11c43cb400 {
   # fork: the radar race handed over to openpilot standing in for a faulted radar (Mazda, opendbc car/mazda/radar_fallback.py):
   # what the driver is told about it. none otherwise and on other cars.
   radarFallback @15 :RadarFallback;
+  # fork: Mazda's EPS went to standby under openpilot's steering with the car rolling, and no hand turns the wheel
+  # (opendbc carstate.update_steer_dropout). false on other cars.
+  steerDropout @16 :Bool;
 
   enum RadarFallback {
     none @0;

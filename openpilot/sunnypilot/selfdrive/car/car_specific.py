@@ -212,6 +212,9 @@ class CarSpecificEventsSP:
       if CS_SP.zoompilot.cameraTjaStuck:
         # the camera's own TJA did not switch off for openpilot's camera-only presses
         events_sp.zp.add(EventNameZP.cameraTjaStuck)
+      if CS_SP.zoompilot.steerDropout:
+        # fork: cruise goes on through it, so nothing else tells the driver
+        events_sp.zp.add(EventNameZP.steerDropout)
 
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
