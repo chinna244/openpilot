@@ -29,6 +29,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.statsd import statlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
 from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt
+from openpilot.sunnypilot.system.hardware.step_timer import StepTimer
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
@@ -265,8 +266,10 @@ def hardware_thread(end_event, hw_queue) -> None:
   onroad_conditions["not_tici"] = not is_unsupported_combo
   set_offroad_alert_if_changed("Offroad_TiciSupport", is_unsupported_combo, extra_text=build_metadata.channel)
 
+  steps = StepTimer()
   while not end_event.is_set():
     sm.update(PANDA_STATES_TIMEOUT)
+    steps.mark("panda wait")
 
     pandaStates = sm['pandaStates']
     peripheralState = sm['peripheralState']
@@ -276,6 +279,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     if ext.update(started_ts is not None, onroad_conditions["ignition"], eps_page):
       offroad_cycle_count = sm.frame
     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
+    steps.mark("requests")
 
     if sm.updated['pandaStates'] and len(pandaStates) > 0:
 
@@ -290,6 +294,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       if onroad_conditions["ignition"]:
         onroad_conditions["ignition"] = False
         cloudlog.error("panda timed out onroad")
+    steps.mark("ignition")
 
     # Run at 2Hz, plus either edge of ignition
     ign_edge = (started_ts is not None) != all(onroad_conditions.values())
@@ -299,6 +304,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     msg = messaging.new_message('deviceState', valid=True)
     msg.deviceState = thermal_config.get_msg()
     msg.deviceState.deviceType = HARDWARE.get_device_type()
+    steps.mark("temperatures")
 
     try:
       last_hw_state = hw_queue.get_nowait()
@@ -307,10 +313,13 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     memory_usage = system_stats.memory_usage_percent() if system_stats is not None else 0.
     cpu_usage = system_stats.cpu_usage_percent() if system_stats is not None else []
+    steps.mark("cpu and memory")
 
     msg.deviceState.freeSpacePercent = get_available_percent(default=100.0)
+    steps.mark("free space")
     msg.deviceState.memoryUsagePercent = int(round(memory_usage))
     msg.deviceState.gpuUsagePercent = int(round(HARDWARE.get_gpu_usage_percent()))
+    steps.mark("gpu")
     online_cpu_usage = [int(round(n)) for n in cpu_usage]
     offline_cpu_usage = [0., ] * (len(msg.deviceState.cpuTempC) - len(online_cpu_usage))
     msg.deviceState.cpuUsagePercent = online_cpu_usage + offline_cpu_usage
@@ -325,6 +334,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     msg.deviceState.modemTempC = last_hw_state.modem_temps
 
     msg.deviceState.screenBrightnessPercent = HARDWARE.get_screen_brightness()
+    steps.mark("screen")
 
     set_usb_state(msg.deviceState, last_hw_state.usb_state)
     chestnut.update(started_ts is None, last_hw_state.usb_state)
@@ -333,7 +343,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     chestnut_status.update(started_ts is None or not onroad_conditions["ignition"], branch, last_hw_state.usb_state, chestnut.failed,
                            params.get_bool("ChestnutLoading"), params.get("ChestnutActive"),
                            chestnut_state if chestnut_valid else None, set_offroad_alert_if_changed)
+    steps.mark("chestnut")
     ext.alerts(set_offroad_alert_if_changed, msg.deviceState)
+    steps.mark("alerts")
     # this subset is only used for offroad
     temp_sources = [
       msg.deviceState.memoryTempC,
@@ -388,6 +400,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     # (startup conditions are only read before the start)
     startup_conditions["not_on_eps_page"] = not ext.eps_page_held
     onroad_conditions["not_on_eps_page"] = not ext.eps_page_held
+    steps.mark("startup params")
 
     # user-forced status
     offroad_mode = params.get_bool("OffroadMode")
@@ -402,6 +415,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     if show_alert:
       msg.deviceState.fanSpeedPercentDesired = 100
+    steps.mark("temperature alert")
 
     # Handle offroad/onroad transition
     should_start = all(onroad_conditions.values())
@@ -424,10 +438,12 @@ def hardware_thread(end_event, hw_queue) -> None:
       except Exception:
         pass
 
+    steps.mark("engaged write")
     should_pwrsave = not onroad_conditions["ignition"] and msg.deviceState.screenBrightnessPercent < 1e-3
     if should_pwrsave != pwrsave or (count == 0):
       HARDWARE.set_power_save(should_pwrsave)
     pwrsave = should_pwrsave
+    steps.mark("power save")
 
     if should_start:
       off_ts = None
@@ -466,6 +482,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       runner_voltage_prev = runner_voltage
 
     power_monitor.calculate(voltage, onroad_conditions["ignition"])
+    steps.mark("power monitor")
     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
     msg.deviceState.carBatteryCapacityUwh = max(0, power_monitor.get_car_battery_capacity())
     current_power_draw = HARDWARE.get_current_power_draw()
@@ -475,11 +492,13 @@ def hardware_thread(end_event, hw_queue) -> None:
     som_power_draw = HARDWARE.get_som_power_draw()
     statlog.sample("som_power_draw", som_power_draw)
     msg.deviceState.somPowerDrawW = som_power_draw
+    steps.mark("power draw")
 
     # Check if we need to shut down
     should_shutdown = power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen)
     if ext.shutdown_ready(should_shutdown, off_ts, power_monitor.shutdown_reason, onroad_conditions["ignition"]):
       params.put_bool("DoShutdown", True, block=True)
+    steps.mark("shutdown check")
 
     msg.deviceState.started = started_ts is not None and not offroad_mode
     msg.deviceState.startedMonoTime = int(1e9*(started_ts or 0))
@@ -490,6 +509,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     msg.deviceState.thermalStatus = thermal_status
     pm.send("deviceState", msg)
+    steps.mark("send")
 
     statlog.gauge("free_space_percent", msg.deviceState.freeSpacePercent)
     statlog.gauge("gpu_usage_percent", msg.deviceState.gpuUsagePercent)
@@ -532,6 +552,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     if msg.deviceState.networkMetered != network_metered_prev:
       params.put_bool("NetworkMetered", msg.deviceState.networkMetered)
       network_metered_prev = msg.deviceState.networkMetered
+    steps.mark("stats and network")
 
     now_ts = time.monotonic()
     if off_ts:
@@ -543,6 +564,8 @@ def hardware_thread(end_event, hw_queue) -> None:
     if (count % int(60. / DT_HW)) == 0:
       params.put("UptimeOffroad", uptime_offroad, block=True)
       params.put("UptimeOnroad", uptime_onroad, block=True)
+    steps.mark("uptime write")
+    steps.end()
 
     count += 1
     should_start_prev = should_start
