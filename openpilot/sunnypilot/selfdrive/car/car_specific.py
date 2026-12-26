@@ -61,6 +61,14 @@ LAW_WARNING_EVENTS = {
   LawWarning.holding: EventNameZP.angleEpsLawSuspectHolding,
 }
 
+RadarFallback = custom.CarStateZP.RadarFallback
+# fork: the radar race's fallback on a radar fault, each said once as it comes
+RADAR_FALLBACK_EVENTS = {
+  RadarFallback.cameraOnly: EventNameZP.radarOffCameraOnly,
+  RadarFallback.pressSet: EventNameZP.radarOffPressSet,
+  RadarFallback.pressMain: EventNameZP.radarOffPressMain,
+  RadarFallback.cruiseLost: EventNameZP.radarFaultCruiseLost,
+}
 
 
 class CarEventsSP(EventsSP):
@@ -88,6 +96,7 @@ class CarSpecificEventsSP:
     # fork: Mazda's Smart CAN Filter keeps the radar online: its starting turns no AEB off and needs no stop
     self.stock_ecu_online = CP.brand == 'mazda' and bool(CP_SP.flags & MazdaFlagsSP.CAN_FILTER)
     self.stock_ecu_lost_prev = False
+    self.radar_fallback_prev = RadarFallback.none
     self.frames_since_cruise_enabled = self.LOST_ENGAGED_FRAMES + 1
     self.alpha_long_announced = False
     self.camera_fault_clear_frames = self.CAMERA_FAULT_CLEAR_FRAMES
@@ -334,7 +343,13 @@ class CarSpecificEventsSP:
     if stock_ecu == StockEcuState.handedBack and self.stock_ecu_prev != StockEcuState.handedBack:
       events_sp.zp.add(EventNameZP.raceOff)
     # "AEB off" only where it is: a stock ECU kept online is ready with AEB on.
-    if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready and CS_SP.zoompilot.stockEcuOff:
+    # fork: nor after the race's fallback, whose own lines say it.
+    fallback = CS_SP.zoompilot.radarFallback.raw
+    if fallback != self.radar_fallback_prev and fallback in RADAR_FALLBACK_EVENTS:
+      events_sp.zp.add(RADAR_FALLBACK_EVENTS[fallback])
+    self.radar_fallback_prev = fallback
+    if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready and CS_SP.zoompilot.stockEcuOff and \
+       not self.CP_SP.flags & MazdaFlagsSP.RADAR_FALLBACK:
       events_sp.zp.add(EventNameZP.stockEcuReady)
     self.stock_ecu_prev = stock_ecu
     # The stock ECU's own functions counted as back (Mazda AEB on). Said once, and not while the

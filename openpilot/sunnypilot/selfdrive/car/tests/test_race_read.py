@@ -200,16 +200,13 @@ def test_a_denso_pcm_is_not_held_for_over_what_an_older_drive_stored(reports):
   assert link.params.get(SEED_KEY) & 0xFFFF == 16070
 
 
-def test_the_cx5s_pw67_is_never_held_for_whatever_an_earlier_drive_stored(reports):
-  # fork: the radar ended cruise four times under holds timed to this read (routes 00000043 and 0000004f), and the race
-  # was never lost without them. The record is the one that car has stored
-  stored = {"pcm": "PW67-188K2-E", "kind": TIMED, "phase": 5984, "lag": 6, "lo": 5684, "width": 600, "seen": True, "drives": 1}
-  for store in ({}, {STORE_KEY: stored}):
-    link = Link(pcm=b"PW67-188K2-E\x00\x00", **store)
-    assert link.params.get(SEED_KEY) == EVERY << 16
-    for state in (NEEDED, SWEEP, NEEDED):   # nor measured at a stop, which would put the timed hold back
-      assert link.step(telemetry(state, SEED, EVERY)) == (False, False)
-    assert reports == []
+def test_the_cx5s_pw67_has_a_read_and_is_measured():
+  # fork: raced as Every it lost the race on route 00000076. The record is the one that drive left on the car
+  stored = {"pcm": "PW67-188K2-E", "kind": TIMED, "phase": 16422, "lag": 9, "lo": 16288, "width": 268, "seen": True, "lost": True, "drives": 1}
+  link = Link(pcm=b"PW67-188K2-E\x00\x00", **{STORE_KEY: stored})
+  assert link.params.get(SEED_KEY) & 0xFFFF == 16422 and link.params.get(SEED_KEY) >> 16 & 0xFF == TIMED
+  assert link.step(telemetry(NEEDED, SEED, TIMED, phase=16422)) == (True, False)   # measured at a stop, and cruise not kept waiting
+  assert Link(pcm=b"PW67-188K2-E\x00\x00").step(telemetry(NEEDED, 0, 0)) == (True, True)   # nothing stored: the first stop's comes first
 
 
 def test_an_answer_the_panda_did_not_take_is_reported_and_the_read_kept(reports):

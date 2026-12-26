@@ -217,6 +217,8 @@ class SelfdriveD:
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
     # fork: behind Mazda's Smart CAN Filter a lost radar keeps the camera's leads (opendbc/car/mazda/radar_interface.py)
     self.radar_camera_fallback = self.CP.brand == 'mazda' and bool(self.CP_SP.flags & MazdaFlagsSP.CAN_FILTER)
+    # fork: under the radar race only its own fallback reports a lost radar this way, and its alerts say so (car_specific.py)
+    self.radar_race_fallback = self.CP.brand == 'mazda' and bool(self.CP_SP.flags & MazdaFlagsSP.RADAR_FALLBACK)
 
     self.button_state_tracker = ButtonStateTracker()
     self.selfdrived_zp = SelfdrivedZP(self.CP, self.params)
@@ -479,7 +481,7 @@ class SelfdriveD:
       elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
         if self.radar_camera_fallback:
           self.events_sp.zp.add(EventNameZP.radarLostCameraOnly)
-        else:
+        elif not self.radar_race_fallback:
           self.events.add(EventName.radarTempUnavailable)
       elif any(self.sm['radarState'].radarErrors.to_dict().values()):
         self.events.add(EventName.radarFault)

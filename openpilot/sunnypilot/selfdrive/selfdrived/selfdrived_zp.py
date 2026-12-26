@@ -72,7 +72,8 @@ class SelfdrivedZP:
       self._read_road_edge_silent()
 
     gap_bars = int(CS_SP.zoompilot.stockGapBars) if self.CP.openpilotLongitudinalControl else 0
-    self.stock_gap = self.stock_gap or gap_bars > 0
+    # fork: not once openpilot stands in for that radar (Mazda's radar_fallback.py): the gap is openpilot's then
+    self.stock_gap = gap_bars > 0 or (self.stock_gap and not CS_SP.zoompilot.stockEcuOff)
     self.gap_release_steps = self.long_ready and not self.stock_gap
     # fork: the car's own cruise driving (radar teardown, stockCruiseOn): its distance button is the car's, not
     # openpilot's personality. The race's dash bars (stock_gap) are the other case where the car owns the gap.

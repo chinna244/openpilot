@@ -763,6 +763,11 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     angleEpsAngleModeOff @43;
     angleEpsEnded @44;
     angleEpsEndedRestart @45;
+    # fork: the radar race's fallback on a radar fault (opendbc car/mazda/radar_fallback.py)
+    radarOffCameraOnly @46;
+    radarOffPressSet @47;
+    radarOffPressMain @48;
+    radarFaultCruiseLost @49;
   }
 }
 
@@ -997,6 +1002,18 @@ struct CarStateZP @0xc879af11c43cb400 {
   # fork: the stock ECU stand-in was lost, or never confirmed, for the drive (Mazda's Smart CAN Filter): unlike a
   # hand-back, nothing asked for it, and the car's cruise dropped without a fault.
   stockEcuLost @14 :Bool;
+  # fork: the radar race handed over to openpilot standing in for a faulted radar (Mazda, opendbc car/mazda/radar_fallback.py):
+  # what the driver is told about it. none otherwise and on other cars.
+  radarFallback @15 :RadarFallback;
+
+  enum RadarFallback {
+    none @0;
+    restarting @1;
+    cameraOnly @2;
+    pressSet @3;
+    pressMain @4;
+    cruiseLost @5;
+  }
 
   enum RaceRead {
     none @0;

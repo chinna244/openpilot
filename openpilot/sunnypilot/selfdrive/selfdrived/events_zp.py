@@ -511,13 +511,35 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
                         Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
+  # fork: the radar race's fallback (Mazda, opendbc car/mazda/radar_fallback.py): the radar faulted, openpilot silenced it and
+  # drives on the camera alone. PERMANENT: some come with openpilot just disengaged by the car's own cruise drop.
+  EventNameZP.radarOffCameraOnly: {
+    ET.PERMANENT: Alert("Radar Off, No AEB", "Camera only", AlertStatus.userPrompt, AlertSize.mid,
+                        Priority.MID, VisualAlert.none, AudibleAlert.prompt, 6.),
+  },
+  EventNameZP.radarOffPressSet: {
+    ET.PERMANENT: Alert("Radar Off, No AEB", "Press SET for cruise", AlertStatus.userPrompt, AlertSize.mid,
+                        Priority.MID, VisualAlert.none, AudibleAlert.prompt, 6.),
+  },
+  EventNameZP.radarOffPressMain: {
+    ET.PERMANENT: Alert("Radar Off, No AEB", "Press Main, then SET", AlertStatus.userPrompt, AlertSize.mid,
+                        Priority.MID, VisualAlert.none, AudibleAlert.prompt, 6.),
+  },
+  # As loud as an immediate disable: the car lets go of gas and brake with no fault of openpilot's to show.
+  EventNameZP.radarFaultCruiseLost: {
+    ET.PERMANENT: Alert("Cruise Lost: Take Over", "Radar fault", AlertStatus.critical, AlertSize.mid,
+                        Priority.HIGH, VisualAlert.none, AudibleAlert.warningImmediate, 4.),
+  },
+
 }
 
 # The radar messages chime once: another alert shown over one (an engage chime, a gear change)
 # must not replay its sound when it comes back (route 00000133, 163.3 s and 271.2 s).
 for _event in (EventNameZP.stockEcuReady, EventNameZP.stockEcuHandedBack, EventNameZP.alphaLongNextStop,
                EventNameZP.cameraLkasFaultOnset, EventNameZP.cameraLkasResumed, EventNameZP.cameraTjaStuck,
-               EventNameZP.radarLostCameraOnly, EventNameZP.stockEcuLost, EventNameZP.stockEcuLostIdle):
+               EventNameZP.radarLostCameraOnly, EventNameZP.stockEcuLost, EventNameZP.stockEcuLostIdle,
+               EventNameZP.radarOffCameraOnly, EventNameZP.radarOffPressSet, EventNameZP.radarOffPressMain,
+               EventNameZP.radarFaultCruiseLost):
   EVENTS_ZP[_event][ET.PERMANENT].sound_once = True
 EVENTS_ZP[EventNameZP.stopSignHold][ET.WARNING].sound_once = True
 

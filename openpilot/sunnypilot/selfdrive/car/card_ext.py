@@ -184,6 +184,8 @@ class CardExt:
     CS_SP.zoompilot.alphaLongRequested = bool(getattr(self.controller, "alpha_long_requested", False))
     # fork: the stock ECU stand-in lost for the drive (Mazda's Smart CAN Filter), for the loss alert
     CS_SP.zoompilot.stockEcuLost = bool(getattr(self.controller, "stock_ecu_lost", False))
+    # fork: the radar race's fallback on a radar fault (Mazda), for its alerts
+    CS_SP.zoompilot.radarFallback = getattr(self.controller, "radar_fallback_alert", "none")
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
