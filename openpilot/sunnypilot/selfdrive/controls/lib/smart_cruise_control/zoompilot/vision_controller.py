@@ -19,7 +19,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import (
-  A_PUB_MIN, COMMIT_FRAC, get_planning_limits, publish_ramp)
+  A_PUB_MIN, COMMIT_FRAC, SCC_V_FIRM_A_MAX, SCC_V_OP_LONG_A_BUDGET, get_planning_limits, publish_ramp)
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.speed_profile import (
   allowed_speed, backward_pass, lead_distance, min_profile_speed, required_decel)
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import (
@@ -173,6 +173,18 @@ _EXIT_UNWIND = 0.9  # of the turn's peak curvature, or the model path's past the
 _EXIT_LAT_PULL = 3.2  # m/s2
 _EXIT_MODEL_A = 0.1  # m/s2
 
+# Firm braking (openpilot long). The table above is a comfort speed and is braked for at SCC_V_OP_LONG_A_BUDGET at most: highway
+# bends are often driven a little over it. A ramp the model sees 80-130 m out at 55-60 mph needs 2 to 3 m/s2 (routes 00000075
+# 1042 s, 00000079 554 s: the driver braked). So a bend ahead that would pass _FIRM_LAT at the car's speed is braked for as hard
+# as reaching _FIRM_LAT there needs. Points with less than _FIRM_ROOM_T of road left do not count: braking no longer changes
+# the speed there and the decel they need grows without bound (15-37 m/s2 read in mild bends).
+# Closed-loop replay of 400 local drives (13.6 h over 38 mph): 104 of 105 highway bends keep their speed within 1 mph; 33 sharp
+# bends from 45 mph on: median 7.2 -> 3.4 mph over the driver's speed, over 4.5 m/s2 7 -> 1. 3.5 and 4.5 give the same picture.
+_FIRM_LAT = 4.0  # m/s2, what the car feels: the bank is taken off
+_FIRM_BANK_MIN, _FIRM_BANK_MAX = -1.0, 0.5  # m/s2 of bank counted against or for it
+_FIRM_ROOM_T = 1.0  # s past the actuation lead
+_FIRM_SEEN_T = 0.2  # s the need has to hold
+
 # UI state thresholds do not affect control output.
 _TURNING_LAT_ACC_TH = 1.6  # current lat acc above this displays as turning
 _LEAVING_LAT_ACC_TH = 1.3  # turning displays as leaving below this
@@ -249,6 +261,8 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     self.a_required_far = 0.
     self.model_accel = 0.
     self.release_frames = 0  # consecutive frames the low-speed hand-back has held
+    self.a_firm = 0.  # decel that keeps the bends ahead under _FIRM_LAT
+    self.firm_frames = 0  # consecutive frames it has been past the comfort cap
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled or not self.enabled:
@@ -318,6 +332,8 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     v2_pull = v_soon ** 2 + 2. * max(self.model_accel, 0.) * dist[past_lead]
     self.lat_pull = float(np.max(v2_pull * kappa[past_lead])) if np.any(past_lead) else 0.
 
+    self._update_firm(kappa, dist, side, roll)
+
     self.a_required = required_decel(self.v_ego, v_allowed, dist, d_lead)
     # bends past the near window only: the turn the car is in or leaving does not count (turn exit)
     self.a_required_far = required_decel(self.v_ego, np.where(near, np.inf, v_allowed), dist, d_lead)
@@ -364,6 +380,24 @@ class SmartCruiseControlVision(VisionProfile, UpstreamVision):
     elif self.seen_frames * DT_MDL >= _HOLD_SEEN_T and v_max[i_dip] <= self.v_dip_held:
       self.v_dip_held = float(v_max[i_dip])
       self.d_held = float(dist[i_dip])
+
+  def _update_firm(self, kappa, dist, side, roll) -> None:
+    """The decel the bends still ahead need to stay under _FIRM_LAT."""
+    if not self.limits.op_long:
+      return
+    v = max(self.v_ego, self.v_ego_car)
+    bank = ACCELERATION_DUE_TO_GRAVITY * np.clip(roll, -_ROLL_MAX, _ROLL_MAX) * side
+    v_firm = allowed_speed(kappa, _FIRM_LAT + np.clip(bank, _FIRM_BANK_MIN, _FIRM_BANK_MAX))
+    d_act = lead_distance(v, self.limits.t_lead)
+    self.a_firm = required_decel(v, np.where(dist > d_act + v * _FIRM_ROOM_T, v_firm, np.inf), dist, d_act)
+    self.firm_frames = self.firm_frames + 1 if self.a_firm > SCC_V_OP_LONG_A_BUDGET else 0
+
+  @property
+  def firm_decel(self) -> float:
+    """Braking past the comfort cap a bend ahead needs, m/s2; 0 where the cap is enough."""
+    if not self._controlling or self._in_turn_capped or self.firm_frames * DT_MDL < _FIRM_SEEN_T:
+      return 0.
+    return min(self.a_firm, SCC_V_FIRM_A_MAX)
 
   def _update_floor_turn(self) -> None:
     band = MIN_V + _IN_CURVE_MARGIN

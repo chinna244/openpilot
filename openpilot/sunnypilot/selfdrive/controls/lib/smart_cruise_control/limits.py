@@ -35,6 +35,11 @@ OP_LONG_A_BUDGET = 1.2
 # SCC-V slowdowns, SCC-V braking past both 0.8 and the model 56 -> 38. Taking 0.8 as the planning budget too made
 # SCC-V commit to milder curves: 23 new slowdowns, 4 of them holding a 12-13 mph turn exit the model pulled out of.
 SCC_V_OP_LONG_A_BUDGET = 0.8
+# Past that cap vision brakes only for a bend ahead the car would otherwise enter over a hard side-force ceiling (firm_decel in
+# zoompilot/vision_controller.py), as hard as that bend needs up to SCC_V_FIRM_A_MAX. SCC_V_FIRM_JERK builds it and lets it go:
+# released at the cruise jerk the car went on slowing up to 8 mph under the driver's speed once the bend needed nothing.
+SCC_V_FIRM_A_MAX = 3.0  # m/s2
+SCC_V_FIRM_JERK = 2.0  # m/s3
 # upstream's A_CRUISE_MIN: a set-speed drop coasts down. SLA takes it too; only curves brake at the budget.
 OP_LONG_COAST_A = 0.5
 _OP_LONG_J_BP = [0., 10., 25., 40.]

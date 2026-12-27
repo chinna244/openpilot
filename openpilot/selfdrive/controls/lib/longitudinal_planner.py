@@ -369,8 +369,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FORCE_STOP_STOPPING_V)
     self.output_should_stop = force_should_stop or any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
-    # the map caps (pre-turn slowdown, card stop slowdown): each only ever lowers the plan
-    caps = [c for c in (self.update_pre_turn(sm), self.update_card_stop_slow(sm)) if c is not None]
+    # the caps (pre-turn slowdown, card stop slowdown, a bend that needs firm braking): each only ever lowers the plan
+    a_curve = self.update_curve_cap(reset_state, prev_output_a_target)
+    caps = [c for c in (self.update_pre_turn(sm), self.update_card_stop_slow(sm), a_curve) if c is not None]
     a_cap = min(caps) if caps else None
     if a_cap is not None:
       self.output_a_target = np.clip(min(self.output_a_target, a_cap), ACCEL_MIN, ACCEL_MAX)

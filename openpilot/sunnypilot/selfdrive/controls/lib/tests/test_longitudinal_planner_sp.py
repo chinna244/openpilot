@@ -10,8 +10,10 @@ solve after it fails and the car never resumes), so no source may reach the seed
 non-finite target.
 """
 import math
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 import openpilot.cereal.messaging as messaging
@@ -21,7 +23,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import SCC_SOURCES, LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_A_BUDGET, OP_LONG_RELEASE_JERK_X, \
-  SCC_V_OP_LONG_A_BUDGET, op_long_cruise_jerk
+  SCC_V_FIRM_JERK, SCC_V_OP_LONG_A_BUDGET, op_long_cruise_jerk
 
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
@@ -196,3 +198,81 @@ class TestLimiterDecel(OpenpilotTestCase):
   def test_release_applies_to_curve_limiters_only(self):
     # a set-speed drop keeps upstream's candidate untouched
     assert self.make(LongitudinalPlanSource.cruise, 10., a_prev=1.0).update_cruise_accel(0.9) == 0.9
+
+
+class TestCurveCap(OpenpilotTestCase):
+  """The cap for a bend that needs firm braking: any speed target may be the lowest, and it only lowers the plan."""
+
+  STEP = SCC_V_FIRM_JERK * DT_MDL
+
+  def make(self, firm=0., op_long=True):
+    planner = make_planner(op_long)[0]
+    planner.scc = SimpleNamespace(vision=SimpleNamespace(firm_decel=firm))
+    return planner
+
+  def test_builds_from_the_last_plan_and_lets_go_at_its_own_rate(self):
+    planner, a = self.make(2.4), -0.6
+    while a > -2.4:
+      a = max(a - self.STEP, -2.4)
+      assert planner.update_curve_cap(False, -0.6) == pytest.approx(a)
+    planner.scc.vision.firm_decel = 0.
+    while a + self.STEP < -1e-6:
+      a += self.STEP
+      assert planner.update_curve_cap(False, 0.) == pytest.approx(a)
+    assert planner.update_curve_cap(False, 0.) is None
+
+  def test_follows_a_need_that_eases(self):
+    planner = self.make(2.4)
+    planner.a_curve_cap, planner.scc.vision.firm_decel = -2.4, 1.2
+    assert planner.update_curve_cap(False, -2.4) == pytest.approx(-2.4 + self.STEP)
+
+  def test_comes_off_the_gas_before_it_brakes(self):
+    planner, a = self.make(2.4), 1.2
+    planner.v_ego = 22.
+    off = OP_LONG_RELEASE_JERK_X * op_long_cruise_jerk(22.) * DT_MDL
+    while a > 0.:
+      cap = planner.update_curve_cap(False, a)
+      assert -self.STEP <= cap and a - cap <= max(off, self.STEP) + 1e-9
+      a = cap
+    assert planner.update_curve_cap(False, a) == pytest.approx(a - self.STEP)
+
+  def test_a_need_that_returns_builds_from_the_plan(self):
+    planner = self.make(2.4)
+    planner.a_curve_cap = -0.2
+    assert planner.update_curve_cap(False, -0.8) == pytest.approx(-0.8 - self.STEP)
+
+  def test_harder_braking_for_a_lead_is_not_taken_over(self):
+    assert self.make(1.5).update_curve_cap(False, -3.4) == pytest.approx(-1.5)
+
+  def test_random_needs_never_step(self):
+    rng = np.random.default_rng(3)
+    planner, a_prev = self.make(), 0.5
+    planner.v_ego = 25.
+    for _ in range(5000):
+      if rng.random() < 0.1:
+        planner.scc.vision.firm_decel = float(rng.choice([0., rng.uniform(0.8, 3.)]))
+      other = a_prev + rng.uniform(-0.05, 0.05)  # the rest of the plan moves slowly
+      before = planner.a_curve_cap
+      cap = planner.update_curve_cap(False, a_prev)
+      out = min(np.clip(other, -1., 1.5), math.inf if cap is None else cap)
+      assert out >= a_prev - max(self.STEP, OP_LONG_RELEASE_JERK_X * op_long_cruise_jerk(25.) * DT_MDL) - 0.05 - 1e-9
+      if before is not None and cap is not None:
+        assert cap <= before + self.STEP + 1e-9
+      a_prev = out if cap is not None else float(np.clip(out + 0.05, -1., 1.5))
+
+  def test_every_target_keeps_it(self):
+    for source in LongitudinalPlanSource.schema.enumerants:
+      planner = self.make(2.4)
+      planner.source = source
+      for _ in range(60):
+        cap = planner.update_curve_cap(False, 0.)
+      assert cap == pytest.approx(-2.4)
+
+  def test_a_reset_ends_it_at_once(self):
+    planner = self.make(2.4)
+    planner.update_curve_cap(False, -2.)
+    assert planner.update_curve_cap(True, -2.) is None
+
+  def test_none_without_a_need_or_openpilot_long(self):
+    assert self.make(0.).update_curve_cap(False, -1.) is None
+    assert self.make(2.4, op_long=False).update_curve_cap(False, -1.) is None

@@ -21,7 +21,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_set_speed.controller import E2ESetSpeedController
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_RELEASE_JERK_X, op_long_a_budget, op_long_cruise_jerk
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.limits import OP_LONG_RELEASE_JERK_X, SCC_V_FIRM_JERK, \
+  op_long_a_budget, op_long_cruise_jerk
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.zoompilot import make_smart_cruise_control
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.assist_mirror import SpeedLimitAssistMirror
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import pcm_machine_owns_sla
@@ -72,6 +73,7 @@ class LongitudinalPlannerSP:
     self.sla = self._sla_owner(not CP_SP.pcmCruiseSpeed)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None
     self.source = LongitudinalPlanSource.cruise
+    self.a_curve_cap: float | None = None  # the cap for a bend that needs more than vision's budget, while it brakes or is let go
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
     # the room needs the radar's own tracks: on the Mazda that is the radar race, the teardown has none
@@ -182,6 +184,24 @@ class LongitudinalPlannerSP:
     if self.a_cruise_prev > 0.:
       a_low = min(a_low, max(self.a_cruise_prev - OP_LONG_RELEASE_JERK_X * j, -j))
     return min(a_cruise, float(np.clip(a_limiter, a_low, self.a_cruise_prev + j)))
+
+  def update_curve_cap(self, reset_state: bool, a_prev: float) -> float | None:
+    """The plan's cap for a bend ahead that needs more than vision's comfort budget (firm_decel), None without one. It holds
+    whichever target is the lowest: a set speed or limit lowered on a ramp must not end the braking the ramp needs. Built
+    from the last plan and let go at SCC_V_FIRM_JERK; it only ever lowers the plan, so no other braking is eased by it."""
+    firm = self.scc.vision.firm_decel if self.openpilot_longitudinal and not reset_state else 0.
+    step = SCC_V_FIRM_JERK * DT_MDL
+    if firm > 0.:
+      # from the last plan, also where the need returns while the cap is let go; harder braking for something else is not taken over
+      a = min(math.inf if self.a_curve_cap is None else self.a_curve_cap, max(a_prev, -firm))
+      # positive accel comes off as under the other curve limiters
+      a_low = min(a - step, max(a - OP_LONG_RELEASE_JERK_X * op_long_cruise_jerk(self.v_ego) * DT_MDL, -step))
+      self.a_curve_cap = float(np.clip(-firm, a_low, a + step))
+    elif self.a_curve_cap is not None:
+      self.a_curve_cap += step
+      if reset_state or self.a_curve_cap >= 0.:
+        self.a_curve_cap = None
+    return self.a_curve_cap
 
   def update_e2e_target(self, sm: messaging.SubMaster, a_model: float, should_stop_model: bool,
                         reset_state: bool) -> tuple[float, bool]:

@@ -280,6 +280,43 @@ def test_the_ask_takes_scc_budget_without_its_jerk_limit():
     assert p.update_cruise_accel(0.) > -0.1
 
 
+@pytest.mark.parametrize("set_mph", [70, 57, 45, 35, 30, 20])
+def test_a_ramp_is_braked_for_whatever_the_set_speed(set_mph, monkeypatch):
+  # review: a set speed lowered on a ramp became the lowest target and the firm braking was let go (60 m radius, 57 mph)
+  p = planner()
+  p.scc.vision.update = lambda *a, **k: None
+  monkeypatch.setattr(type(p.scc.vision), 'firm_decel', property(lambda self: 2.4))
+  for _ in range(20):
+    p.update(build_sm(a_ego=0., v_ego=25.5, v_cruise_kph=57 * 1.609))
+  for _ in range(40):
+    p.update(build_sm(a_ego=-2., v_ego=25.5, v_cruise_kph=set_mph * 1.609))
+    assert p.output_a_target <= p.a_curve_cap <= -1.9 and p.a_target_published <= p.a_curve_cap
+
+
+def test_the_curve_cap_starts_from_the_last_plan_not_the_mpc_seed(monkeypatch):
+  # replay: vision's own target, the seed, was 0.5 under the plan and the braking began with a step
+  p = planner()
+  for _ in range(20):
+    p.update(build_sm(a_ego=0., v_ego=25.5, v_cruise_kph=57 * 1.609))
+  last = p.output_a_target
+  update_targets = LongitudinalPlannerSP.update_targets
+  monkeypatch.setattr(LongitudinalPlannerSP, 'update_targets', lambda self, *a: (update_targets(self, *a)[0], -1.2))
+  monkeypatch.setattr(type(p.scc.vision), 'firm_decel', property(lambda self: 2.4))
+  p.update(build_sm(a_ego=0., v_ego=25.5, v_cruise_kph=57 * 1.609))
+  assert p.a_curve_cap == pytest.approx(min(last, 0.) - 0.1)
+
+
+@pytest.mark.parametrize("kwargs", [{"gas": True, "override": True}, {"brake": True, "enabled": False}], ids=["gas", "brake"])
+def test_the_driver_ends_the_curve_cap(kwargs, monkeypatch):
+  p = planner()
+  monkeypatch.setattr(type(p.scc.vision), 'firm_decel', property(lambda self: 2.4))
+  for _ in range(20):
+    p.update(build_sm(a_ego=0., v_ego=25.5))
+  assert p.a_curve_cap is not None
+  p.update(build_sm(a_ego=0., v_ego=25.5, **kwargs))
+  assert p.a_curve_cap is None
+
+
 def engage(p, **kwargs):
   press(p, enabled=False, **kwargs)
 
