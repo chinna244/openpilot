@@ -3165,22 +3165,22 @@ class TestRefusedErase:
 
   def test_no_journal_of_our_own_kits_is_foreign(self, tmp_path):
     patches = S.load_patches(S.PATCH_DIRS[:1])
-    shipped = {p["build"]: p["result_sha256"] for _, p in patches}
+    shipped = {p["build"]: p["result_sha256"] for _, p in patches if p["result_sha256"] != S.v6_pin()} | {"V6.1": S.v6_pin()}
     # every image a kit of ours could write into a journal: the releases ever pushed, none dropped and none replaced, and stock
     assert {b: x[:16] for b, x in shipped.items()} == {
       0x0A: "a2785ae31f5e344f", 0x0C: "c61a26eb52c19937", 0x10: "040128a6ae9e0d43", 0x11: "36e29edb8c8a40b8", 0x12: "24c06ac3a230df0d",
-      0x13: "cedbe5c7e45751ba", 0x14: "64d140e769d595c1", 0x15: "6b75894084ad94cf", 0x16: "19393dc82d1a3173"}
+      0x13: "cedbe5c7e45751ba", 0x14: "64d140e769d595c1", 0x15: "6b75894084ad94cf", 0x16: "19393dc82d1a3173", "V6.1": "b9b3c562a6791d6f"}
     images = (*shipped.values(), S.STOCK_SHA256)
     for src in images:
       for tgt in images:
         for d in ("flash", "update", "restore", "repair_old"):
           j = {"direction": d, "phase": "erased", "source_sha256": src, "target_sha256": tgt, "erased_blocks": ["0x30000", "0x40000", "0x50000"]}
           assert S.ours(j, patches) and S.ours({**j, "refused": {"0x10000": 1}, "stuck": ["0x10000"], "locked": True}, patches)
-          if tgt == shipped[0x16]:                              # V6: only its own update is finished
-            assert S.finishable(j, patches) is (src != tgt and d == "update")
+          if tgt in (shipped[0x16], shipped["V6.1"]):           # V6: only the pinned image's own update is finished
+            assert S.finishable(j, patches) is (src != tgt and d == "update" and tgt == S.v6_pin())
             continue
           assert S.finishable(j, patches) is \
-            (src != tgt and (d == "flash" or (d == "update" and src not in (shipped[0x14], shipped[0x15], shipped[0x16]))))       # V5.2 is offered
+            (src != tgt and (d == "flash" or (d == "update" and src not in (shipped[0x14], shipped[0x15], shipped[0x16], shipped["V6.1"]))))  # V5.2 is offered
     assert S.ours({}, patches) and S.ours({"direction": "repair_old", "phase": "done", "locked": True}, patches)      # an older kit's
     j = {"direction": "flash", "source_sha256": S.STOCK_SHA256, "target_sha256": "cc" * 32}
     assert not S.ours(j, patches) and S.ours(j, [*patches, ("t", {"result_sha256": "cc" * 32, "test_only": True})])

@@ -40,11 +40,12 @@ TITLES = {
 ACTIONS = tuple(TITLES)
 
 # the one confirmation of an action that erases, or that throws away a running backup. {to}: the release it writes
-SLIDER = {"install": "install {to}", "update": "update to {to}", "update_v6": "update to V6", "restore_stock": "restore stock",
+V6_NAME = "V6.1"                 # the image session.V6_RESULT_SHA256 pins, by its name in releases.json
+SLIDER = {"install": "install {to}", "update": "update to {to}", "update_v6": f"update to {V6_NAME}", "restore_stock": "restore stock",
           "finish": "finish update", "check": "check EPS", "stop": "stop backup"}
 _KEEP = "Stay parked and keep the ignition on."
 CONFIRM = {"install": f"Install {{to}}? It takes about 70 seconds. {_KEEP}", "update": f"Update to {{to}}? It takes about 90 seconds. {_KEEP}",
-           "update_v6": f"Update to V6? It takes about 90 seconds. {_KEEP}",
+           "update_v6": f"Update to {V6_NAME}? It takes about 90 seconds. {_KEEP}",
            "restore_stock": f"Restore the stock firmware? It takes about 90 seconds. {_KEEP}",
            "finish": f"Finish the update? It takes about 90 seconds. {_KEEP}",
            "check": "Check the EPS? There is no steering assist for 10 seconds. Stay parked, engine off. Nothing is erased.",
@@ -86,13 +87,13 @@ def say(text: str, title: str, body: str = "", icon: str = WARN, tap: str | None
 
 
 # why there is no V6 button (session.v6_problem)
-V6_WHY = {"backup": say("no stock backup here.", "", "no V6: there is no\nstock backup here"),
-          "refused": say("this EPS refused an erase before.", "", "no V6: a part refused\nan erase before"),
-          "memory": say("the record of its erases is damaged.", "", "no V6: its erase\nrecord is damaged"),
-          "record": say("no clean V5.2 install on record. Restore stock first.", "", "for V6, first restore\nstock, then V5.2"),
-          "worn": say("a part has reached its erase limit.", "", "no V6: a part is\nworn out"),
-          "set": say("its backup has no assist set that V6 is made for.", "", "no V6 for this car's\nsteering"),
-          "image": say("this comma lacks the V6 image.", "", "no V6 image on\nthis comma")}
+V6_WHY = {"backup": say("no stock backup here.", "", f"no {V6_NAME}: there is no\nstock backup here"),
+          "refused": say("this EPS refused an erase before.", "", f"no {V6_NAME}: a part\nrefused an erase"),
+          "memory": say("the record of its erases is damaged.", "", f"no {V6_NAME}: its erase\nrecord is damaged"),
+          "record": say("no clean install on record. Restore stock first.", "", f"for {V6_NAME}, first restore\nstock, then V5.2"),
+          "worn": say("a part has reached its erase limit.", "", f"no {V6_NAME}: a part is\nworn out"),
+          "set": say("its backup has no assist set that it is made for.", "", f"no {V6_NAME} for this car's\nsteering"),
+          "image": say("this comma lacks its image.", "", f"no {V6_NAME} image on\nthis comma")}
 
 BACKUP_FIRST = say("Back up this EPS: the read shows what it holds.", "back up", "unknown firmware,\na backup identifies it", tap="backup")
 OTHER_F188 = say("Not firmware this comma knows. Back up, then send us the log.", "back up", "unknown firmware,\nthen send us the log", tap="backup")
@@ -286,7 +287,7 @@ def offered_name(st: dict) -> str | None:
   """The release that Install or Update would write now, or None."""
   o = st.get("offers") or {}
   if o.get("v6") and not o.get("update"):
-    return "V6"
+    return V6_NAME
   if not (o.get("update") or o.get("flash")):
     return None
   patch, to = o.get("patch") or {}, o.get("update_to")
@@ -609,7 +610,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
       return f"{name} firmware" if name else "Angle firmware", line if _update_first(st) else _warning(part, closed(st.get("journal")))
     if o.get("v6_why") in V6_WHY:
       why = V6_WHY[o["v6_why"]]
-      return "Angle firmware", Line(f"{angle_line(st)}. No V6: {why}", why.brief._replace(title=f"{now} installed"))
+      return "Angle firmware", Line(f"{angle_line(st)}. No {V6_NAME}: {why}", why.brief._replace(title=f"{now} installed"))
     if to:
       return "Angle firmware", _for(st, gate) if gate else _go(st, angle_line(st))
     # nothing newer: a gate only stands in the way of a restore, whose own button says so

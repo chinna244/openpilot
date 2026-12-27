@@ -89,11 +89,15 @@ HOLD_UPDATE = "v52_hold.json"             # and the page then offers no update o
 V6_BASE_SHA256 = V52_RESULT_SHA256
 V6_BASE = "V5.2"
 # The one V6 image for a car (the final raised image, D17a), pinned the same way: the only V6 image the kit ever writes.
-# With None no V6 update is possible. Its patch: patches/angle_16_r1.json, its line in releases.json: "V6".
-V6_RESULT_SHA256: str | None = "19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08"
+# With None no V6 update is possible. Its patch: patches/angle_16_l1.json, its line in releases.json: "V6.1" (local, 2026-12-26).
+V6_RESULT_SHA256: str | None = "b9b3c562a6791d6f38dee2bb22c88eb2f5c9b2239d30858f304ad353c495a2e1"
 # V6 images that were pinned here before the present one, for a repair of a unit that holds one. A correction moves the old pin here.
-# V6.1 was never pinned nor released: a test-only image, known so that a unit holding it gets stock back.
-V6_EARLIER_SHA256: tuple[str, ...] = ("b9b3c562a6791d6f38dee2bb22c88eb2f5c9b2239d30858f304ad353c495a2e1",)
+V6_EARLIER_SHA256: tuple[str, ...] = ("19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08",)
+# The one V6 image written straight over another that is no correction: V6 -> V6.1, by both images' sha256. It changes the torque table with the
+# monitor's copy, one byte of code (the release step) and the calibration, and nothing else (v6_change_outside)
+V6_STEP = ("19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08", "b9b3c562a6791d6f38dee2bb22c88eb2f5c9b2239d30858f304ad353c495a2e1")
+V6_STEP_RANGES = (L.MON_TABLE, L.CRC_B_WORD, L.APP_TABLE, (0x57565, 0x57566), *L.CAL_RANGES)
+V6_STEP_BLOCKS = (0x10000, 0x40000, 0x50000)
 
 # The EPS's active assist set, read over CCP during the backup (reads only) and kept in the backup's metadata for support,
 # checked as V5.3's G item checks it (spec30 stage_v53): no config learn pending (0xFFF8A45A), the configuration word not
@@ -1067,8 +1071,10 @@ def closed(j: dict | None) -> bool:
 
 
 def v6_on_page(identity: dict) -> bool:
-  """Whether the page speaks of V6: the unit runs V5.2, and V6 is released (or the owner's file names the very image this software pins)."""
-  return trusted(identity) and identity.get("result_sha256") == V6_BASE_SHA256 and R.v6_refusal(V6_RESULT_SHA256) is None
+  """Whether the page speaks of V6: the unit runs V5.2, or the V6 that V6_STEP starts from, and V6 is
+  released (or the owner's file names the very image this software pins)."""
+  starts = (V6_BASE_SHA256, V6_STEP[0]) if v6_pin() == V6_STEP[1] else (V6_BASE_SHA256,)
+  return trusted(identity) and identity.get("result_sha256") in starts and R.v6_refusal(V6_RESULT_SHA256) is None
 
 
 def v6_problem(held: str, store: Store, patches: list, hardware: bool) -> str | None:
@@ -1612,13 +1618,17 @@ def _flasher(ctx: Ctx, on_event=None):
 
 def v6_change_outside(old: dict, new: dict, src: bytes, tgt: bytes) -> str | None:
   """Why an update to V6 writes bytes it may not (D17 K12), else None. V5.2 -> V6 may differ from its source only inside
-  V6_BASE_RANGES and in exactly V6_BASE_BLOCKS, a correction (V6 -> V6) only inside V6_CAL_RANGES; no other pair is an
-  update."""
-  if _v6(old) and _v6(new):
+  V6_BASE_RANGES and in exactly V6_BASE_BLOCKS, a correction (V6 -> V6) only inside V6_CAL_RANGES, and V6 -> V6.1
+  (V6_STEP, these two images alone) only inside V6_STEP_RANGES; no other pair is an update."""
+  blocks = tuple(a for a in range(0, len(src), 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000])
+  if (sha256(src), sha256(tgt)) == V6_STEP:
+    allowed = V6_STEP_RANGES
+    if blocks != V6_STEP_BLOCKS:
+      return "a V6 change in other blocks than V6 -> V6.1 writes: refusing"
+  elif _v6(old) and _v6(new):
     allowed = V6_CAL_RANGES
   elif old.get("result_sha256") == V6_BASE_SHA256 and _v6(new):
     allowed = V6_BASE_RANGES
-    blocks = tuple(a for a in range(0, len(src), 0x10000) if src[a:a + 0x10000] != tgt[a:a + 0x10000])
     if blocks != V6_BASE_BLOCKS:
       return "a V6 change in blocks " + ", ".join(f"0x{a:05X}" for a in blocks) + f", not those {V6_BASE} -> V6 writes: refusing"
   else:
@@ -2389,7 +2399,8 @@ def known_images(ctx: Ctx, own: dict, stock_img: bytes) -> dict[str, tuple[str, 
   """{sha256: (name, image, build)}: the unit's own dump (build -1), then every release for it, the newest first. Of V6 only what
   this code pins: a repair writes what it finds here."""
   out = {own["code_sha256"]: ("own dump " + own["ts"], stock_img, -1)}
-  for path, p in sorted(ctx.patches, key=lambda c: -_build(c[1])):
+  # of two V6 images the earlier one first: a repair with nothing between them does not put the newer one on
+  for path, p in sorted(ctx.patches, key=lambda c: (-_build(c[1]), c[1]["result_sha256"] == V6_RESULT_SHA256)):
     if p["stock_sha256"] == own["code_sha256"] and (not _v6(p) or v6_pinned(p["result_sha256"])):
       try:
         out.setdefault(p["result_sha256"], (os.path.basename(path), P.apply(p, stock_img), _build(p)))
@@ -2450,8 +2461,8 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
   that may only be released (test-only ones, on hardware); last: images completed only where every other one needs more
   refused blocks erased (V6, D17f f2). Nothing to rewrite: the unit holds that image whole.
   An image counts when the journal names it (the driver started it, or it ran), or when a block only it has shows that
-  the unit held it (no_write images aside: V6.1 shares a block with V6, which has to go on naming V6). Only where the
-  journal lost what ran, an offered release that shares a block with the unit does too.
+  the unit held it (no_write images aside). A block that only V6 images have (last) names each of them: V6 and V6.1 share one.
+  Only where the journal lost what ran, an offered release that shares a block with the unit does too.
   The first of: held whole; the fewest refusals of the blocks to erase; not one of `last`; named or held, else the lowest build that shares
   and that openpilot still drives, else the lowest that shares; the fewest intact blocks erased; the order given."""
   holds = {e: {s for s, (crcs, _) in images.items() if crcs[e] == got[e]} for e in KIT_BLOCKS}
@@ -2462,7 +2473,7 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
     changed = [e for e in KIT_BLOCKS if got[e] != crcs[e] or e[0] in weak]
     if any(got[e] != crcs[e] for e in got if e not in KIT_BLOCKS) or (changed and sha in no_write):
       continue
-    if sha in order or not changed or any(holds[e] - {*no_write} == {sha} for e in V5_BLOCKS):
+    if sha in order or not changed or any(sha in (s := holds[e] - {*no_write}) and (s == {sha} or s <= last) for e in V5_BLOCKS):
       guess = (False, 0)
     elif None in named and R.offered(build) and any(sha in holds[e] for e in V5_BLOCKS):
       guess = (build not in A.BUILDS, build)

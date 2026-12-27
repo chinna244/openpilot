@@ -27,7 +27,7 @@ def look(c):
   c.d._run("identify")
   st = c.d.snapshot()
   there = ("update_v6", True) in view.buttons(st)
-  assert there == bool(st["offers"].get("v6")) == (view.offered_name(st) == "V6")
+  assert there == bool(st["offers"].get("v6")) == (view.offered_name(st) == view.V6_NAME)
   return there, st["offers"].get("v6_why"), view.status(st)[1]
 
 

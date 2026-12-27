@@ -118,10 +118,10 @@ def test_an_ignition_cycle_puts_the_end_of_an_update_behind(gui, params):
   layout = page(None)
   layout._ctl._status_source = lambda: now[0]
   poll(layout)
-  assert layout.said.title == "V6 installed" and "off, then on" in layout.said.text
+  assert layout.said.title == "V6.1 installed" and "off, then on" in layout.said.text
   now[0] = {**now[0], "car": {**now[0]["car"], "ignition": False}}
   poll(layout)
-  assert layout.said.title == "V6 installed"
+  assert layout.said.title == "V6.1 installed"
   now[0] = {**now[0], "car": {**now[0]["car"], "ignition": True}}
   poll(layout)
   assert layout.said.title == "up to date"

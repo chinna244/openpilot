@@ -29,12 +29,12 @@ def alerts(c):
   return before, tuple(c.d.home_alerts(c.d.snapshot()).values())
 
 
-@pytest.mark.parametrize("start,update", [("stock", None), ("older", "V"), ("old", "V"), ("new", "V6"), ("v6", None)])
+@pytest.mark.parametrize("start,update", [("stock", None), ("older", "V"), ("old", "V"), ("new", "V6.1"), ("v6", None)])
 def test_an_update_is_announced_to_a_car_that_runs_ours(car, start, update):
   c = car(start)
   before, after = alerts(c)
   assert before == after and after[0] is None, (before, after)
-  assert (after[1] is None) == (update is None) and (update != "V6" or after[1] == "V6")
+  assert (after[1] is None) == (update is None) and (update != "V6.1" or after[1] == "V6.1")
   assert after[1] == view.offered_name(c.d.snapshot()) or start == "stock"       # the page of a stock car offers, the home screen does not ask
 
 
@@ -73,7 +73,7 @@ def test_the_alerts_are_written_only_when_they_change(car, monkeypatch):
   alerts(c)
   for t in (100.0, 101.0, 106.0, 112.0):
     c.d.update_alerts(c.d.snapshot(), t)
-  assert said == [("Offroad_EpsUnfinished", False, None), ("Offroad_EpsUpdate", True, "V6")]
+  assert said == [("Offroad_EpsUnfinished", False, None), ("Offroad_EpsUpdate", True, "V6.1")]
   monkeypatch.setattr(R, "V6_RELEASED", False)
   os.remove(R.V6_TEST_FILE)
   c.d.update_alerts(c.d.snapshot(), 118.0)

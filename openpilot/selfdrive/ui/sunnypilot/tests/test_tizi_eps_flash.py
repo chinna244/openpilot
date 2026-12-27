@@ -150,9 +150,9 @@ def test_a_run_from_the_row_to_the_end(stack, params):
     layout._ctl._status_source = lambda: STATES["v6_updated"]
     layout._ctl.last = -1e9
     helpers.render(layout._job, 2160, 1080)     # the job screen reads the status itself
-    assert layout.going is None and layout.prompt.title == "V6 Installed"
+    assert layout.going is None and layout.prompt.title == "V6.1 Installed"
     layout.leave_end()
-    assert stack.get_active_widget() is not layout._job and layout.rows.installed == "V6"
+    assert stack.get_active_widget() is not layout._job and layout.rows.installed == "V6.1"
     poll(layout)
     assert layout.prompt is None, "read once"
   finally:

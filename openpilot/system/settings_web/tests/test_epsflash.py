@@ -224,7 +224,7 @@ class TestEpsFlash:
     assert sw.EPS_COMMANDS == COMMANDS
     self.status(self.ANGLE)
     b = {x["action"]: x for x in self.open()["buttons"]}
-    assert b["update_v6"]["title"] == "update to V6" and b["update_v6"]["ask"].startswith("Update to V6?")
+    assert b["update_v6"]["title"] == "update to V6.1" and b["update_v6"]["ask"].startswith("Update to V6.1?")
     self.params.remove("EpsFlashCommand")
     assert not self.act(action="update_v6") and not self.act(action="update_v6", confirm="update") and self.sent() is None
     assert not self.act(action="update", confirm="update") and self.sent() is None     # not offered: V5.2 is installed
