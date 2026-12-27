@@ -21,7 +21,7 @@ ERROR_TYPES = ("softDisable", "immediateDisable")
 DRIVER_EVENTS = {"doorOpen", "seatbeltNotLatched", "wrongGear", "reverseGear", "parkBrake", "wrongCarMode", "espDisabled",
                  "tooDistracted", "driverUnresponsive"}
 # processes selfdrived lets crash without disengaging
-OPTIONAL_PROCS = {"mapd", "speed_limit_vision", jetlink_adapter.OWNER}
+OPTIONAL_PROCS = {"mapd", "speed_limit_vision", "storage_log", jetlink_adapter.OWNER}
 
 
 class DriveProof:

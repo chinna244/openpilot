@@ -19,6 +19,13 @@ def _numbers(path: str) -> list[int]:
     return []
 
 
+def disk_counters() -> dict[str, int]:
+  disk = _numbers(DISK_STAT)     # kernel Documentation/block/stat.txt
+  if len(disk) < 11:
+    return {}
+  return {"reads": disk[0], "read_ms": disk[3], "writes": disk[4], "write_ms": disk[7], "busy_ms": disk[9], "queue_ms": disk[10]}
+
+
 class StepTimer:
   """mark(name) after each step, end() once per full loop. A step over SLOW_S is logged, or the whole loop when it took
   over SLOW_LOOP_S besides such steps. The counters are the change since the last end(), so they cover the slow step and
@@ -31,10 +38,7 @@ class StepTimer:
 
   @staticmethod
   def _counters() -> dict[str, int]:
-    out: dict[str, int] = {}
-    disk = _numbers(DISK_STAT)     # kernel Documentation/block/stat.txt
-    if len(disk) >= 11:
-      out.update(reads=disk[0], read_ms=disk[3], writes=disk[4], write_ms=disk[7], busy_ms=disk[9], queue_ms=disk[10])
+    out = disk_counters()
     sched = _numbers(SCHED_STAT)   # ns on a core, ns ready but waiting for one
     if len(sched) >= 2:
       out.update(run_ms=sched[0] // 1000000, cpu_wait_ms=sched[1] // 1000000)

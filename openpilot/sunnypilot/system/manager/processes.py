@@ -19,6 +19,7 @@ from openpilot.system.manager.process import ManagerProcess, NativeProcess, Pyth
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot import tailscale
 from openpilot.sunnypilot.speed_limit_vision import fetch as sign_vision_fetch
+from openpilot.sunnypilot.system.hardware import storage_log
 
 AUDIO_PROCESSES = ("micd", "soundd")
 
@@ -178,6 +179,8 @@ def extend_procs(procs: list[ManagerProcess]) -> list[ManagerProcess]:
   procs.append(RestartingPythonProcess("tailscaled", "openpilot.sunnypilot.tailscale.tailscaled", tailscale.should_run))
   # parked only: keeps /data/sign_vision (OpenCV + StarPilot sign models) filled for speed_limit_vision
   procs.append(RestartingPythonProcess("sign_vision_fetch", sign_vision_fetch.__name__, sign_vision_fetch.should_run))
+  # driving only, log only: what the storage chip does while writes stall. selfdrived ignores it not running
+  procs.append(RestartingPythonProcess("storage_log", storage_log.__name__, storage_log.should_run))
   # sends the install-base check-in, reports and picked drives to zoompilot's server whenever there is a connection
   procs.append(PythonProcess("zoomlinkd", "openpilot.sunnypilot.zoomlink.zoomlinkd", always, enabled=not PC))
 
