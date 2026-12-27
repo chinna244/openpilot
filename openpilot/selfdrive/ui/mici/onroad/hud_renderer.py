@@ -85,6 +85,8 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
 
 # the model icon sits small in the top-right corner, like a dashcam's eGPU badge
 MODEL_SOURCE_MARGIN = 12  # px
+AEB_OFF_MARGIN_Y = 14  # px
+CONFIDENCE_BALL_GAP = 4  # px between the confidence ball and the icons above and below it
 
 
 class HudRenderer(Widget):
@@ -117,6 +119,7 @@ class HudRenderer(Widget):
     self._txt_chestnut_green: rl.Texture = gui_app.texture('icons_mici/chestnut_green.png', 48, 36)
     self._txt_chestnut_orange: rl.Texture = gui_app.texture('icons_mici/chestnut_orange.png', 61, 36)
     self._chestnut_icon: rl.Texture | None = None
+    self.model_source_bottom = 0.0  # px from the top, 0 while the icon isn't shown
     self._txt_aeb_off: rl.Texture = aeb_off_icon.load_texture()
     self._status = StatusFade(0.1)
     self._wheel_critical_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
@@ -185,16 +188,22 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_model_source(rect)
+    self._draw_aeb_off(rect)
+
+  def confidence_ball_insets(self) -> tuple[float, float]:
+    """What the icons in the right corners take from the top and bottom of the confidence ball's travel."""
+    top = self.model_source_bottom + CONFIDENCE_BALL_GAP if self.model_source_bottom else 0.0
+    bottom = AEB_OFF_MARGIN_Y + aeb_off_icon.SIZE[1] + CONFIDENCE_BALL_GAP if self.aeb_off_shown() else 0.0
+    return top, bottom
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
     self._draw_steering_wheel(rect)
 
-    self._draw_aeb_off(rect)
-
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
     """Top right for as long as the state lasts: green while the big model drives, grey pulsing while it
     loads, orange when it failed. Fades out under an alert, which takes the top of the screen."""
+    self.model_source_bottom = 0.0
     if not ui_state.received_since_started('selfdriveState'):
       return
 
@@ -211,6 +220,7 @@ class HudRenderer(Widget):
     else:
       return
 
+    self.model_source_bottom = MODEL_SOURCE_MARGIN + icon.height
     alpha = self._chestnut_alpha_filter.update(self._can_draw_top_icons)
     if alpha < 1e-2:
       return
@@ -221,14 +231,18 @@ class HudRenderer(Widget):
   def _aeb_off_rect(self, rect: rl.Rectangle) -> rl.Rectangle:
     """Its spot this frame: the bottom-right corner."""
     w, h = aeb_off_icon.SIZE
-    return rl.Rectangle(rect.x + rect.width - 10 - w, rect.y + rect.height - 14 - h, w, h)
+    return rl.Rectangle(rect.x + rect.width - 10 - w, rect.y + rect.height - AEB_OFF_MARGIN_Y - h, w, h)
+
+  @staticmethod
+  def aeb_off_shown() -> bool:
+    zp = ui_state.sm['carStateSP'].zoompilot
+    return zp.stockEcuOff or zp.aebSettingOff
 
   def _draw_aeb_off(self, rect: rl.Rectangle) -> None:
     """Amber AEB-off marker for as long as AEB is off or not yet counted as back, or the driver's
-    own setting has it off. Bottom right, mirroring the wheel: clear of the torque arc, the turn
-    intent and MAX."""
-    zp = ui_state.sm['carStateSP'].zoompilot
-    if not (zp.stockEcuOff or zp.aebSettingOff):
+    own setting has it off. Bottom right of the camera view, clear of the wheel in the side panel,
+    the torque arc and MAX."""
+    if not self.aeb_off_shown():
       return
     rl.draw_texture_pro(self._txt_aeb_off, rl.Rectangle(0, 0, self._txt_aeb_off.width, self._txt_aeb_off.height),
                         self._aeb_off_rect(rect), rl.Vector2(0, 0), 0.0, rl.WHITE)

@@ -1,5 +1,5 @@
-"""The amber AEB-off marker (a car, an impact burst, OFF) drawn bottom right, mirroring the steering
-wheel, while Mazda AEB is off or not yet counted as back (carStateSP.zoompilot.stockEcuOff), or the
+"""The amber AEB-off marker (a car, an impact burst, OFF) drawn bottom right of the camera
+view, while Mazda AEB is off or not yet counted as back (carStateSP.zoompilot.stockEcuOff), or the
 driver's own setting has it off (aebSettingOff). A 120x100 PNG drawn at 60x50, the wheel's height,
 embedded so the patch stays text.
 """

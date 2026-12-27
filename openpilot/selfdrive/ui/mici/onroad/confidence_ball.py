@@ -38,9 +38,15 @@ class ConfidenceBall(Widget, ConfidenceBallSP):
     self._alpha_filter = FirstOrderFilter(1.0, 0.05, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
     self._hidden = False
+    self._insets = (0.0, 0.0)
+    self._inset_filters = [FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps) for _ in self._insets]
 
   def set_hidden(self, hidden: bool):
     self._hidden = hidden
+
+  def set_insets(self, top: float, bottom: float):
+    """Keep the ball this far from the top and bottom, clear of the icons there."""
+    self._insets = (top, bottom)
 
   def _update_state(self):
     # rests at the bottom while disengaged
@@ -60,7 +66,8 @@ class ConfidenceBall(Widget, ConfidenceBallSP):
     status_dot_radius = 16
     margin = 10
     dot_x = self._rect.x + self._rect.width - margin - status_dot_radius
-    dot_height = (1 - self._confidence_filter.x) * (self._rect.height - 2 * (status_dot_radius + margin)) + status_dot_radius + margin
+    top, bottom = (max(margin, f.update(inset)) + status_dot_radius for f, inset in zip(self._inset_filters, self._insets, strict=True))
+    dot_height = (1 - self._confidence_filter.x) * (self._rect.height - top - bottom) + top
     dot_height = self._rect.y + dot_height
 
     # confidence zones while engaged, top and bottom gradient colors

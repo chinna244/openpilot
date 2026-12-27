@@ -38,7 +38,7 @@ class BlindSpotIndicators:
   def right_detected(self) -> bool:
     return ui_state.blindspot and self._blind_spot_right_alpha_filter.x > 0.01
 
-  def render(self, rect: rl.Rectangle) -> None:
+  def render(self, rect: rl.Rectangle, right_raise: int = 0) -> None:
     if not ui_state.blindspot:
       return
 
@@ -54,7 +54,7 @@ class BlindSpotIndicators:
 
     if self._blind_spot_right_alpha_filter.x > 0.01:
       pos_x = int(rect.x + rect.width - BLIND_SPOT_MARGIN_X - self._txt_blind_spot_right.width)
-      pos_y = int(rect.y + BLIND_SPOT_Y_OFFSET)
+      pos_y = int(rect.y + BLIND_SPOT_Y_OFFSET - right_raise)
       alpha = int(255 * self._blind_spot_right_alpha_filter.x)
       color = rl.Color(255, 255, 255, alpha)
       rl.draw_texture_ex(self._txt_blind_spot_right, rl.Vector2(pos_x, pos_y), 0.0, 1.0, color)

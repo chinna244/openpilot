@@ -9,6 +9,8 @@ import raylib_nb as rl
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 
+AEB_OFF_RAISE = 20  # px the right blind spot icon moves up to clear the AEB-off marker under it
+
 
 class HudRendererSP(HudRenderer):
   def __init__(self):
@@ -21,7 +23,7 @@ class HudRendererSP(HudRenderer):
 
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
-    self.blind_spot_indicators.render(rect)
+    self.blind_spot_indicators.render(rect, AEB_OFF_RAISE if self.aeb_off_shown() else 0)
 
   def left_blind_spot_detected(self) -> bool:
     return self.blind_spot_indicators.left_detected
