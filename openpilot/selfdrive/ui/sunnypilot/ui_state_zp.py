@@ -217,7 +217,7 @@ class UIStateZP:
     return brand
 
   def mazda_auto_hold_available(self) -> bool:
-    """The Auto Hold setting: a CX-5 2022 (the manual platform selection while offroad, CarParams otherwise),
+    """The Auto Hold and turn signal settings: a CX-5 2022 (the manual platform selection while offroad, CarParams otherwise),
     with or without alpha long. The car side checks it again at the next drive initialization."""
     platform = ""
     if self.is_offroad():

@@ -76,7 +76,7 @@ PHONE_NOT_ENGAGED = {
 # one test mode at a time, as the C4's developer panel does
 EXCLUSIVE_MODES = ("JoystickDebugMode", "LongitudinalManeuverMode", "LateralManeuverMode")
 # read when a drive starts: a change while the car is on applies next drive
-STARTUP_ONLY = {"Mads", "MazdaTjaButton", "MazdaAutoHold", "EnforceTorqueControl", "NeuralNetworkLateralControl",
+STARTUP_ONLY = {"Mads", "MazdaTjaButton", "MazdaAutoHold", "MazdaTurnSignalExtend", "EnforceTorqueControl", "NeuralNetworkLateralControl",
                 "LateralJerkTorqueController", "TorqueControlTune", "TorqueControlTuneBig", "MadsSteeringMode", "MadsMainCruiseAllowed",
                 "MadsUnifiedEngagementMode", "LiveTorqueParamsRelaxedToggle"}
 # asked before the change is sent

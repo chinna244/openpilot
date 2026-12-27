@@ -186,8 +186,16 @@ class SteeringLayoutMici(NavScroller):
     self._lc_level = BigMultiParamToggleSP(tr("lane change") + "\n" + tr("smoothing"), "LaneChangeSmoothing", LC_LEVEL_LABELS, off_index=0,
                                            description=tr("Makes lane changes slower and smoother.\n" +
                                                           "Off is stock. Every other pace is slower."))
+    self._lc_turn_signal = BigParamControlSP(tr("keep signal flashing (experimental)"), "MazdaTurnSignalExtend",
+                                             description=tr("One tap keeps flashing until the lane change ends.\n" +
+                                                            "The change must start within about 1.5 s of the tap.\n" +
+                                                            "An opposite tap, the hazards or disengaging ends it.\n" +
+                                                            "Untested on the road: the car may ignore it or show a warning.\n" +
+                                                            "Takes effect at the next drive initialization."))
+    self._lc_turn_signal.set_enabled(ui_state.is_offroad)
+    self._lc_turn_signal.set_visible(ui_state.mazda_auto_hold_available)
     self._lc_view = self._lane_change_btn.link_sub_panel([self._lc_mode, self._lc_nudgeless_btn, self._lc_road_edge,
-                                                          self._lc_level])
+                                                          self._lc_level, self._lc_turn_signal])
 
     # BlinkerPauseLateralControl is the picker's off; the speed is stored in the display unit
     self._blinker_speed = BigParamOption(tr("blinker pauses steering"), "BlinkerMinLateralControlSpeed",

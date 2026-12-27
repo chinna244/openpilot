@@ -1079,6 +1079,7 @@ struct CarControlZP @0xaadf9bc39b7bd41e {
   icbmHold @1 :Bool;  # SelfdriveStateZP.icbmHold, for the car's button sender
   planAccel @2 :Float32;  # longitudinalPlan.aTarget, for a car that keeps commanding while the driver's gas overrides
   planSpeedAhead @3 :Float32;  # fork: the fastest longitudinalPlan.speeds over the next PLAN_SPEED_AHEAD_T s (controlsd_ext), m/s
+  laneChanging @4 :Bool;  # fork: modelV2.meta is in laneChangeStarting, for the car's turn signal extension
 
   struct LaneChangeSmoothing {
     jerkFactor @0 :Float32;

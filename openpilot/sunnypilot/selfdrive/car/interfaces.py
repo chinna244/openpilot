@@ -118,6 +118,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "MazdaRadarMode",
     "MazdaStockCruise",
     "MazdaTjaButton",
+    "MazdaTurnSignalExtend",
   ])
 
   # subaru

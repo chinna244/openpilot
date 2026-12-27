@@ -399,6 +399,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaAngleEpsOff", {CLEAR_ON_IGNITION_ON, BOOL}},  // the angle EPS V6 is done steering until the car is switched off (angle_eps_off.py)
     {"MazdaStockCruise", {PERSISTENT | BACKUP, BOOL, "0"}},  // a radar race platform: the car's own MRCC instead of openpilot longitudinal
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"MazdaTurnSignalExtend", {PERSISTENT | BACKUP, BOOL, "0"}},  // CX-5 2022: repeat the driver's turn signal tap until the lane change ends (opendbc turn_signal.py)
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},
     // Mazda's parked radar race test from the developer page (sunnypilot/system/race_probe): the page's command and

@@ -346,6 +346,19 @@ sections:
       label: Slow
     - value: 4
       label: Extra Slow
+  - key: MazdaTurnSignalExtend
+    widget: toggle
+    title: Turn Signal Through Lane Change (Experimental)
+    description: Tap the turn signal once and it keeps flashing until openpilot's lane change ends, up to about 8 seconds.
+      Works when the change starts within about 1.5 seconds of the tap, not with a 2 or 3 second delay, a late nudge or a blind
+      spot wait. It never starts a signal. An opposite tap, the hazards or disengaging ends it after the flashes under way. Untested on the
+      road, the car may ignore it or show a warning. Takes effect at the next drive initialization.
+    visibility:
+    - type: capability
+      field: mazda_cx5_2022
+      equals: true
+    enablement:
+    - $ref: '#/macros/offroad'
   - key: AutoLaneChangeBsmDelay
     widget: toggle
     title: 'Auto Lane Change: Delay with Blind Spot'

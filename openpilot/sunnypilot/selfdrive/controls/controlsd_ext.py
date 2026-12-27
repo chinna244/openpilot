@@ -124,6 +124,9 @@ class ControlsExt(ModelStateBase, ControlsLateralZP):
     # stop taken back only while this stays under its stop speed (opendbc GasTapStop)
     CC_SP.zoompilot.planSpeedAhead = plan_speed_ahead(sm['longitudinalPlan'].speeds)
 
+    # the Mazda keeps the driver's turn signal flashing only while the car moves over (opendbc turn_signal.py)
+    CC_SP.zoompilot.laneChanging = sm['modelV2'].meta.laneChangeState == log.LaneChangeState.laneChangeStarting
+
     # lane-change pace clamp telemetry, for offline validation
     CC_SP.zoompilot.laneChangeSmoothing.jerkFactor = float(self.lane_change_smoothing.jerk_factor)
 

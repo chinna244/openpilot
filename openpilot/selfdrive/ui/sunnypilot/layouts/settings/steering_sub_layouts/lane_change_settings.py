@@ -90,6 +90,18 @@ class LaneChangeSettingsLayout(Widget):
       inline=False,
     )
 
+    self._turn_signal_extend = toggle_item_sp(
+      param="MazdaTurnSignalExtend",
+      title=lambda: tr("Turn Signal Through Lane Change (Experimental)"),
+      description=lambda: tr("Tap the turn signal once and it keeps flashing until openpilot's lane change ends, up to about 8 seconds. " +
+                             "Works when the change starts within about 1.5 seconds of the tap: " +
+                             "not with a 2 or 3 second delay, a late nudge or a blind spot wait. " +
+                             "It never starts a signal. An opposite tap, the hazards or disengaging ends it after the flashes under way. " +
+                             "Untested on the road: the car may ignore it or show a warning. Takes effect at the next drive initialization."),
+      enabled=ui_state.is_offroad,
+    )
+    self._turn_signal_extend.set_visible(ui_state.mazda_auto_hold_available)
+
     items = [
       self._lane_change_timer,
       self._nudge_under,
@@ -99,6 +111,7 @@ class LaneChangeSettingsLayout(Widget):
       self._road_edge_block,
       LineSeparatorSP(40),
       self._smoothing_level,
+      self._turn_signal_extend,
     ]
 
     return items
