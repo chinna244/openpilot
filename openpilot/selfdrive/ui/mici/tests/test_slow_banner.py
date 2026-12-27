@@ -90,32 +90,33 @@ class TestSlowReasonEdges:
 class TestBannerText:
   def test_lead_distance(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    t = SlowBanner._text_for
-    assert t('lead', True, 36.6, 0., False) == 'Lead 120 ft'
-    assert t('lead', True, 36.6, 0., True) == 'Lead 37 m'
-    assert t('lead', True, 37.5, 0., False) == 'Lead 120 ft'  # 123 ft, to 10 ft
+    t = SlowBanner._label_for
+    assert t('lead', True, 36.6, 0., False) == ('car', 'Lead', '120 ft')
+    assert t('lead', True, 36.6, 0., True) == ('car', 'Lead', '37 m')
+    assert t('lead', True, 37.5, 0., False) == ('car', 'Lead', '120 ft')  # 123 ft, to 10 ft
 
   def test_lead_lost_or_bad(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    t = SlowBanner._text_for
-    assert t('lead', False, 36.6, 0., False) == 'Lead'
-    assert t('lead', True, 0., 0., False) == 'Lead'
-    assert t('lead', True, float('nan'), 0., False) == 'Lead'
+    t = SlowBanner._label_for
+    assert t('lead', False, 36.6, 0., False) == ('car', 'Lead', '')
+    assert t('lead', True, 0., 0., False) == ('car', 'Lead', '')
+    assert t('lead', True, float('nan'), 0., False) == ('car', 'Lead', '')
 
   def test_speed_limit(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    t = SlowBanner._text_for
-    assert t('limit', False, 0., 15.6464, False) == 'SLA 35'
-    assert t('limit', False, 0., 15.6464, True) == 'SLA 56'
-    assert t('limit', False, 0., 0., False) == 'SLA'
-    assert t('limit', False, 0., 0.3, False) == 'SLA'  # 0.7 mph
-    assert t('limit', False, 0., float('nan'), False) == 'SLA'
-    assert t('limit', False, 0., 255., False) == 'SLA'  # the assist cap unset
+    t = SlowBanner._label_for
+    assert t('limit', False, 0., 15.6464, False) == ('limit', 'SLA', '35')
+    assert t('limit', False, 0., 15.6464, True) == ('limit', 'SLA', '56')
+    assert t('limit', False, 0., 0., False) == ('dial', 'SLA', '')
+    assert t('limit', False, 0., 0.3, False) == ('dial', 'SLA', '')  # 0.7 mph
+    assert t('limit', False, 0., float('nan'), False) == ('dial', 'SLA', '')
+    assert t('limit', False, 0., 255., False) == ('dial', 'SLA', '')  # the assist cap unset
 
   def test_other_labels(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    t = SlowBanner._text_for
-    assert [t(r, False, 0., 0., False) for r in ('model', 'curve', 'map', 'cruise')] == ['Model', 'SCC-V curve', 'SCC-M map curve', 'Set speed']
+    t = SlowBanner._label_for
+    assert [t(r, False, 0., 0., False) for r in ('model', 'curve', 'map', 'cruise')] == \
+      [('', 'Model', ''), ('curve', 'SCC-V', 'curve'), ('curve', 'SCC-M', 'map curve'), ('dial', 'Set speed', '')]
 
 
 class TestModelReasons:
@@ -147,8 +148,8 @@ class TestModelReasons:
 
   def test_labels(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    assert SlowBanner._text_for('stop', False, 0., 0., False) == 'Model: stop/turn'
-    assert SlowBanner._text_for('turn', False, 0., 0., False) == 'Model: turning'
+    assert SlowBanner._label_for('stop', False, 0., 0., False) == ('stop', 'Model', 'stop/turn')
+    assert SlowBanner._label_for('turn', False, 0., 0., False) == ('turn', 'Model', 'turning')
 
 
 class TestPlacement:
@@ -164,14 +165,14 @@ class TestPlacement:
 
   def test_model_car_label(self):
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
-    assert SlowBanner._text_for('model_lead', True, 45.7, 0., False) == 'Model: car 150 ft'
-    assert SlowBanner._text_for('model_lead', False, 45.7, 0., False) == 'Model: car'
+    assert SlowBanner._label_for('model_lead', True, 45.7, 0., False) == ('car', 'Model', '150 ft')
+    assert SlowBanner._label_for('model_lead', False, 45.7, 0., False) == ('car', 'Model', 'car')
 
   def test_box_centered_unless_icon(self):
     import raylib_nb as rl
     from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
     rect = rl.Rectangle(0, 0, 476, 240)
-    assert SlowBanner._box_x(rect, 200) == 124  # (476 - 200) / 2 - 14
+    assert SlowBanner._box_x(rect, 200) == 138  # (476 - 200) / 2
     assert SlowBanner._box_x(rect, 330) == 84  # would reach the icon: pushed right
 
   def test_top_follows_small_alert_text(self):
@@ -182,3 +183,9 @@ class TestPlacement:
     assert SlowBanner._top(1, rect, 200.) == 144  # never lower than the small alert band
     assert SlowBanner._top(1, rect, 0.) == 144  # alert text not drawn yet
     assert SlowBanner._top(0, rect, 52.) == 12
+
+  def test_pill_keeps_its_size_while_the_distance_counts_down(self):
+    from openpilot.selfdrive.ui.mici.onroad.slow_banner import SlowBanner
+    assert SlowBanner._steady('90 ft') == SlowBanner._steady('120 ft') == '000 ft'
+    assert SlowBanner._steady('1200 ft') == '0000 ft'
+    assert SlowBanner._steady('map curve') == 'map curve'

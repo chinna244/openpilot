@@ -105,3 +105,34 @@ def test_blind_spot_rises_over_the_aeb_marker(road_view):
   rects = road_view(False, True, True, 0.5)
   # the drawn icon ends 28 px above its texture's bottom, the rest is glow
   assert rects["blind spot"].y + rects["blind spot"].height - 28 <= rects["aeb off"].y + 5
+
+
+REASONS = ("lead", "model_lead", "model", "stop", "turn", "curve", "map", "limit", "cruise")
+
+
+@pytest.mark.parametrize("nav", [False, True])
+@pytest.mark.parametrize("reason", REASONS)
+def test_slow_pill_clears_the_model_icon(params, monkeypatch, reason, nav):
+  """In the full view the pill keeps the top row; beside the navigation panel it may go under the model icon."""
+  from openpilot.selfdrive.ui.mici.onroad import slow_banner
+  from openpilot.selfdrive.ui.mici.onroad.hud_renderer import MODEL_SOURCE_MARGIN
+
+  boxes = []
+  monkeypatch.setattr(slow_banner.rl, "draw_rectangle_rounded_lines_ex", lambda box, *a: boxes.append(box))
+  banner = slow_banner.SlowBanner()
+  monkeypatch.setattr(banner, "_update_state", lambda: None)
+  banner.set_should_draw(True)
+  banner.set_model_icon_bottom(48)
+  banner._filter.reason, banner._alpha_filter.x = reason, 1.0
+  banner._label = banner._label_for(reason, True, 36.6, 13.4, False)
+  rect = rl.Rectangle(0, 0, 275, 240) if nav else rl.Rectangle(72, 0, 464, 240)
+  rl.begin_drawing()
+  banner.render(rect)
+  rl.end_drawing()
+  box, = boxes
+  icon = rl.Rectangle(rect.x + rect.width - MODEL_SOURCE_MARGIN - 61, MODEL_SOURCE_MARGIN, 61, 36)
+  assert not _overlap(box, icon)
+  assert box.x >= rect.x + 72 and box.x + box.width <= rect.x + rect.width
+  if not nav:
+    assert box.y == 12
+    assert box.x + box.width / 2 == pytest.approx(rect.x + rect.width / 2)
