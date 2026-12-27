@@ -441,7 +441,7 @@ class _SM(dict):
 
 @pytest.mark.parametrize(("lane_center", "gauge", "shown"), [(False, True, False), (True, False, False), (True, True, True)])
 def test_lane_center_gauge_needs_lane_center(monkeypatch, lane_center, gauge, shown):
-  """The 3X's gauge shows with LaneCenterUI and lane center assist both on."""
+  """The gauge shows with LaneCenterUI and lane center assist both on."""
   from types import SimpleNamespace
 
   from openpilot.selfdrive.ui.sunnypilot.onroad import blendful_zp

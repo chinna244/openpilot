@@ -386,7 +386,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"EpsFlashPage", {CLEAR_ON_MANAGER_START, FLOAT}},  // time.monotonic() of the EPS page's last frame: holds the device offroad while fresh
     {"EpsFlashSession", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
     {"EpsFlashStatus", {CLEAR_ON_MANAGER_START, JSON}},
-    {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge on the 3X
+    {"LaneCenterUI", {PERSISTENT | BACKUP, BOOL, "1"}},  // lane center assist's gauge, and its center line on the C4
     {"LaneChangeSmoothing", {PERSISTENT | BACKUP, INT, "0"}},
     {"LiveTorqueCarParams", {PERSISTENT, BYTES}},  // the CarParams LiveTorqueParameters was written under (torqued keys its restore on it)
     {"LiveTorqueParametersSP", {PERSISTENT | DONT_LOG, BYTES}},

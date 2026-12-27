@@ -1970,18 +1970,8 @@
             {
               "key": "LaneCenterUI",
               "widget": "toggle",
-              "title": "Lane Center Gauge",
-              "description": "Shows lane center assist's nudge as a gauge under the steering arc.",
-              "visibility": [
-                {
-                  "type": "not",
-                  "condition": {
-                    "type": "capability",
-                    "field": "device_type",
-                    "equals": "mici"
-                  }
-                }
-              ],
+              "title": "Lane Center Display",
+              "description": "Shows lane center assist's nudge as a gauge under the steering arc and, on the comma 4, as a center line on the road. It does not change how the car drives.",
               "enablement": [
                 {
                   "type": "param",

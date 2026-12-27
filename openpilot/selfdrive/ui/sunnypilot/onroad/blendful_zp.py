@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 Lane center assist on the comma 4 and 3X: a muted center line that turns blue as the nudge grows, and a thin
 gauge under the torque bar filled blue from its middle toward the side it nudges. Both show whenever lane center
-is on; the 3X can turn the gauge off (LaneCenterUI). The gauge is drawn in screen space, so it stays readable
+is on; LaneCenterUI turns off the gauge, and on the comma 4 the line with it. The gauge is drawn in screen space, so it stays readable
 where road-space marks shrink to a few pixels, and apart from the torque bar so planning's nudge is not read as
 steering torque.
 """
@@ -61,8 +61,9 @@ def nudge_share(pull: float, full: float = COLOR_FULL) -> float:
 class BlendfulRendererZP(BlendfulRenderer):
   """The line colored by the nudge; draw replaces the base's."""
 
-  def __init__(self, rect_relative: bool = False):
+  def __init__(self, rect_relative: bool = False, show_line=lambda: True):
     super().__init__(rect_relative=rect_relative)
+    self._show_line = show_line  # the comma 4's LaneCenterUI
     self._line_color = IDLE
     # the push the color follows; blendful.py dropped its own filter with the readout (sunnypilot #2172)
     self._pull_display = FirstOrderFilter(0.0, 0.5, DT_MDL)
@@ -79,7 +80,7 @@ class BlendfulRendererZP(BlendfulRenderer):
     self._line_color = rl.fade(color_lerp(IDLE, BLUE, nudge), line_alpha)
 
   def draw(self, rect: rl.Rectangle) -> None:
-    if not UIStateSP.lateral_active(ui_state) or not self._center_points.size:
+    if not self._show_line() or not UIStateSP.lateral_active(ui_state) or not self._center_points.size:
       return
     if self._trust > 0.05:
       offset = np.array([rect.x, rect.y]) if self._rect_relative else np.zeros(2)
@@ -96,7 +97,7 @@ class TorqueBarZP(TorqueBar):
   def __init__(self, *args, show_bar=lambda: True, show_gauge=lambda: True, **kwargs):
     super().__init__(*args, **kwargs)
     self._show_bar = show_bar  # the 3X hides the torque bar behind a setting; the gauge shows either way
-    self._show_gauge = show_gauge  # the 3X's LaneCenterUI
+    self._show_gauge = show_gauge  # LaneCenterUI
     self._pull = FirstOrderFilter(0.0, 0.5, DT_MDL)
     self._trust_filter = FirstOrderFilter(0.0, 0.5, DT_MDL)
     self._active = False

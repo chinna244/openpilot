@@ -45,7 +45,7 @@ class UIStateZP:
     self.home_model_name: str | None = None
     # lane center assist on (Blendful): its center line shows
     self.lane_center: bool = False
-    # the 3X's gauge under the steering arc (LaneCenterUI); it also needs lane center on
+    # the gauge under the steering arc, and on the C4 the center line (LaneCenterUI); both also need lane center on
     self.lane_center_gauge: bool = False
     # the 3X's confidence ball
     self.confidence_ball: bool = False
