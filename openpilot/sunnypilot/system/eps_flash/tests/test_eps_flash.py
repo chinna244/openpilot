@@ -1891,7 +1891,7 @@ def test_the_page_names_releases_as_released():
                    "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}}
   assert view.status(st) == ("Angle firmware", "V5, update to V5.1")
   ours = {(r["build"], r["cal_id"]): r["name"] for r in S.load_releases()}
-  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V5.3", "V6"]
+  assert [view.release_name(None, *p) for p in ours if p[0] >= 0x10] == ["V3", "V4", "V5", "V5.1", "V5.2", "V5.3", "V6", "V6.1"]
   assert view.release_name(None, 0x0A, 0xF272) is None          # before the numbering: "build 0A"
   assert [view.release_name(build=b) for b in range(0x10, 0x20)] == [None] * 16      # a build number alone names nothing
 
@@ -4541,7 +4541,7 @@ class TestRefusedErase:
     where, words = S.caves()
     assert P.sha256(stock) == S.STOCK_SHA256 and P.sha256(stock[:0x30000]) == S.STOCK_REST_SHA256 and S.may_be_angle(stock, patches) is None
     assert {0x48C00, 0x490CC} <= set(words) and all(not stock[a:b].strip(b"\xff") for a, b in where) and len(where) >= 2
-    assert len(patches) == 9
+    assert len(patches) == 10
     for k, (_, p) in enumerate(patches):
       others, img = patches[:k] + patches[k + 1:], P.apply(p, stock)
       minus = patched(img, [(V.SEP_AT, b"-")])

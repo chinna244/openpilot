@@ -74,6 +74,15 @@
    "result_sha256": "19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08",
    "result_f188": "KSD5+3210X+D+00",
    "rom": "R"
+  },
+  {
+   "name": "V6.1",
+   "build": 22,
+   "cal_id": 16148,
+   "stock_sha256": "a7cb3861d8477bf17005695272feeb0a875b9ddba7be82d2e68b6358f7d6528c",
+   "result_sha256": "b9b3c562a6791d6f38dee2bb22c88eb2f5c9b2239d30858f304ad353c495a2e1",
+   "result_f188": "KSD5+3210X+D+00",
+   "rom": "R"
   }
  ]
 }

@@ -92,7 +92,8 @@ V6_BASE = "V5.2"
 # With None no V6 update is possible. Its patch: patches/angle_16_r1.json, its line in releases.json: "V6".
 V6_RESULT_SHA256: str | None = "19393dc82d1a317326345b8faa19387c25295dc0de23da93e0667cd013ee8c08"
 # V6 images that were pinned here before the present one, for a repair of a unit that holds one. A correction moves the old pin here.
-V6_EARLIER_SHA256: tuple[str, ...] = ()
+# V6.1 was never pinned nor released: a test-only image, known so that a unit holding it gets stock back.
+V6_EARLIER_SHA256: tuple[str, ...] = ("b9b3c562a6791d6f38dee2bb22c88eb2f5c9b2239d30858f304ad353c495a2e1",)
 
 # The EPS's active assist set, read over CCP during the backup (reads only) and kept in the backup's metadata for support,
 # checked as V5.3's G item checks it (spec30 stage_v53): no config learn pending (0xFFF8A45A), the configuration word not
@@ -2449,7 +2450,8 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
   that may only be released (test-only ones, on hardware); last: images completed only where every other one needs more
   refused blocks erased (V6, D17f f2). Nothing to rewrite: the unit holds that image whole.
   An image counts when the journal names it (the driver started it, or it ran), or when a block only it has shows that
-  the unit held it. Only where the journal lost what ran, an offered release that shares a block with the unit does too.
+  the unit held it (no_write images aside: V6.1 shares a block with V6, which has to go on naming V6). Only where the
+  journal lost what ran, an offered release that shares a block with the unit does too.
   The first of: held whole; the fewest refusals of the blocks to erase; not one of `last`; named or held, else the lowest build that shares
   and that openpilot still drives, else the lowest that shares; the fewest intact blocks erased; the order given."""
   holds = {e: {s for s, (crcs, _) in images.items() if crcs[e] == got[e]} for e in KIT_BLOCKS}
@@ -2460,7 +2462,7 @@ def pick_image(got: dict, images: dict[str, tuple[dict, int]], named: list, refu
     changed = [e for e in KIT_BLOCKS if got[e] != crcs[e] or e[0] in weak]
     if any(got[e] != crcs[e] for e in got if e not in KIT_BLOCKS) or (changed and sha in no_write):
       continue
-    if sha in order or not changed or any(holds[e] == {sha} for e in V5_BLOCKS):
+    if sha in order or not changed or any(holds[e] - {*no_write} == {sha} for e in V5_BLOCKS):
       guess = (False, 0)
     elif None in named and R.offered(build) and any(sha in holds[e] for e in V5_BLOCKS):
       guess = (build not in A.BUILDS, build)
