@@ -34,7 +34,7 @@ class DesireHelper:
         return log.Desire.laneChangeRight
     return log.Desire.none
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, turning=False):
     self.alc.update_params()
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
@@ -76,7 +76,8 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked:
+        # fork: none starts while a turn is sent over this speed (lane_turn_desire.py): the driver's hand helps the turn
+        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked and not turning:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
 

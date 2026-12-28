@@ -329,7 +329,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP", JETSON_GPS_SERVICE] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "longitudinalPlan"])
+                  "carControl", "controlsState", "lateralDelay", "longitudinalPlan", "longitudinalPlanSP"])
 
   publish_state = PublishState()
   params = Params()
@@ -520,7 +520,8 @@ def main(demo=False):
       prev_turn_model_stop = turn_model_valid and modelv2_send.modelV2.action.shouldStop
       prev_turn_model_time_ns = turn_now_ns if turn_model_valid else 0
       turn.record_model_result(model_desire, valid=modelv2_send.valid, interrupted=model_handed_over)
-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge)
+      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge,
+                turning=model_desire in TURN_DIRECTIONS)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid

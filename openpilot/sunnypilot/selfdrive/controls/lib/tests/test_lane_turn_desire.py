@@ -2,6 +2,7 @@ import random
 from types import SimpleNamespace
 
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
@@ -467,6 +468,170 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
     self.steer(-1., 10)
     self.assertEqual(self.step(), log.Desire.turnLeft)
 
+  def approach(self, distance=35., state='armed', v_ego=11., frames=55):
+    """A left signal over the speed setting with the pre-turn slowdown's junction `distance` ahead."""
+    self.car.vEgo = v_ego
+    self.map = self.state['longitudinalPlanSP'].zoompilot
+    self.map.preTurnState, self.map.preTurnDistance = state, distance
+    return [self.step() for _ in range(frames)]
+
+  def test_map_turn_is_sent_over_the_speed_setting(self):
+    out = self.approach()
+    self.assertEqual(out[:49], [log.Desire.none] * 49)  # not in the signal's first 2.5 s: a signal to move over is shorter
+    self.assertEqual(out[-1], log.Desire.turnLeft)
+    self.car.vEgo = 8.  # down through the setting: the same request goes on, no second pulse
+    self.assertEqual([self.step() for _ in range(10)], [log.Desire.turnLeft] * 10)
+
+  def test_map_turn_needs_a_stable_junction_close_ahead(self):
+    for kw in ({'distance': 41.}, {'distance': -1.}, {'distance': 0.}, {'distance': float('nan')}, {'v_ego': 13.5},
+               {'state': 'idle'}, {'state': 'waiting'}, {'state': 'armed:unstable'}, {'state': 'armed:uncertain'},
+               {'state': 'armed:nojunc'}, {'state': 'dead:turned'}):
+      with self.subTest(kw):
+        self.setUp()
+        self.assertEqual(self.approach(**kw), [log.Desire.none] * 55)
+
+  def test_map_turn_survives_a_short_loss_of_the_match(self):
+    self.approach()
+    self.map.preTurnState, self.map.preTurnDistance = 'armed:nomatch', 49.
+    self.assertEqual([self.step() for _ in range(10)], [log.Desire.turnLeft] * 10)
+
+  def put(self, obj, name, bad):
+    good = getattr(obj, name)
+    return lambda: setattr(obj, name, bad), lambda: setattr(obj, name, good)
+
+  def test_one_map_turn_per_signal(self):
+    self.approach()
+    for name, bad in (('vEgo', 13.5), ('leftBlindspot', True), ('latActive', False), ('canValid', False), ('gearShifter', 'neutral'),
+                      ('enabled', False), ('shouldStop', True), ('preTurnState', 'dead:turned'), ('preTurnDistance', 51.), ('preTurnDistance', -1.)):
+      with self.subTest((name, bad)):
+        self.setUp()
+        self.approach(frames=1)
+        obj = {'vEgo': self.car, 'leftBlindspot': self.car, 'latActive': self.control, 'canValid': self.car, 'gearShifter': self.car,
+               'enabled': self.turn, 'shouldStop': self.plan, 'preTurnState': self.map, 'preTurnDistance': self.map}[name]
+        self.assertEqual(self.approach()[-1], log.Desire.turnLeft)
+        change, restore = self.put(obj, name, bad)
+        change()
+        self.assertEqual(self.step(), log.Desire.none)
+        restore()
+        self.assertEqual([self.step() for _ in range(60)], [log.Desire.none] * 60)
+    self.car.leftBlinker = False
+    self.step()
+    self.car.leftBlinker = True
+    self.assertIn(log.Desire.turnLeft, [self.step() for _ in range(60)])  # a new signal may have its own
+
+  def test_a_late_planner_ends_a_map_turn_for_the_signal(self):
+    for service in ('longitudinalPlan', 'longitudinalPlanSP'):
+      with self.subTest(service):
+        self.setUp()
+        self.approach()
+        self.now += 50_000_000
+        self.plan.modelMonoTime = self.now - 200_000_001
+        for s in self.state.logMonoTime:
+          self.state.logMonoTime[s] = self.now - (200_000_000 if s == service else 0)
+        self.assertEqual(self.select(), log.Desire.none)
+        self.assertEqual([self.step() for _ in range(60)], [log.Desire.none] * 60)
+
+  def test_nothing_sent_over_the_setting_is_kept_under_it(self):
+    for end in ('none', 'refused', 'lost', 'passed'):
+      with self.subTest(end):
+        self.setUp()
+        self.approach()
+        if end == 'refused':
+          self.steer(-1., 6)
+        elif end == 'lost':
+          self.turn.record_model_result(log.Desire.turnLeft, valid=True)
+          self.turn.record_model_result(log.Desire.none, valid=False)
+        elif end == 'passed':
+          self.map.preTurnState, self.map.preTurnDistance = 'armed:nojunc', -1.
+          self.controls.curvature = -0.06  # 27 deg into the turn over the setting
+          for _ in range(14):
+            self.step()
+        self.car.vEgo = 8.
+        self.assertEqual(self.step(), log.Desire.none if end == 'passed' else log.Desire.turnLeft)  # as without the map
+
+  def test_no_map_turn_is_sent_into_torque_against_it(self):
+    self.car.steeringPressed, self.car.steeringTorque = True, -20.
+    self.assertEqual(self.approach(), [log.Desire.none] * 55)
+    self.car.steeringPressed = False
+    self.assertEqual([self.step() for _ in range(5)], [log.Desire.none] * 5)  # one frame under the press threshold is no release
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_map_turn_waits_for_the_running_lane_change(self):
+    self.approach(frames=1)
+    self.assertEqual([self.step(log.Desire.laneChangeLeft) for _ in range(60)], [log.Desire.laneChangeLeft] * 60)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_a_turn_refused_under_the_setting_is_not_sent_for_the_map(self):
+    self.approach(v_ego=8., frames=12)
+    self.steer(-1., 6)
+    self.assertEqual([self.step() for _ in range(60)], [log.Desire.none] * 60)
+
+  def test_a_turn_refused_under_the_setting_is_not_sent_over_it(self):
+    self.approach(v_ego=8.6)
+    self.steer(-1., 6)
+    self.car.vEgo = 9.2
+    self.assertEqual([self.step() for _ in range(20)], [log.Desire.none] * 20)
+
+  def test_a_refused_map_turn_is_forgotten_with_its_signal(self):
+    self.approach()
+    self.steer(-1., 6)
+    self.car.leftBlinker = False
+    for _ in range(20):
+      self.step()
+    self.car.leftBlinker = True
+    self.assertEqual(self.approach()[-1], log.Desire.turnLeft)
+
+  def test_map_turn_needs_the_plan_to_drive_on_for_the_hold(self):
+    self.approach(distance=60.)
+    self.step(plan_end_speed=1.)
+    self.map.preTurnDistance = 35.
+    self.assertEqual([self.step() for _ in range(20)], [log.Desire.none] * 20)
+    self.assertEqual(self.step(), log.Desire.turnLeft)
+
+  def test_no_map_turn_starts_in_the_turn(self):
+    self.approach(distance=60.)
+    self.controls.curvature = -0.06
+    for _ in range(12):
+      self.step()
+    self.controls.curvature = 0.
+    self.map.preTurnDistance = 35.
+    self.assertEqual(self.step(), log.Desire.none)
+
+  def test_no_lane_change_starts_while_a_map_turn_is_sent(self):
+    dh = DesireHelper()
+    dh.alc.lane_change_set_timer = AutoLaneChangeMode.NUDGE
+    cs = DummyCarState(vEgo=11., leftBlinker=True)
+    dh.update(cs, True, 0.)
+    cs.steeringPressed, cs.steeringTorque = True, 1.  # the driver helps the turn: not a nudge
+    for _ in range(5):
+      dh.update(cs, True, 0., turning=True)
+      self.assertEqual((dh.lane_change_state, dh.desire), (LaneChangeState.preLaneChange, log.Desire.none))
+    dh.update(cs, True, 0.)  # the junction went by without a turn: the lane change was never lost
+    self.assertEqual(dh.desire, log.Desire.laneChangeLeft)
+
+  def test_hazards_are_no_map_turn(self):
+    self.car.rightBlinker = True
+    self.assertEqual(self.approach(), [log.Desire.none] * 55)
+
+  def test_torque_under_the_setting_is_left_to_the_guard(self):
+    self.car.steeringPressed, self.car.steeringTorque = True, -20.
+    self.assertEqual(self.step(), log.Desire.turnLeft)  # as before: turned down after 0.3 s of it
+
+  def test_no_map_turn_with_a_lower_speed_setting(self):
+    self.turn.lane_turn_value = 10. * CV.MPH_TO_MS
+    self.turn.update_params = lambda: None
+    self.assertEqual(self.approach(v_ego=7.), [log.Desire.none] * 55)
+
+  def test_map_turn_is_turned_down_by_torque_against_it(self):
+    self.approach()
+    self.steer(-1., 6)
+    self.assertEqual([self.step() for _ in range(10)], [log.Desire.none] * 10)
+
+  def test_map_turn_of_the_other_side_is_not_taken_over(self):
+    self.approach()
+    self.car.leftBlinker, self.car.rightBlinker = False, True
+    self.assertEqual([self.step() for _ in range(49)], [log.Desire.none] * 49)
+
   def test_setting_limits_speed_and_disabled_does_not_trigger(self):
     self.car.vEgo = 9.
     self.assertEqual(self.select(), log.Desire.none)
@@ -480,7 +645,8 @@ def fake_turn_inputs(car, control, plan, now, controls=None):
     pass
 
   state = State(carState=car, carControl=control, longitudinalPlan=plan, controlsState=controls or SimpleNamespace(curvature=0.),
-                deviceState=SimpleNamespace(started=True, startedMonoTime=1))
+                deviceState=SimpleNamespace(started=True, startedMonoTime=1),
+                longitudinalPlanSP=SimpleNamespace(zoompilot=SimpleNamespace(preTurnState='idle', preTurnDistance=-1.)))
   state.valid = dict.fromkeys(state, True)
   state.alive = dict.fromkeys(state, True)
   state.logMonoTime = dict.fromkeys(state, now)

@@ -10,7 +10,7 @@ from collections import deque
 from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import LaneTurnGuard
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import OVERRIDE_TIME, LaneTurnGuard
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 TURN_DIRECTIONS = {log.Desire.turnLeft: TurnDirection.turnLeft, log.Desire.turnRight: TurnDirection.turnRight}
@@ -38,6 +38,17 @@ TURN_DONE_HEADING = math.radians(45.)
 TURN_STARTED_HEADING = math.radians(20.)
 TURN_HEADING_MAX_DT_NS = 200_000_000
 TURN_HEADING_WINDOW_NS = 10_000_000_000
+# fork: over the speed setting the signal alone may mean a lane change, so a turn is sent there only for a junction the pre-turn
+# slowdown (pre_turn.py) has on the signalled side, this close to it, and once per signal: under the setting the turn is sent
+# by the rules above alone, whatever was sent over it. At 20 mph it came 2 m before and 3 m after the driver's turn-in (routes
+# 00000088 219615bcc5 t=120, 00000089 1cc7df02e8 t=141): the model planned straight on until the driver turned.
+# 40 m, all 410 local drives: 174 of the 369 turns taken from 15 mph up are sent 1 s or more before them (115 without), 4 over 30 m early.
+TURN_MAP_DISTANCE = 40.  # m to the junction node
+TURN_MAP_HOLD_M = 10.  # a fix may move the junction this far without ending the turn; further on it is another junction
+TURN_MAP_SPEED_MAX = 25 * CV.MPH_TO_MS  # over it a lane change past a side street is likelier; 30 mph would send 8 more of those turns in time
+TURN_MAP_START_STATES = ('armed', 'armed:notneeded')  # a stable junction on that side, braking for it or already slow enough
+TURN_MAP_SIGNAL_NS = 2_500_000_000  # a signal to move over is shorter: 2.0-2.1 s on the local drives
+TURN_MAP_AGAINST_NS = int(OVERRIDE_TIME * 1e9)  # none is sent this soon after torque against it
 TURN_INPUT_MAX_AGE_NS = {
   'carState': 100_000_000,
   'carControl': 100_000_000,
@@ -66,6 +77,8 @@ class LaneTurnController:
     self.turn_waiting = False  # before TURN_STARTED_HEADING a start waited only for the plan hold running now
     self.plan_go_ns = self.plan_seen_ns = 0  # since when, and when last, the plan ended over TURN_MIN_PLAN_END_SPEED
     self.guard = LaneTurnGuard()  # zoompilot's driver override: torque against the turn on the approach turns it down
+    self.signal_ns = self.map_against_ns = 0  # since when the signal is on this side; the last torque against it
+    self.plan_held = False
     self.reset_stop()
     self.reset_cycle()
     self.read_params()
@@ -90,6 +103,8 @@ class LaneTurnController:
     # spot blip, late model frame, latActive flicker, a stop mid-turn); a first one is not started there
     self.turn_ran = False
     self.turn_waiting = False
+    self.map_sent = self.map_over = False  # the one turn over the speed setting is sent; was sent and has ended
+    self.map_guard = LaneTurnGuard()  # the driver's override of it
 
   def update_heading(self, sm, now_ns, signal_desire):
     """Track the heading (positive to the right, as controlsState.curvature) over the last TURN_HEADING_WINDOW_NS; the turn is
@@ -128,26 +143,60 @@ class LaneTurnController:
     return now_ns - self.plan_go_ns >= TURN_PLAN_HOLD_NS
 
   def record_model_result(self, desire, *, valid, interrupted=False):
-    if valid and desire in TURN_DIRECTIONS:
+    if valid and desire in TURN_DIRECTIONS and not self.map_sent:
       self.delivered_turn = desire
     if interrupted or not valid:
       self.interrupted_turn = self.delivered_turn
 
   @staticmethod
-  def input_is_fresh(sm, service, now_ns, started_ns):
+  def input_is_fresh(sm, service, now_ns, started_ns, max_age_ns=None):
     stamp = sm.logMonoTime[service]
     return (sm.valid[service] and sm.alive[service] and
-            0 < started_ns <= stamp <= now_ns <= stamp + TURN_INPUT_MAX_AGE_NS[service])
+            0 < started_ns <= stamp <= now_ns <= stamp + (max_age_ns or TURN_INPUT_MAX_AGE_NS[service]))
 
   def select(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported=True):
     desire = self._select(sm, now_ns, current_desire, model_stop=model_stop, plan_end_speed=plan_end_speed, supported=supported)
     if desire in TURN_DIRECTIONS and desire != current_desire:
       self.turn_ran = True
-    return desire
+    sent = self.map_turn(sm, now_ns, current_desire, model_stop=model_stop, plan_end_speed=plan_end_speed, supported=supported)
+    if self.map_sent and not sent:
+      self.map_over = True
+    self.map_sent = sent
+    return self.signal_desire if sent else desire
+
+  def map_turn(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported) -> bool:
+    """Whether the signalled turn is sent over the speed setting. Changes nothing _select reads. A setting under 20 mph asks for
+    turns only below it: none here."""
+    cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
+    signal = self.signal_desire
+    left = signal == log.Desire.turnLeft
+    if signal not in TURN_DIRECTIONS or cs.leftBlinker == cs.rightBlinker or cs.leftBlinker != left:
+      return False
+    against = cc.latActive and cs.steeringPressed and cs.steeringTorque * (1. if left else -1.) < 0.
+    if against:
+      self.map_against_ns = now_ns
+    self.map_guard.update(TURN_DIRECTIONS[signal] if self.map_sent else TurnDirection.none, cs.leftBlinker, cs.rightBlinker, cs.vEgo,
+                          cc.latActive and cs.steeringPressed, cs.steeringTorque, cs.steeringAngleDeg)
+    if (self.map_over or self.turn_done or not self.enabled or not self.applied or not supported or current_desire != log.Desire.none or
+        not device.started or not cs.canValid or cs.canTimeout or not cc.latActive or cs.standstill or str(cs.gearShifter) != 'drive' or
+        self.lane_turn_value < LANE_CHANGE_SPEED_MIN or not self.lane_turn_value <= cs.vEgo < TURN_MAP_SPEED_MAX or
+        (cs.leftBlindspot if left else cs.rightBlindspot) or TURN_DIRECTIONS[signal] in (self.map_guard.rejected, self.guard.rejected)):
+      return False
+    if (not all(self.input_is_fresh(sm, service, now_ns, device.startedMonoTime) for service in TURN_INPUT_MAX_AGE_NS) or
+        not self.input_is_fresh(sm, 'longitudinalPlanSP', now_ns, device.startedMonoTime, TURN_PLAN_MAX_AGE_NS) or
+        not device.startedMonoTime <= plan.modelMonoTime <= sm.logMonoTime['longitudinalPlan'] or
+        model_stop or plan.shouldStop or not turn_drives_on(cs.vEgo, plan_end_speed)):
+      return False
+    ahead = sm['longitudinalPlanSP'].zoompilot
+    state, distance = str(ahead.preTurnState), ahead.preTurnDistance
+    if self.map_sent:
+      return state.startswith('armed') and 0. < distance <= TURN_MAP_DISTANCE + TURN_MAP_HOLD_M
+    return (state in TURN_MAP_START_STATES and 0. < distance <= TURN_MAP_DISTANCE and self.plan_held and not self.turn_started and
+            now_ns - self.signal_ns >= TURN_MAP_SIGNAL_NS and now_ns - self.map_against_ns >= TURN_MAP_AGAINST_NS)
 
   def _select(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported):
     self.update_params()
-    plan_held = self.update_plan_hold(now_ns, plan_end_speed)
+    plan_held = self.plan_held = self.update_plan_hold(now_ns, plan_end_speed)
     cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
     if not cs.canValid or cs.canTimeout or not self.input_is_fresh(sm, 'carState', now_ns, device.startedMonoTime):
       return current_desire
@@ -156,6 +205,7 @@ class LaneTurnController:
       signal_desire = log.Desire.turnLeft if cs.leftBlinker else log.Desire.turnRight
     if self.signal_desire != signal_desire:
       self.signal_desire = signal_desire
+      self.signal_ns = now_ns
       self.reset_stop()
       self.reset_cycle()
       self.delivered_turn = self.interrupted_turn = log.Desire.none
