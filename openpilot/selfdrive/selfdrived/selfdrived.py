@@ -51,6 +51,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 EventName = log.OnroadEvent.EventName
 EventNameZP = custom.OnroadEventZP.EventName
+RadarFallback = custom.CarStateZP.RadarFallback
 ButtonType = car.CarState.ButtonEvent.Type
 SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
@@ -480,7 +481,9 @@ class SelfdriveD:
         self.events.add(EventName.canError)
       elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
         if self.radar_camera_fallback:
-          self.events_sp.zp.add(EventNameZP.radarLostCameraOnly)
+          # not once openpilot stands in for the radar behind a lost filter board: those alerts say so (car_specific.py)
+          if self.sm['carStateSP'].zoompilot.radarFallback == RadarFallback.none:
+            self.events_sp.zp.add(EventNameZP.radarLostCameraOnly)
         elif not self.radar_race_fallback:
           self.events.add(EventName.radarTempUnavailable)
       elif any(self.sm['radarState'].radarErrors.to_dict().values()):
