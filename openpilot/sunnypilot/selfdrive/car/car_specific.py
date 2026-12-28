@@ -367,7 +367,9 @@ class CarSpecificEventsSP:
     # fork: nor after the race's fallback, whose own lines say it.
     fallback = CS_SP.zoompilot.radarFallback.raw
     if fallback != self.radar_fallback_prev and fallback in RADAR_FALLBACK_EVENTS:
-      events_sp.zp.add(RADAR_FALLBACK_EVENTS[fallback])
+      # behind the Smart CAN Filter it was the board, not the radar
+      board = self.stock_ecu_online and fallback == RadarFallback.cruiseLost
+      events_sp.zp.add(EventNameZP.stockEcuLost if board else RADAR_FALLBACK_EVENTS[fallback])
     self.radar_fallback_prev = fallback
     if stock_ecu == StockEcuState.ready and self.stock_ecu_prev != StockEcuState.ready and CS_SP.zoompilot.stockEcuOff and \
        not self.CP_SP.flags & MazdaFlagsSP.RADAR_FALLBACK:

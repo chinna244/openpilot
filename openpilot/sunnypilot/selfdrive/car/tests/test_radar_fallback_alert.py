@@ -15,8 +15,8 @@ EVENTS = {"cameraOnly": EventNameZP.radarOffCameraOnly, "pressSet": EventNameZP.
           "pressMain": EventNameZP.radarOffPressMain, "cruiseLost": EventNameZP.radarFaultCruiseLost}
 
 
-def _run(states, ecu="ready"):
-  car_events = _car_events(sp_flags=MazdaFlagsSP.RADAR_FALLBACK)
+def _run(states, ecu="ready", sp_flags=MazdaFlagsSP.RADAR_FALLBACK):
+  car_events = _car_events(sp_flags=sp_flags)
   out = []
   for s in states:
     CS_SP = messaging.new_message('carStateSP').carStateSP
@@ -36,6 +36,14 @@ def test_each_is_said_once_and_the_takeovers_own_line_is_not(state):
   zp = _run(["none", state, state, state])
   assert [e.has(EVENTS[state]) for e in zp] == [False, True, False, False]
   assert not any(e.has(EventNameZP.stockEcuReady) for e in zp)
+
+
+@pytest.mark.parametrize("state", EVENTS)
+def test_behind_the_filter_a_lost_cruise_names_the_board(state):
+  zp = _run(["none", state, state], sp_flags=MazdaFlagsSP.RADAR_FALLBACK | MazdaFlagsSP.CAN_FILTER)
+  said = EventNameZP.stockEcuLost if state == "cruiseLost" else EVENTS[state]
+  assert [e.has(said) for e in zp] == [False, True, False]
+  assert not any(e.has(EVENTS["cruiseLost"]) for e in zp)
 
 
 def test_restarting_is_silent():
