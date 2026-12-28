@@ -770,6 +770,10 @@ struct OnroadEventZP @0xeff60a9f4d5cb12f {
     radarFaultCruiseLost @49;
     # fork: the EPS let go of a rolling car openpilot steers (CarStateZP.steerDropout)
     steerDropout @50;
+    # fork: the car's own lane keep is back on while MADS is off
+    stockLkasOn @51;
+    # fork: a temporary steering fault paused MADS and the driver has not taken the wheel yet
+    steerFaultSteerNow @52;
   }
 }
 

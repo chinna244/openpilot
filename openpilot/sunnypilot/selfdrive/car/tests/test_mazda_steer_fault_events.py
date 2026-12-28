@@ -112,6 +112,16 @@ class TestMazdaStockLkasOff:
     assert events.contains(ET.PERMANENT), "the driver needs the banner to explain the refusal"
     assert not events_sp.zp.has(EventNameZP.stockLkasOff)
 
+  def test_lka_back_on_with_mads_off_is_told_once(self):
+    for mads_enabled in (False, True):
+      car_events = _car_events('mazda', MazdaFlags.GEN1)
+      told = []
+      for off in (False, True, True, False, False, True, False):
+        events = _events(EventName.invalidLkasSetting) if off else _events()
+        told.append(car_events.update(self._cs(off), events, _car_state_sp(), True, mads_enabled).zp.has(EventNameZP.stockLkasOn))
+      # MADS on has its own line until the EPS steers (stockLkasArming)
+      assert told == ([False] * 7 if mads_enabled else [False, False, False, True, False, False, True])
+
   def test_lka_on_swaps_nothing(self):
     car_events = _car_events('mazda', MazdaFlags.GEN1)
     events = _events()

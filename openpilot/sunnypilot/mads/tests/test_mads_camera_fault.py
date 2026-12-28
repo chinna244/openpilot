@@ -133,3 +133,101 @@ class TestMadsCameraFault(OpenpilotTestCase):
     assert self.frame(braking) == State.paused
     assert self.frame() == State.enabled
     assert not self.has(EventNameZP.cameraLkasResumed)
+
+  def engage_angle(self):
+    self.mads.CP.steerControlType = structs.CarParams.SteerControlType.angle
+    self.frame()
+    self.engage()
+
+  @staticmethod
+  def cs(fault=True, pressed=False, brake=False, torque=0.):
+    cs = car_state(True)
+    cs.steerFaultTemporary, cs.steeringPressed, cs.brakePressed, cs.steeringTorque = fault, pressed, brake, torque
+    return cs
+
+  def test_a_temporary_fault_is_told_until_the_driver_answers(self):
+    for answer in ({"pressed": True}, {"brake": True}):
+      self.engage_angle()
+      for i in range(500):
+        # carstate's own fault reads clear under 12 mph; the pause and the alert stay
+        assert self.frame(self.cs(fault=i < 200), fault=True, selfdrive_enabled=True) == State.paused
+        assert self.has(EventNameZP.steerFaultSteerNow)
+      for i in range(100):
+        self.frame(self.cs(**(answer if i == 0 else {})), fault=True, selfdrive_enabled=True)
+        assert not self.has(EventNameZP.steerFaultSteerNow)
+      assert self.frame(self.cs(fault=False), selfdrive_enabled=True) == State.enabled
+      assert self.has(EventNameZP.cameraLkasResumed)
+
+  def test_holding_the_wheel_lightly_stops_it(self):
+    for torque, held in ((4., False), (5.9, False), (6., True), (-6., True), (-14., True)):
+      self.engage_angle()
+      told = []
+      for _ in range(100):
+        self.frame(self.cs(torque=torque), fault=True, selfdrive_enabled=True)
+        told.append(self.has(EventNameZP.steerFaultSteerNow))
+        assert not self.has(EventNameZP.cameraLkasFaultOnset)
+      assert told[0] and any(told[60:]) != held, torque
+      self.frame(self.cs(fault=False))
+    # a bump shorter than 0.1 s is no hand
+    self.engage_angle()
+    for i in range(100):
+      self.frame(self.cs(torque=20. if i % 20 < 9 else 0.), fault=True)
+      assert self.has(EventNameZP.steerFaultSteerNow)
+
+  def test_an_unanswered_fault_ends_with_mads_or_the_fault(self):
+    self.engage_angle()
+    self.frame(self.cs(), fault=True)
+    assert self.frame(car_state(True, button=ButtonType.lkas), fault=True) == State.disabled
+    self.frame(self.cs(), fault=True)
+    assert not self.has(EventNameZP.steerFaultSteerNow)
+    self.engage_angle()
+    self.frame(self.cs(), fault=True)
+    self.frame(self.cs(fault=False))
+    assert not self.has(EventNameZP.steerFaultSteerNow)
+
+  def test_it_is_heard_with_a_hand_or_a_foot_already_there(self):
+    for there in ({"pressed": True, "torque": 30.}, {"torque": 8.}, {"brake": True}):
+      self.engage_angle()
+      for _ in range(200):
+        self.frame(self.cs(fault=False, **there))
+      told = []
+      for _ in range(200):
+        self.frame(self.cs(**there), fault=True, selfdrive_enabled=True)
+        told.append(self.has(EventNameZP.steerFaultSteerNow))
+      assert all(told[:50]) and not any(told[61:]), there
+
+  def test_mads_turned_on_into_the_fault_is_told(self):
+    self.engage_angle()
+    self.mads.state_machine.state = State.disabled
+    self.mads.enabled, self.mads.active = False, False
+    for _ in range(50):
+      self.frame(self.cs(), fault=True, selfdrive_enabled=True)
+      assert not self.has(EventNameZP.steerFaultSteerNow)
+    on = car_state(True, button=ButtonType.lkas)
+    on.steerFaultTemporary = True
+    assert self.frame(on, fault=True, selfdrive_enabled=True) == State.paused
+    self.frame(self.cs(), fault=True, selfdrive_enabled=True)
+    assert self.has(EventNameZP.steerFaultSteerNow)
+
+  def test_a_permanent_fault_is_always_told_once(self):
+    # on its own, in the same frame as a temporary one with a hand on the wheel, and after an answered temporary one
+    for before in (None, 0, 300):
+      self.engage_angle()
+      for _ in range(before or 0):
+        self.frame(self.cs(torque=8.), fault=True)
+        assert not self.has(EventNameZP.cameraLkasFaultOnset)
+      told = 0
+      for _ in range(100):
+        cs = self.cs(fault=before is not None, torque=8.)
+        cs.steerFaultPermanent = True
+        self.frame(cs, fault=True)
+        told += self.has(EventNameZP.cameraLkasFaultOnset)
+      assert told == 1, before
+
+  def test_a_torque_eps_keeps_its_onset(self):
+    self.engage()
+    cs = self.cs(torque=8.)
+    cs.steerFaultPermanent = True
+    for i in range(50):
+      self.frame(cs, fault=True)
+      assert self.has(EventNameZP.cameraLkasFaultOnset) == (i == 0) and not self.has(EventNameZP.steerFaultSteerNow)

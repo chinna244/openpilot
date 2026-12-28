@@ -90,6 +90,7 @@ class CarSpecificEventsSP:
 
     self.low_speed_alert = False
     self.cruise_prev = False
+    self.lkas_off_prev = False
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
     self.stock_ecu_off_prev = False
@@ -100,6 +101,7 @@ class CarSpecificEventsSP:
     self.frames_since_cruise_enabled = self.LOST_ENGAGED_FRAMES + 1
     self.alpha_long_announced = False
     self.camera_fault_clear_frames = self.CAMERA_FAULT_CLEAR_FRAMES
+    self.angle_fault_held = False                  # the angle EPS stopped steering and has not been ready since
     self.race_read_prev = RaceRead.none
     self.angle_frame = 0
     self.angle_cause_prev = AngleEpsCause.none
@@ -197,7 +199,11 @@ class CarSpecificEventsSP:
         # upstream's no-entry stands.
         events.remove(EventName.invalidLkasSetting)
         events_sp.zp.add(EventNameZP.stockLkasOff)
-      self.camera_fault_clear_frames = 0 if CS.steerFaultPermanent else self.camera_fault_clear_frames + 1
+      elif mads_enabled_toggle and not mads_enabled and self.lkas_off_prev:
+        events_sp.zp.add(EventNameZP.stockLkasOn)
+      self.lkas_off_prev = CS.invalidLkasSetting
+      angle_fault = mads_enabled_toggle and self.angle_fault_pauses(CS_SP, events, mads_enabled)
+      self.camera_fault_clear_frames = 0 if CS.steerFaultPermanent or angle_fault else self.camera_fault_clear_frames + 1
       if mads_enabled_toggle and self.camera_fault_clear_frames < self.CAMERA_FAULT_CLEAR_FRAMES:
         # MADS on: the camera's fault (CAM_LKAS ERR_BIT_1, the only source of steerFaultPermanent
         # here) is glare, fog or a blocked windshield as often as a failure, and it can clear
@@ -219,10 +225,22 @@ class CarSpecificEventsSP:
     self.update_stock_ecu(CS, CS_SP, events_sp)
     return events_sp
 
+  def angle_fault_pauses(self, CS_SP, events: Events, mads_enabled: bool) -> bool:
+    """fork: the angle EPS stopped steering with MADS on: only steering is lost, so only MADS pauses. Upstream's soft disable braked at
+    1.2 m/s2 for 3 s and then ended cruise (route 00000087--da4952f1be t=386.8 and 447.4), which at speed is a danger of its own.
+    carstate's fault reads clear under 12 mph whatever the EPS does, so the pause is held until the EPS is ready. It can only be
+    seen ready while openpilot's frames reach it, so MADS off ends the hold."""
+    fault = (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and events.has(EventName.steerTempUnavailable))
+    if fault:
+      events.remove(EventName.steerTempUnavailable)
+    waiting = self.angle_fault_held and mads_enabled and CS_SP.zoompilot.angleEps.feedbackCause != AngleEpsCause.none
+    self.angle_fault_held = fault or waiting
+    return self.angle_fault_held
+
   def angle_fault_while_pressing(self, CS: structs.CarState, events: Events) -> bool:
     """Upstream adds no event at all for a steerFaultTemporary that rises while the driver presses on the wheel, for as long as they
     press: it takes the fault for their doing. The angle EPS's is not, and it has let go of the wheel. They get the silent banner with
-    its chime, not the full alert: that one is a soft disable, which would end lateral for good while they are steering. Once they let go,
+    its chime, not the full alert: that one says to steer, which they are doing (with MADS off in the settings it is a soft disable). Once they let go,
     upstream's event comes and the swap above makes the full alert of it."""
     unsaid = (self.CP.steerControlType == structs.CarParams.SteerControlType.angle and CS.steerFaultTemporary and
               not events.has(EventName.steerTempUnavailable) and not events.has(EventName.steerTempUnavailableSilent))

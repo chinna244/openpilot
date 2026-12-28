@@ -73,6 +73,13 @@ EPS also carries):
   silent (a fault that rose at a standstill or within 1.5 s of a press, which upstream then keeps
   silent for as long as it lasts: the reference check from a stop).
 
+With MADS on, the full `steerTempUnavailable` pauses MADS alone (`angle_fault_pauses`): `cameraLkasFault` in
+its place, cruise untouched, no soft disable, which braked at 1.2 m/s2 for 3 s and then ended cruise (route
+00000087--da4952f1be). The pause is held until the EPS is ready (`feedbackCause` none for 1 s), because
+carstate's fault reads clear under 12 mph. `steerFaultSteerNow` ("Steering Paused: Steer Now", looping sound)
+is heard for 0.5 s at least and goes on until the driver holds the wheel (6 units of torque for 0.1 s) or brakes. With MADS off in the settings
+upstream's soft disable stands. The table's `steerTempUnavailable` is what is swapped.
+
 The silent banner is a small "Steering Assist Temporarily Unavailable" with one chime, a WARNING
 (shown only while engaged), no soft disable and no no-entry. controlsd drops latActive on either.
 

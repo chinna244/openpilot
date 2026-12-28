@@ -410,7 +410,12 @@ toggled by the wheel's TJA button.
 A faulted camera also sends LANE_LINES 0, so LANE_LINES 0 with CAM_LANEINFO ERR_BIT or CAM_LKAS
 ERR_BIT_1 set is not the switch. Read as one, it put mici's standing "LKAS is off" over the
 camera fault's "LKAS Fault: Restart the car to engage" (route 55b9388c74f60c82/00000157, an AU
-CX-5 2022 faulted from power-on).
+CX-5 2022 faulted from power-on). The switch still shows on such a camera (iced over, glare): byte 0
+bits 0-1 (LINE_VISIBLE, LINE_NOT_VISIBLE) read 3 with lane keep on and 0 with it off (route
+00000087--da4952f1be; with the switch off, cruise or the camera's TJA coming on also reads 3), so ERR_BIT with
+both clear is read as off, and only a press of the LAS button (0x9e) turns it back on (`update_las_switch`). The EPS takes these bits from
+CRZ_CTRL byte 0: 0 in standby puts it in its off state, which only 1 or 2 leaves, never 3, so under
+our CRZ_CTRL a 3 goes out as 2 to the car, and under the race the panda's copy says 2 (`mazda_shadow_build`).
 
 **It pauses lateral, it does not disable it.** The first build (2026-09-25) disabled MADS. The
 panda then dropped its own lateral three heartbeats later (`mads_heartbeat_engaged_check`, fed
@@ -421,12 +426,12 @@ not. MADS stays enabled, the panda keeps lateral allowed, and `stockLkasOff` sit
 `GEARS_ALLOW_PAUSED_SILENT`, which blocks the paused state's silent resume while it holds. LKA
 back on clears it and the paused state resumes on its own, with no cruise cycle and no button. A
 request for lateral while LKA is off (MADS button, main-on, unified engagement) enters paused the
-same way and is refused aloud ("Lateral Disabled / LKAS is off"), so it starts when LKA does. A
+same way and is refused aloud ("LKAS is off / Turn on LKAS for MADS"), so it starts when LKA does. A
 disable in the same frame (the MADS button, main off, the brake under disengage-on-brake) wins
 over the pause, and so does a later one, because a paused MADS is still enabled.
 
-**Telling the driver.** mici shows a standing "Lateral Disabled / LKAS is off" alert (PERMANENT,
-`Priority.LOW`, silent) for as long as LKA is off. tizi has no alert: its border already shows
+**Telling the driver.** mici shows a standing "LKAS is off / Turn on LKAS for MADS" alert (PERMANENT,
+`Priority.LOW`, one chime) for as long as LKA is off. tizi has no alert: its border already shows
 lateral off. MADS publishes the hold as `selfdriveStateSP.zoompilot.madsLateralHeld` and
 `UIStateSP.update_status` reads it as MADS off, so the border (and mici's status dot) stays
 purple under cruise and blue without, not the override grey of a brake pause.
@@ -444,7 +449,7 @@ Carstate's `lkas_arming` is set on the edge and ends when the block reads clear 
 edge). Delivery alone would be a poor end, because the EPS rounds small requests to nothing on a
 straight road. Card publishes the flag as
 `CarStateZP.lkasArming`. While MADS is enabled it raises `stockLkasArming`, which on mici is
-"Lateral Disabled / Waiting for steering", and `madsLateralHeld` stays set until it clears. Lateral itself resumes at the edge, because the EPS only lifts the block with our frames
+"LKAS is on / Waiting for steering" (one chime, 3 s at least), and `madsLateralHeld` stays set until it clears. Lateral itself resumes at the edge, because the EPS only lifts the block with our frames
 reaching it. While openpilot was not steering, the block stayed up (0x04) until it did, or until
 the camera read LANE_LINES 2. Through the re-arm the 2022 EPS is in standby (TRACK_STATE) and the
 refusal alert stays silent. The older EPS reports LKAS_BLOCK at road speed as `steerFaultTemporary`,

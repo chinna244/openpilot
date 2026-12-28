@@ -891,3 +891,57 @@ class TestUnaskedTorque:
     for types in ([ET.PERMANENT], [ET.PERMANENT, ET.WARNING, ET.ENABLE]):
       alerts = zp.create_alerts(types, [None] * 6)
       assert max(alerts, key=lambda x: x.priority).alert_text_1 == "HOLD THE WHEEL"
+
+
+class TestFaultPausesMadsOnly:
+  """The angle EPS stops steering with MADS on: MADS pauses and cruise goes on (angle_fault_pauses). Route 00000087--da4952f1be
+  braked and lost cruise twice instead."""
+
+  @staticmethod
+  def run(*steps, toggle=True, control="angle", self_clearing=False):
+    """steps: (frames, upstream event or None, EPS feedback cause, MADS enabled). Per frame (pause, selfdrive's state)."""
+    from openpilot.selfdrive.selfdrived.state import StateMachine
+    car_events, sm, out = mazda_events(control), StateMachine(), []
+    names = {v: k for k, v in log.SelfdriveState.OpenpilotState.schema.enumerants.items()}
+    sm.state = log.SelfdriveState.OpenpilotState.enabled
+    for frames, event, cause, mads in steps:
+      for _ in range(frames):
+        cs_sp, events = car_state_sp(), Events()
+        cs_sp.zoompilot.angleEps.feedbackCause = cause
+        cs_sp.zoompilot.angleEps.faultSelfClearing = self_clearing
+        if event is not None:
+          events.add(event)
+        events_sp = car_events.update(structs.CarState(), events, cs_sp, toggle, mads)
+        sm.update(events)
+        out.append((events_sp.zp.has(EventNameZP.cameraLkasFault), names[int(sm.state)]))
+    return out
+
+  @pytest.mark.parametrize("event", [TEMP, TEMP_SILENT])
+  def test_cruise_goes_on_through_it(self, event):
+    out = self.run((100, None, "none", True), (1000, event, "noTelemetry", True))
+    assert out[:100] == [(False, "enabled")] * 100 and out[100:] == [(True, "enabled")] * 1000
+
+  def test_held_until_the_eps_is_ready(self):
+    # under 12 mph and through a stop carstate raises no fault while the EPS is still not ready
+    out = self.run((100, TEMP, "noTelemetry", True), (500, None, "noTelemetry", True), (300, None, "epsFault", True), (300, None, "none", True))
+    pauses = [p for p, _ in out]
+    assert all(pauses[:999]) and not any(pauses[999:]), "1 s after the EPS is ready"
+
+  def test_mads_off_ends_the_hold(self):
+    pauses = [p for p, _ in self.run((100, TEMP, "noTelemetry", True), (300, None, "noTelemetry", False), (50, None, "noTelemetry", True))]
+    assert all(pauses[:199]) and not any(pauses[199:])
+
+  def test_a_fault_that_outlives_mads_leaves_cruise_alone(self):
+    assert {s for _, s in self.run((600, TEMP, "noTelemetry", False))} == {"enabled"}
+
+  def test_not_ready_without_a_fault_is_no_pause(self):
+    # every stop
+    assert not any(p for p, _ in self.run((600, None, "epsFault", True)))
+
+  def test_a_self_clearing_fault_keeps_its_silent_banner(self):
+    assert self.run((300, TEMP, "callGap", True), self_clearing=True) == [(False, "enabled")] * 300
+
+  @pytest.mark.parametrize("kw", [{"toggle": False}, {"control": "torque"}])
+  def test_upstreams_disable_stands_elsewhere(self, kw):
+    out = self.run((400, TEMP, "noTelemetry", kw.get("toggle", True)), **kw)
+    assert not any(p for p, _ in out) and out[0][1] == "softDisabling" and out[-1][1] == "disabled"

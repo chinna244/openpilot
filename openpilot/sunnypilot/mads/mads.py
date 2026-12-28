@@ -32,6 +32,12 @@ IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 LATERAL_MISMATCH_WARN_FRAMES = 20
 LATERAL_MISMATCH_DISABLE_FRAMES = 200
 
+# fork: a hand holding the wheel, for the steering fault's alert only: Mazda steeringTorque for 0.1 s. Hands off reads 1 to 4 (99 % of
+# 492 s, routes 00000084 to 00000087); steeringPressed takes 15
+FAULT_HOLD_TORQUE = 6
+FAULT_HOLD_FRAMES = 10
+FAULT_TOLD_FRAMES = 50  # one pass of the sound
+
 
 class ModularAssistiveDrivingSystem:
   def __init__(self, selfdrive):
@@ -49,6 +55,12 @@ class ModularAssistiveDrivingSystem:
     # cameraLkasFault last frame, and whether the pause lateral sits in is the fault's
     self.camera_fault_prev = False
     self.camera_fault_paused = False
+    # fork: a temporary steering fault the driver has not answered yet, with the wheel or the brake
+    self.fault_unanswered = False
+    self.wheel_held_frames = 0
+    self.fault_told_frames = 0
+    self.temporary_fault_prev = False
+    self.permanent_fault_told = False
     self.steering_law_suspect = False
     self.selfdrive = selfdrive
     self.selfdrive.enabled_prev = False
@@ -123,7 +135,7 @@ class ModularAssistiveDrivingSystem:
     else:
       self.events.remove(EventName.wrongCarMode)
 
-  def update_stock_lkas(self) -> None:
+  def update_stock_lkas(self, CS: structs.CarState) -> None:
     # The car's own lane keep switched off (stockLkasOff) pauses lateral rather than disabling
     # it, cruise engaged or not: MADS stays enabled, so the panda keeps lateral allowed through
     # the MADS heartbeat, and switching it back on resumes through the paused state's silent
@@ -137,11 +149,32 @@ class ModularAssistiveDrivingSystem:
     # clears. The driver did not choose it, so its first frame is loud whenever MADS is on, a brake
     # pause included: the driver expects steering back on release.
     camera_fault = self.events_sp.zp.has(EventNameZP.cameraLkasFault)
-    if camera_fault and not self.camera_fault_prev and self.enabled:
+    # fork: a temporary fault of the angle EPS has its own alert (update_temporary_fault)
+    temporary = CS.steerFaultTemporary and self.CP.steerControlType == structs.CarParams.SteerControlType.angle
+    onset = camera_fault and not self.camera_fault_prev and not temporary
+    became_permanent = camera_fault and CS.steerFaultPermanent and not self.permanent_fault_told
+    if (onset or became_permanent) and self.enabled:
       self.events_sp.zp.add(EventNameZP.cameraLkasFaultOnset)
+    self.permanent_fault_told = camera_fault and (self.permanent_fault_told or CS.steerFaultPermanent)
+    self.update_temporary_fault(CS, camera_fault and self.enabled, temporary)
     self.camera_fault_prev = camera_fault
     if camera_fault and self.enabled and not self.events_sp.contains(ET.USER_DISABLE):
       self.transition_paused_state()
+
+  def update_temporary_fault(self, CS: structs.CarState, faulted: bool, temporary: bool) -> None:
+    """fork: the angle EPS stopped steering and cruise holds its speed through it (car_specific.angle_fault_pauses), so the alert goes on
+    until the driver holds the wheel or brakes. It is always heard first: a hand or a foot that was there already does not know yet."""
+    if faulted and not self.temporary_fault_prev and temporary:
+      self.fault_unanswered, self.fault_told_frames, self.wheel_held_frames = True, 0, 0
+    self.temporary_fault_prev = faulted and (self.temporary_fault_prev or temporary)
+    if self.fault_told_frames >= FAULT_TOLD_FRAMES:
+      self.wheel_held_frames = self.wheel_held_frames + 1 if abs(CS.steeringTorque) >= FAULT_HOLD_TORQUE else 0
+      if CS.steeringPressed or CS.brakePressed or self.wheel_held_frames >= FAULT_HOLD_FRAMES:
+        self.fault_unanswered = False
+    self.fault_told_frames += 1
+    self.fault_unanswered = self.fault_unanswered and faulted
+    if self.fault_unanswered:
+      self.events_sp.zp.add(EventNameZP.steerFaultSteerNow)
 
   def end_suspect_steering(self, CS: structs.CarState) -> None:
     """The angle EPS suspects its own steering law and goes on steering (Mazda, angleEpsLawSuspectRestart: for the rest of the drive).
@@ -266,7 +299,7 @@ class ModularAssistiveDrivingSystem:
         self.events_sp.zp.add(EventNameZP.silentPedalPressed)
 
     self.end_suspect_steering(CS)
-    self.update_stock_lkas()
+    self.update_stock_lkas(CS)
 
     if self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused:

@@ -193,14 +193,18 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     # Mazda: invalidLkasSetting is swapped for this when MADS is on (CarSpecificEventsSP); MADS
     # holds lateral paused on it (mads.py). mici gets a standing alert, tizi only its border.
     ET.NO_ENTRY: Alert(
-      "Lateral Disabled",
       "LKAS is off",
+      "Turn on LKAS for MADS",
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.refuse, 3.),
-    **({ET.PERMANENT: NormalPermanentAlert("Lateral Disabled", "LKAS is off", priority=Priority.LOW)} if IS_MICI else {}),
+    **({ET.PERMANENT: Alert(
+      "LKAS is off",
+      "Turn on LKAS for MADS",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)} if IS_MICI else {}),
   },
 
-  # Mazda: steerUnavailable (the EPS's LKAS_FAULT) is swapped for this when MADS is on
+  # Mazda: steerUnavailable (the EPS's LKAS_FAULT) and the angle EPS's steerTempUnavailable are swapped for this when MADS is on
   # (CarSpecificEventsSP); MADS holds lateral paused on it and cruise stays engaged.
   EventNameZP.cameraLkasFault: {
     ET.NO_ENTRY: Alert(
@@ -221,6 +225,16 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, 3.),
   },
 
+  # fork: the same for a temporary fault of the angle EPS, for as long as the driver has neither taken the wheel nor braked
+  # (mads.py). No least time: it stops as they do.
+  EventNameZP.steerFaultSteerNow: {
+    ET.PERMANENT: Alert(
+      "Steering Paused: Steer Now",
+      "Steering fault",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, .1),
+  },
+
   # The camera cleared and MADS resumed lateral from the pause the fault put it in.
   EventNameZP.cameraLkasResumed: {
     ET.PERMANENT: Alert(
@@ -232,7 +246,20 @@ EVENTS_ZP: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   # LKA back on with lateral resuming, the EPS not delivering yet: still disabled to the driver.
   EventNameZP.stockLkasArming: {
-    ET.PERMANENT: NormalPermanentAlert("Lateral Disabled", "Waiting for steering", priority=Priority.LOW),
+    ET.PERMANENT: Alert(
+      "LKAS is on",
+      "Waiting for steering",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 3.),
+  } if IS_MICI else {},
+
+  # LKA back on with MADS off: nothing is going to steer, but the press is answered.
+  EventNameZP.stockLkasOn: {
+    ET.PERMANENT: Alert(
+      "LKAS is on",
+      "MADS is off",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 3.),
   } if IS_MICI else {},
 
   # Sound-only mirrors of the longitudinal selfdrive transitions while a declared MADS
@@ -550,6 +577,9 @@ for _event in (EventNameZP.stockEcuReady, EventNameZP.stockEcuHandedBack, EventN
                EventNameZP.radarFaultCruiseLost):
   EVENTS_ZP[_event][ET.PERMANENT].sound_once = True
 EVENTS_ZP[EventNameZP.stopSignHold][ET.WARNING].sound_once = True
+if IS_MICI:
+  for _event in (EventNameZP.stockLkasOff, EventNameZP.stockLkasArming, EventNameZP.stockLkasOn):
+    EVENTS_ZP[_event][ET.PERMANENT].sound_once = True
 
 
 class EventsZP(EventsBase):
