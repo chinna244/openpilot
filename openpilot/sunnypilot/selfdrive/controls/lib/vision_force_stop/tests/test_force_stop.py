@@ -1,5 +1,6 @@
 from dataclasses import replace
 import math
+import random
 import unittest
 
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import ForceStop, StopFrame, vehicle_tune
@@ -638,6 +639,219 @@ class ForceStopTests(unittest.TestCase):
       if plan.forcing:
         self.assertTrue(plan.should_stop or plan.obstacle_m is not None)
     self.assertTrue(plan.should_stop)
+
+  # --- fork: the stop's aim and the decel it needs (study 2026-12-28, ~/scratch/r8c) ---
+  def _drive(self, sign, line=None, v=9., seen_at=24., steps=400, line_from=11., vision_until=6., jerk=99., **changes):
+    """closed loop on stop_accel alone: the camera's final place, the front bumper's; the car follows after 0.5 s"""
+    x, a, ask, queue, plans = 0., 0., 0., [0.] * 9, []
+    for tick in range(steps):
+      ahead = sign - x
+      vision = vision_until < ahead < seen_at
+      plan = self.owner.step(frame(tick, speed_mps=v, horizon_m=45., standstill=v < .01, sign=vision,
+                                   vision_distance_m=ahead + 2. if vision else None, acceleration_mps2=a, actuator_delay_s=.5,
+                                   line_m=line - x if line is not None and line - x < line_from else None, **changes), self.tune)
+      plans.append(plan)
+      if v < .01:
+        break
+      ask = max(plan.stop_accel, ask - jerk * .05) if plan.stop_accel is not None else 0.
+      queue.append(ask)
+      a = queue.pop(0)
+      if v < .3 and plan.should_stop:
+        a = min(a, -1.)
+      v = max(0., v + a * .05)
+      x += v * .05
+    return x + 1.9, plans
+
+  def test_stop_ends_before_the_line_wherever_it_is(self):
+    for sign, line in ((40., 40.), (40., 41.), (40., 44.), (40., 38.5)):
+      with self.subTest(line=line):
+        self.setUp()
+        bumper, plans = self._drive(sign, line, seen_at=30.)
+        self.assertTrue(plans[-1].forcing)
+        self.assertGreaterEqual(line - bumper, -.1)
+        self.assertLess(line - bumper, 1.5 if line < 42. else 5.)
+
+  def test_the_line_is_kept_once_it_is_no_longer_told(self):
+    self.owner.forcing = True
+    aim = self.owner._sign_aim(frame(0, vision_distance_m=12., line_m=11.), 0.)
+    self.assertAlmostEqual(aim, 11. - 1.9 + .8)
+    for tick in range(1, 11):
+      aim = self.owner._sign_aim(frame(tick), .5)
+    self.assertAlmostEqual(aim, 6. - 1.9 + .8)
+
+  def test_it_stands_still_at_a_line_well_before_the_sign(self):
+    # the old distance still has 7 m to go there: its ceiling alone does not ask for the stop
+    bumper, plans = self._drive(40., 37., seen_at=30.)
+    self.assertLess(len(plans), 400)
+    self.assertTrue(plans[-2].should_stop)
+    self.assertGreater(plans[-2].speed_ceiling_mps, .5)
+    self.assertLess(abs(37. - bumper), 1.5)
+
+  def test_without_a_line_the_bumper_ends_level_with_the_sign(self):
+    bumper, plans = self._drive(40., None, seen_at=30.)
+    self.assertTrue(plans[-1].sign_hold)
+    self.assertLess(abs(40. - bumper), 1.)
+
+  def test_stop_accel_is_bounded_and_soft_at_the_end(self):
+    for seen_at in (30., 24., 21.5):  # the last two too late to stop in time
+      self.setUp()
+      _, plans = self._drive(40., 40., v=10., seen_at=seen_at)
+      asked = [p.stop_accel for p in plans if p.stop_accel is not None]
+      self.assertTrue(asked)
+      self.assertGreaterEqual(min(asked), -3.)
+      self.assertLessEqual(max(asked), 0.)
+
+  def test_no_stop_accel_without_a_forced_stop_or_a_camera_range(self):
+    for tick in range(30):
+      self.assertIsNone(self.owner.step(frame(tick, horizon_m=95., sign=False, line_m=9.), self.tune).stop_accel)
+    self.setUp()
+    for tick in range(30):
+      plan = self.owner.step(frame(tick, horizon_m=40., sign=True), self.tune)
+    self.assertTrue(plan.forcing)
+    self.assertIsNone(plan.stop_accel)
+
+  def test_gas_ends_the_needed_decel_at_once(self):
+    for tick in range(20):
+      plan = self.owner.step(frame(tick, horizon_m=45., sign=True, vision_distance_m=30. - tick * .5, actuator_delay_s=.5), self.tune)
+    self.assertIsNotNone(plan.stop_accel)
+    plan = self.owner.step(frame(20, horizon_m=45., sign=True, vision_distance_m=20., actuator_delay_s=.5, pedal_override=True), self.tune)
+    self.assertIsNone(plan.stop_accel)
+
+  def test_only_the_sign_a_stop_is_forced_for_is_kept(self):
+    # not forced: the newest one counts, and it is forgotten once unseen
+    self.owner.sign_evidence_ns = 1
+    self.owner._sign_aim(frame(0, vision_distance_m=12., line_m=11.), 0.)
+    self.assertAlmostEqual(self.owner._sign_aim(frame(1, vision_distance_m=42.), 0.), 42. - 2. + .8)
+    self.assertIsNone(self.owner.line_ahead)
+    self.owner.sign_evidence_ns = 0
+    self.assertIsNone(self.owner._sign_aim(frame(2), .5))
+    # forced: the next one waits until it is behind, and does not get its line
+    self.owner.forcing = True
+    aim = self.owner._sign_aim(frame(0, vision_distance_m=9.5, line_m=9.), 0.)
+    for tick in range(1, 34):
+      left = self.owner._sign_aim(frame(tick, vision_distance_m=42. - tick * .5, line_m=9. - tick * .5), .5)
+      self.assertAlmostEqual(left, aim - tick * .5)
+    for tick in range(34, 40):
+      aim = self.owner._sign_aim(frame(tick, vision_distance_m=42. - tick * .5, line_m=9. - tick * .5), .5)
+    self.assertAlmostEqual(aim, 42. - 39 * .5 - 2. + .8)
+
+  def test_a_sign_passed_without_a_stop_is_not_braked_for_at_the_next(self):
+    for v, first, second in ((7., 30., 53.), (6., 25., 48.), (9., 20., 44.)):
+      self.setUp()
+      x = 0.
+      for tick in range(300):
+        ahead = first - x if first - x > 6. else second - x
+        slowing = second - x < 28.  # the model slows for the second only
+        plan = self.owner.step(frame(tick, speed_mps=v, horizon_m=45. if slowing else 95., light=False, sign=6. < ahead < 30.,
+                                     vision_distance_m=ahead + 2. if 6. < ahead < 30. else None, acceleration_mps2=0., actuator_delay_s=.5), self.tune)
+        if plan.stop_accel is not None:
+          self.assertLess(abs(plan.stop_aim_m - (second - x)), 3.)
+        x += v * .05
+        if x > second - 8.:
+          break
+
+  def test_a_next_sign_in_view_does_not_release_the_stop(self):
+    for tick in range(20):
+      plan = self.owner.step(frame(tick, speed_mps=6., horizon_m=45., sign=True, vision_distance_m=12. - tick * .3, actuator_delay_s=.5), self.tune)
+    before = plan.stop_accel
+    self.assertLess(before, -1.)
+    for tick in range(20, 26):
+      plan = self.owner.step(frame(tick, speed_mps=5., horizon_m=45., sign=True, vision_distance_m=44., actuator_delay_s=.5), self.tune)
+      self.assertTrue(plan.forcing)
+      self.assertLess(plan.stop_aim_m, 6.)
+      self.assertLessEqual(plan.stop_accel, -1.)
+
+  def test_never_less_braking_than_without_it(self):
+    """whatever is seen: the forced stop, its ceiling, obstacle and distance are the same, only the needed decel comes on top"""
+    rng = random.Random(5)
+    for _ in range(120):
+      self.setUp()
+      plain = ForceStop()
+      plain._sign_aim = lambda *args: None
+      x, v, sign = 0., rng.uniform(2., 12.), rng.uniform(10., 40.)
+      for tick in range(200):
+        seen = 5. < sign - x < 32. and rng.random() < .8
+        f = frame(tick, speed_mps=v, horizon_m=rng.choice((20., 45., 60.)), light=False, sign=seen, standstill=v < .01,
+                  vision_distance_m=max(0., sign - x + rng.uniform(-6., 6.)) if seen else None,
+                  line_m=sign - x + rng.uniform(-9., 12.) if rng.random() < .5 else None,
+                  acceleration_mps2=rng.uniform(-3., 1.), actuator_delay_s=.5, pedal_override=rng.random() < .005)
+        a, b = self.owner.step(f, self.tune), plain.step(f, self.tune)
+        self.assertEqual(replace(a, stop_accel=None, stop_aim_m=None, should_stop=False), replace(b, should_stop=False))
+        self.assertTrue(a.should_stop or not b.should_stop)
+        self.assertIsNone(b.stop_accel)
+        self.assertTrue(a.stop_accel is None or (a.forcing and -3. <= a.stop_accel <= 0.))
+        v = max(0., v + rng.uniform(-.15, .05))
+        x += v * .05
+
+  def test_it_starts_only_when_a_firm_stop_is_needed(self):
+    first = next(p for p in self._drive(40., None, v=4., seen_at=36.)[1] if p.stop_accel is not None)
+    self.assertLess(first.stop_aim_m, 13.)
+
+  def test_a_bad_acceleration_or_delay_does_not_brake(self):
+    clean, asked = ForceStop(), 0
+    for tick in range(40):
+      bad = tick % 3 == 0 and tick > 12
+      f = frame(tick, speed_mps=6., horizon_m=45., light=False, sign=True, vision_distance_m=26. - tick * .3, acceleration_mps2=0., actuator_delay_s=.5)
+      want = clean.step(f, self.tune).stop_accel
+      got = self.owner.step(replace(f, acceleration_mps2=math.nan, actuator_delay_s=math.nan) if bad else f, self.tune).stop_accel
+      if want is not None and got is not None:
+        asked += 1
+        self.assertGreaterEqual(got, want - 1e-6)
+    self.assertGreater(asked, 5)
+
+  def test_a_sign_no_longer_seen_where_it_should_be_gives_way_to_the_one_seen(self):
+    self.owner.forcing = True
+    self.owner._sign_aim(frame(0, vision_distance_m=20.), 0.)
+    self.owner._sign_aim(frame(1, vision_distance_m=45., vision_source_ns=1), 0.)
+    for _ in range(5):  # the same sample
+      self.owner._sign_aim(frame(1, vision_distance_m=45., vision_source_ns=1), 0.)
+    self.assertAlmostEqual(self.owner.sign_ahead, 18.)
+    self.owner._sign_aim(frame(2, vision_distance_m=45., vision_source_ns=2), 0.)
+    self.assertAlmostEqual(self.owner.sign_ahead, 43.)
+    self.owner._sign_aim(frame(3, vision_distance_m=9., vision_source_ns=3), 0.)  # near: it leaves the picture itself
+    for k in range(4, 12):
+      self.owner._sign_aim(frame(k, vision_distance_m=45., vision_source_ns=k), 0.)
+    self.assertAlmostEqual(self.owner.sign_ahead, 7.)
+
+  def test_a_sign_seen_too_late_never_ends_in_the_junction(self):
+    """whenever it is seen: a stop asked for ends about 6 m past the aim at most, brake delay and ramp included"""
+    asked = 0
+    for v in range(4, 14):
+      for seen_at in range(7, 31):
+        self.setUp()
+        bumper, plans = self._drive(40., None, v=float(v), seen_at=float(seen_at), jerk=4.)
+        if any(p.stop_accel is not None for p in plans):
+          asked += 1
+          self.assertLess(bumper - 40., 7.5, (v, seen_at))
+    self.assertGreater(asked, 100)
+
+  def test_fuzz_the_nearest_sign_is_stopped_for(self):
+    """two signs, lines, noise and drop-outs: while forced for the first, the aim never leaves it for the second"""
+    rng = random.Random(3)
+    for _ in range(150):
+      self.setUp()
+      first, gap, v = rng.uniform(15., 35.), rng.uniform(17., 60.), rng.uniform(3., 9.)
+      lines = [rng.choice((None, rng.uniform(-3., 6.))) for _ in range(2)]
+      x = 0.
+      for tick in range(400):
+        ahead = [first - x, first + gap - x]
+        seen = [a for a in ahead if 6. < a < 30.]
+        vision = rng.choice(seen) + rng.uniform(-1., 1.) if seen and rng.random() < .8 else None
+        near = next((k for k in (0, 1) if ahead[k] > -9.), None)
+        line = None if near is None or lines[near] is None or ahead[near] + lines[near] > 11. else ahead[near] + lines[near]
+        plan = self.owner.step(frame(tick, speed_mps=v, horizon_m=45., light=False, sign=vision is not None,
+                                     vision_distance_m=None if vision is None else vision + 2., vision_source_ns=tick + 1 if vision else 0,
+                                     line_m=line if rng.random() < .9 else None, acceleration_mps2=0., actuator_delay_s=.5), self.tune)
+        if plan.stop_accel is not None:
+          self.assertGreaterEqual(plan.stop_accel, -3.)
+        # (a first reading of the far sign alone is that sign's: only once the near one was ranged)
+        if plan.stop_accel is not None and abs(self.owner.sign_ahead - ahead[0]) < 2. and ahead[0] > -8.:
+          self.assertLess(plan.stop_aim_m, max(ahead[0] + 8., 0.) + 1.)
+        if self.owner.line_ahead is not None:
+          self.assertLessEqual(abs(self.owner.line_ahead - self.owner.sign_ahead - 1.5), 6.5 + 1e-6)
+        x += v * .05
+        if x > first + gap + 12.:
+          break
 
 
 if __name__ == '__main__':

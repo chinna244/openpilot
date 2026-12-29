@@ -575,7 +575,14 @@ struct CustomReserved12 @0x9ccdc8676701b412 {
   }
 }
 
+# the painted line at a STOP sign, from the road camera (sunnypilot/selfdrive/controls/lib/vision_force_stop/stop_lined.py,
+# 10 Hz), for Vision Force Stop's aim. The service is customReserved13.
 struct CustomReserved13 @0xcd96dafb67a082d0 {
+  measuredMonoTime @0 :UInt64;  # ns, monotonic: the distances are the camera's then
+  lineFound @1 :Bool;
+  lineDistance @2 :Float32;     # m ahead of the camera, below 0 once passed
+  signTracked @3 :Bool;
+  signDistance @4 :Float32;     # m, the sign itself
 }
 
 struct CustomReserved14 @0xb057204d7deadf3f {

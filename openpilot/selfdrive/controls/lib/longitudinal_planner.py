@@ -78,6 +78,7 @@ FOLLOW_COAST_EXIT_JERK = 2.0  # m/s^3, out of it when a check fails
 FOLLOW_COAST_HARD_LEAD_A = -1.0  # m/s^2: a lead braking this hard ends the hold at once
 FOLLOW_COAST_HARD_T = 1.0  # s: closer than this ends the hold at once
 FOLLOW_COAST_HARD_A = -1.0  # m/s^2: the MPC asking this much (a cut-in) ends the hold at once
+FORCE_STOP_JERK = 4.0  # m/s^3, how fast the decel a STOP sign's distance needs comes in
 FORCE_STOP_STOPPING_V = 0.3  # m/s: under it Vision Force Stop asks Mazda for the stopping state
 # Vision Force Stop's RES launch from a stop-sign hold (StarPilot b45cc3a678, capped: its uncapped +2.0 ran to 7.3 mph into
 # the junction on StarPilot route 10). Route 23 t=287: RES released the hold but the model's own stop kept the car braking.
@@ -111,6 +112,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.pre_turn = PreTurnPlanner()
     self.pre_turn_error_logged = False
     self.pre_turn_logged = (None, False)  # (state, braking) last logged
+    self.a_force_stop = None  # Vision Force Stop's needed decel, as asked last frame
     self.card_stop_slow = CardStopSlow()
     self.card_stop_slow_logged = False  # braking for a card stop sign, last logged
     self.turn_launch = TurnLaunch(dt)
@@ -369,9 +371,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     force_should_stop = self.force_stop_plan.should_stop and (self.CP.brand != 'mazda' or v_ego < FORCE_STOP_STOPPING_V)
     self.output_should_stop = force_should_stop or any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
-    # the caps (pre-turn slowdown, card stop slowdown, a bend that needs firm braking): each only ever lowers the plan
+    # the caps (pre-turn slowdown, card stop slowdown, a bend that needs firm braking, a STOP sign's distance): each only ever lowers the plan
     a_curve = self.update_curve_cap(reset_state, prev_output_a_target)
-    caps = [c for c in (self.update_pre_turn(sm), self.update_card_stop_slow(sm), a_curve) if c is not None]
+    caps = [c for c in (self.update_pre_turn(sm), self.update_card_stop_slow(sm), a_curve,
+                      self.update_force_stop_accel(v_ego, prev_output_a_target)) if c is not None]
     a_cap = min(caps) if caps else None
     if a_cap is not None:
       self.output_a_target = np.clip(min(self.output_a_target, a_cap), ACCEL_MIN, ACCEL_MAX)
@@ -449,6 +452,21 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         cloudlog.exception("pre_turn: disabled after an error")
       self.pre_turn = None
       return None
+
+  def update_force_stop_accel(self, v_ego, a_prev):
+    """the accel that stops the car at a confirmed STOP sign's aim (StopPlan.stop_accel), or None: the MPC and the speed ceiling
+    ease the brake off over the last metres and roll past it. Only ever lowers the plan. In and out within FORCE_STOP_JERK; at
+    once when the forced stop itself ends (gas, brake, disengaged)"""
+    a_stop = self.force_stop_plan.stop_accel
+    step = FORCE_STOP_JERK * self.dt
+    if not self.force_stop_plan.forcing or not self.CP.openpilotLongitudinalControl or v_ego < FORCE_STOP_STOPPING_V:
+      self.a_force_stop = None
+    elif a_stop is not None:
+      last = self.a_force_stop
+      self.a_force_stop = max(a_stop, a_prev - step) if last is None else float(np.clip(a_stop, last - step, last + step))
+    elif self.a_force_stop is not None:
+      self.a_force_stop = self.a_force_stop + step if self.a_force_stop + step < 0. else None
+    return self.a_force_stop
 
   def update_card_stop_slow(self, sm):
     """the card stop slowdown's accel cap (card_stop_slow.py), or None; only ever lowers the plan. On openpilot long with Vision

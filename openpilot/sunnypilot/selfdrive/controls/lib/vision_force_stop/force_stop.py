@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import math
 
 from openpilot.common.realtime import DT_MDL
-from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_confirm import CONTROL_STOP_MAX_AGE_NS
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_confirm import CONTROL_STOP_MAX_AGE_NS, STOP_RANGE_OFFSET_M
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_line import NEXT_SIGN_M, SIGN_BEHIND_M, belongs
 
 STOP_RESERVE_M = .5
 DISTANCE_TARGET_MIN_ACCEL = -3.5
@@ -19,6 +20,23 @@ def distance_target(speed, acceleration, distance, delay):
   remaining = distance - speed * delay - .5 * max(acceleration, 0.) * delay**2 - STOP_RESERVE_M
   future_speed = speed + max(acceleration, 0.) * delay
   return max(DISTANCE_TARGET_MIN_ACCEL, -future_speed**2 / (2 * max(remaining, .01)))
+
+# fork: where a STOP sign's stop ends. Study 2026-12-28 (~/scratch/r8c, real planner in the loop, 35 engaged stops at painted lines):
+# the plan eased the brake off over the last metres whatever it aimed at (29 of 35 past the line, median 1.4 m; an aim moved by
+# 4 m moved the stop by 0.1 m). The decel the distance needs is now asked for (stop_accel), and the aim is the painted line, else the bumper level
+# with the sign.
+BUMPER_M = 1.9  # m, the front bumper ahead of the camera
+LINE_MAX_AGE_NS = 400_000_000
+LINE_WAIT_M = 8.0  # m to the sign: nearer than this without a line, there is none to be seen
+STOP_MAX_DECEL = 3.0
+STOP_SHORT_M = 0.3  # m, what the stop ends short of its aim with the declared actuator delay (same replay)
+STOP_SOFT_DECEL = 1.0  # m/s^2 over the speed in m/s: the last metre per second ends without a jolt
+STOP_NEAR_M = 1.5  # this near the aim the car is to stand still
+STOP_START_DECEL = 1.0  # needed before it starts: no crawl from far out
+NEXT_SIGN_SAMPLES = 2
+STOP_JERK = 4.0  # m/s^3, how fast the planner lets it in (longitudinal_planner.FORCE_STOP_JERK)
+STOP_PAST_MAX_M = 6.0  # a sign seen so late that even STOP_MAX_DECEL ends farther past the aim: the plan as it was, no hard brake
+# through the junction
 
 STANDSTILL_HOLD_NS = 2_000_000_000
 STANDSTILL_CLEAR_NS = 750_000_000
@@ -98,6 +116,7 @@ class StopFrame:
   acceleration_mps2: float | None = None
   actuator_delay_s: float | None = None
   vision_source_ns: int = 0
+  line_m: float | None = None  # the painted line ahead of the camera now (stop_lined), below 0 once passed
   card_m: float | None = None  # distance to the card stop-sign node ahead (5-80 m), else None
 
 
@@ -120,6 +139,9 @@ class StopPlan:
   # while resume_override was opened by RES at a stop-sign hold (not an unclassified one): that RES's window end, which
   # names it, so the planner's RES launch runs once per press; 0 otherwise
   sign_resume_ns: int = 0
+  # fork: the accel that stops the car at a STOP sign's aim, while forcing
+  stop_accel: float | None = None
+  stop_aim_m: float | None = None  # what it stops the car in
 
 
 class ForceStop:
@@ -151,6 +173,10 @@ class ForceStop:
     self.distance_cap = 0.0
     self.queue_sign_ns = 0
     self.queue_line = None
+    self.sign_ahead = None  # m from the camera to the sign by its newest camera range, dead-reckoned
+    self.line_ahead = None  # m to its painted line
+    self.next_samples = self.next_sample_ns = 0  # camera samples in a row of a sign beyond the one a stop is forced for
+    self.stop_accel_on = False  # asking for the decel this sign needs
     self._clear_sign_estimate()
 
   def _clear_sign_estimate(self):
@@ -183,6 +209,54 @@ class ForceStop:
       self.sign_evidence_ns = now
     estimates = [value for value in (self.dash_distance, self.vision_distance) if value is not None]
     return sum(estimates) / len(estimates) if estimates else None
+
+  def _sign_aim(self, frame: StopFrame, travel: float) -> float | None:
+    """the distance the car stops in for the bumper to end at the painted line, else level with the sign (which is only known
+    once the car is too near for a line to still show up: until then the camera level with it); below 0 past it, None without
+    a camera range. A line counts only close to its sign"""
+    if self.sign_ahead is not None:
+      self.sign_ahead -= travel
+    if self.line_ahead is not None:
+      self.line_ahead -= travel
+    # let go once behind; before a stop is forced for it also once unseen, as the estimate above
+    if self.sign_ahead is not None and (self.sign_ahead < -SIGN_BEHIND_M or not (self.forcing or self.sign_evidence_ns)):
+      self.sign_ahead = self.line_ahead = None
+      self.stop_accel_on = False
+    if frame.vision_distance_m is not None and math.isfinite(frame.vision_distance_m):
+      ahead = frame.vision_distance_m - STOP_RANGE_OFFSET_M
+      # the sign a stop is forced for is the one just seen then; from there on a farther one is the next sign, unless this one is
+      # still far enough to be in the picture and NEXT_SIGN_SAMPLES in a row show the farther one alone
+      nearest = self.sign_ahead is None or not self.forcing or ahead - self.sign_ahead <= NEXT_SIGN_M
+      if nearest:
+        self.next_samples = 0
+      elif frame.vision_source_ns == 0 or frame.vision_source_ns != self.next_sample_ns:
+        self.next_samples, self.next_sample_ns = self.next_samples + 1, frame.vision_source_ns
+      if nearest or (self.next_samples >= NEXT_SIGN_SAMPLES and self.sign_ahead > LINE_WAIT_M):
+        self.sign_ahead, self.next_samples = ahead, 0
+    if frame.line_m is not None and math.isfinite(frame.line_m):
+      self.line_ahead = frame.line_m
+    if self.sign_ahead is None or (self.line_ahead is not None and not belongs(self.line_ahead - self.sign_ahead)):
+      self.line_ahead = None
+    if self.sign_ahead is None:
+      return None
+    if self.line_ahead is not None:
+      end = self.line_ahead - BUMPER_M
+    else:
+      end = self.sign_ahead - (0. if self.sign_ahead > LINE_WAIT_M else BUMPER_M)
+    return end + STOP_RESERVE_M + STOP_SHORT_M  # distance_target keeps STOP_RESERVE_M
+
+  def _needed_accel(self, frame: StopFrame, aim: float) -> float | None:
+    """the accel that stops the car in `aim` m, on top of the ceiling and the MPC obstacle, which stay as they are: only ever
+    more braking than without it. None until a firm stop needs it, and for a sign seen too late to stop near it"""
+    speed = frame.speed_mps
+    acceleration, delay = (x if x is not None and math.isfinite(x) else 0. for x in (frame.acceleration_mps2, frame.actuator_delay_s))
+    delay = min(max(delay, 0.) + DT_MDL, 2.)
+    accel = distance_target(speed, acceleration, max(0., aim), delay)
+    if not self.stop_accel_on:
+      ramp = max(0., STOP_MAX_DECEL + min(acceleration, 0.)) / STOP_JERK
+      past = speed * (delay + ramp / 2) + speed**2 / (2 * STOP_MAX_DECEL) - aim
+      self.stop_accel_on = accel <= -STOP_START_DECEL and past <= STOP_PAST_MAX_M
+    return max(-STOP_MAX_DECEL, -STOP_SOFT_DECEL - speed, accel) if self.stop_accel_on else None
 
   def _queue_step(self, frame: StopFrame, now: int, travel: float, lead_blocked: bool):
     if frame.sign and lead_blocked:
@@ -224,6 +298,7 @@ class ForceStop:
     available = frame.perception_available
     sign_estimate = self._sign_estimate(frame, now, max(0.0, speed) * dt)
     lead = (frame.lead_present and frame.lead_distance_m < tune.lead_veto_m and frame.lead_speed_mps < speed + 2)
+    sign_aim = self._sign_aim(frame, max(0.0, speed) * dt)
     self._queue_step(frame, now, max(0.0, speed) * dt, lead or frame.tracking_lead)
     if available and (frame.light or frame.raw_model_stopped) or frame.sign or self.queue_line is not None:
       if not frame.standstill:
@@ -367,7 +442,7 @@ class ForceStop:
     overridden = now < self.override_until_ns
     offset = max(-20, min(20, offset_ft)) * .3048
     approach = 0.0
-    ceiling = None
+    ceiling = stop_accel = None
     if force and not overridden:
       if sign_path and not permitted:
         self.ranged_stop = True
@@ -398,6 +473,8 @@ class ForceStop:
           self.distance = min(self.distance, max(0., current_range))
         if self.ranged_stop:  # StarPilot: a lead-retained stop never runs past the model's own stop distance
           self.distance = min(self.distance, terminal_distance)
+        if sign_aim is not None and self.sign_confirmed and self.queue_line is None:
+          stop_accel = self._needed_accel(frame, sign_aim)
         effective = self.distance + offset + tune.distance_bias_m
         decel = SIGN_APPROACH_DECEL if frame.sign else MODEL_APPROACH_DECEL
         ceiling = math.sqrt(2 * decel * max(0, effective - tune.handoff_m))
@@ -406,6 +483,7 @@ class ForceStop:
       self.entry_speed = None
       self.sign_confirmed = False
       self.ranged_stop = False
+      self.stop_accel_on = False
       self._clear_standstill()
       self.distance = self.distance_cap = horizon if available else 0.0
       if frame.light and permitted and not curved and not overridden:
@@ -420,9 +498,11 @@ class ForceStop:
     # The offset moves the handoff with the ceiling; otherwise a positive offset creeps with no stop target.
     obstacle = (stop_length * .93 + offset + tune.distance_bias_m
                 if stop_length > 0 and stop_length + offset > tune.handoff_m else None)
-    return StopPlan(now, ceiling, obstacle, self.forcing, bool(self.forcing and ceiling is not None and ceiling <= .5),
+    at_aim = stop_accel is not None and sign_aim is not None and sign_aim < STOP_NEAR_M
+    return StopPlan(now, ceiling, obstacle, self.forcing, bool(self.forcing and ceiling is not None and (ceiling <= .5 or at_aim)),
                     self.distance if self.forcing else 0.0, approach,
                     tune.jerk_scale if self.forcing or approach > 0 else 1.0, bool(held and self.forcing and not overridden),
                     resume_override=now < self.resume_until_ns,
                     sign_resume_ns=self.resume_until_ns if now < self.resume_until_ns and self.resume_sign else 0,
+                    stop_accel=stop_accel, stop_aim_m=sign_aim if stop_accel is not None else None,
                     sign_hold=bool(held and self.forcing and not overridden and self.standstill_reason == 'sign'))

@@ -110,6 +110,7 @@ _services: dict[str, tuple] = {
   "customReservedRawData0": (True, 0.),
   "customReserved11": (True, 5., 5),  # the speed-limit sign the road camera reads, from speed_limit_vision
   "customReserved12": (True, 10., 10),  # the pre-turn map (road matched + junctions ahead), from mapd_manager turn_map
+  "customReserved13": (True, 10., 10),  # the painted line at a STOP sign, from stop_lined
   "customReserved18": (True, 1., 1),  # the Jetson's USB GPS fix, published by modeld from JetLink telemetry
   "customReserved19": (True, 4., 1),  # liveTorqueParametersSP, published by torqued_ext
 }

@@ -3,6 +3,7 @@ once per 0.2 s fix."""
 import itertools
 import os
 import math
+import random
 from types import SimpleNamespace
 
 from openpilot.cereal import messaging
@@ -20,9 +21,9 @@ class SM(dict):
 
 
 def drive(v0=26 * MPH, node_m=150., secs=25., plan=0., fix_every=2, card=None, gas_at=None, brake_at=None, active=None,
-          enabled=True, follow=True, fix_lead_ns=0):
+          enabled=True, follow=True, fix_lead_ns=0, model=1.):
   """closed loop: v' = min(plan, cap). card(i, d) -> (matched, distance or -1) or None for no new fix; returns rows
-  (i, d, v, cap)"""
+  (i, d, v, cap). model(t, d) or a number: the model's 10 s path over the speed held (1: it does not slow)"""
   cs = C.CardStopSlow()
   sm = SM()
   v, x, rows = v0, 0., []
@@ -41,6 +42,8 @@ def drive(v0=26 * MPH, node_m=150., secs=25., plan=0., fix_every=2, card=None, g
       sm.logMonoTime['customReserved12'] = now
     sm['carState'] = SimpleNamespace(vEgo=v)
     t = i * DT_MDL
+    path = (model(t, d) if callable(model) else model) * 10. * v
+    sm['modelV2'] = SimpleNamespace(position=SimpleNamespace(x=[path * k / 32 for k in range(33)]))
     act = True if active is None else active(t)
     p = plan(t) if callable(plan) else plan
     cap = cs.update(sm, p, enabled=enabled, active=act, gas=gas_at is not None and gas_at[0] <= t < gas_at[1],
@@ -87,6 +90,45 @@ def test_speed_gate():
   assert all(r[3] is None or r[3] >= 0. for r in rows)  # never brakes
   rows = drive(v0=32 * MPH)
   assert first_brake_m(rows) is not None
+
+
+def test_over_the_gate_it_slows_only_with_the_model():
+  for v0 in (33.5, 36, 39.5):
+    assert first_brake_m(drive(v0=v0 * MPH)) is None  # the model holds its speed: a wrong sign (route 86)
+    assert first_brake_m(drive(v0=v0 * MPH, model=.81)) is None
+    rows = drive(v0=v0 * MPH, model=lambda t, d: .65 if d < 120. else .95)  # route 8c: slowing from about 120 m
+    assert 60. < first_brake_m(rows) < 121.
+    # at A_MAX from 115 m (0.5 s of ramp-in): under 36 mph the target, from 39.5 mph about 22 mph
+    assert v_at(rows, C.TARGET_M) <= max(C.V_TARGET, math.sqrt(max((v0 * MPH) ** 2 - 2 * C.A_MAX * 75., 0.))) + 1.5 * MPH
+    assert min(r[3] for r in rows if r[3] is not None) >= -C.A_MAX - 1e-6
+  assert first_brake_m(drive(v0=40.5 * MPH, model=.5)) is None
+
+
+def test_over_the_gate_gas_brake_or_disengage_end_the_wait():
+  def slows(t, d):
+    return .6 if t > 3. else 1.
+
+  assert first_brake_m(drive(v0=36 * MPH, model=slows)) is not None
+  assert first_brake_m(drive(v0=36 * MPH, model=slows, gas_at=(1., 1.5))) is None
+  assert first_brake_m(drive(v0=36 * MPH, model=slows, brake_at=1.)) is None
+  assert first_brake_m(drive(v0=36 * MPH, model=slows, active=lambda t: not 1. <= t < 1.5)) is None
+
+
+def test_fuzz_over_the_gate():
+  # whatever the model, gas and card do: no brake without the model having slowed, never over A_MAX, none at 40 mph and up
+  rng = random.Random(8)
+  for _ in range(300):
+    v0, agree, gas = rng.uniform(33.1, 44.) * MPH, rng.uniform(0., 9.), rng.uniform(0., 12.)
+    rows = drive(v0=v0, secs=14., node_m=rng.uniform(60., 150.), fix_every=rng.choice((2, 4, 20)),
+                 model=lambda t, d, agree=agree: .6 if t >= agree else rng.uniform(.8, 1.2),
+                 gas_at=(gas, gas + .5) if rng.random() < .5 else None)
+    first = next((r[0] * DT_MDL for r in rows if r[3] is not None), None)
+    assert first is None or (first >= agree - 1e-6 and v0 < C.ARM_MODEL_MAX_V)
+    assert all(r[3] is None or r[3] >= -C.A_MAX - 1e-6 for r in rows)
+
+
+def test_over_the_gate_an_invalid_model_path_never_arms():
+  assert first_brake_m(drive(v0=36 * MPH, model=float('nan'))) is None
 
 
 def test_gate_is_at_first_sight_only():

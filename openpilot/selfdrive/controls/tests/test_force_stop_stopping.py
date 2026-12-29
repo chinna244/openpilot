@@ -40,3 +40,28 @@ def test_force_stop_asks_for_the_stopping_state_only_under_the_stopping_speed(mo
     p.update(sm)
   assert p.output_should_stop == expected
   assert p.output_a_target < 0.
+
+
+def test_the_decel_a_sign_needs_is_asked_for_within_its_jerk_and_let_go(monkeypatch):
+  p = H.planner()
+  sm = low_speed_sm(6., np.full(len(T_IDXS), 6.), 6. * T_IDXS, model_a=0.1)
+  stop = {'accel': None}
+  monkeypatch.setattr(p.vision_force_stop, 'sample', lambda *args, **kwargs: StopPlan(model_ns=0, forcing=stop['accel'] is not None,
+                                                                                      stop_accel=stop['accel']))
+  for _ in range(40):
+    p.update(sm)
+  before = p.a_target_published
+  assert before > -1.
+  stop['accel'] = -2.5
+  seen = []
+  for _ in range(40):
+    p.update(sm)
+    seen.append(p.a_target_published)
+  assert seen[-1] == pytest.approx(-2.5, abs=1e-3)
+  assert min(np.diff([before] + seen)) >= -4. * p.dt - 1e-3
+  stop['accel'] = -1.
+  p.update(sm)
+  assert p.a_force_stop == pytest.approx(-2.5 + 4. * p.dt)  # eased off, no step
+  stop['accel'] = None
+  p.update(sm)
+  assert p.a_force_stop is None  # the forced stop is over: at once

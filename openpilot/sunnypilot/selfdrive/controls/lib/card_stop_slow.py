@@ -5,8 +5,11 @@ model's (the card has the intersection node, not the stop line).
 
 Arms once per sign, only when the car is under ARM_MAX_V when the sign first shows (the card looks 150 m ahead): on faster roads
 the card signs the car does not stop at are mostly wrong ones (all-drive study ~/scratch/card3b: 33 mph gate, 1 slowed no-stop
-of 233 engaged approaches vs 2 at 35 / 3 ungated). Braking starts as late as a firm, ordinary stop approach would (A_CURVE, at
-most A_MAX): from 26 mph about 70 m before the node, so cars behind see one normal slowdown.
+of 233 engaged approaches vs 2 at 35 / 3 ungated). From there to ARM_MODEL_MAX_V it arms once the driving model slows too (its
+path ends well short of the speed held): on all 411 drives at 40 mph the model was slowing at the 11 added real stops, not at
+the added wrong sign (route 86); routes 8c, 48 and 35 came to one sign at 36-39 mph and got no slowdown. Braking starts as
+late as a firm, ordinary stop approach would (A_CURVE, at most A_MAX): from 26 mph about 70 m before the node, so cars behind
+see one normal slowdown.
 Ends for that sign: node passed, the car stopped near the line (the gate replay: the hold braked pulling away from a stop 25 m
 short of the node; a stop farther out is a queue and does not end it), the card no longer confirming it (CARD_MAX_AGE_NS, once
 braking LAPSE_NS), gas, brake or openpilot not driving; it eases off at JERK_OFF (no step), and the same sign does not arm again.
@@ -16,10 +19,13 @@ CardStopSlow().update(sm, a_plan, enabled, active, gas, brake) -> accel cap or N
 
 import math
 
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.runtime import MODEL_SLOWING_RATIO, model_horizon
+
 MPH = 0.44704
 SERVICE = 'customReserved12'
 CARD_MAX_AGE_NS = 1_600_000_000  # as Vision Force Stop's card input (runtime.CARD_MAX_AGE_NS)
 ARM_MAX_V = 33 * MPH
+ARM_MODEL_MAX_V = 40 * MPH  # up to here only with the driving model slowing as well
 V_TARGET = 18 * MPH
 TARGET_M = 40.0  # m before the card node: V_TARGET reached here, held to the node
 A_CURVE = 1.2  # m/s^2, braking starts where this constant decel just reaches V_TARGET at TARGET_M (the jerk-limited ramp-in
@@ -52,6 +58,7 @@ class CardStopSlow:
     self.node: tuple[float, float] | None = None  # the tracked sign
     self.rem: float | None = None  # m to its node, dead-reckoned every frame
     self.armed = False
+    self.waiting = False  # first seen between ARM_MAX_V and ARM_MODEL_MAX_V: arms when the model slows
     self.done = False
     self.braking = False  # its slowdown has started
     self.odo = 0.  # m driven
@@ -117,14 +124,19 @@ class CardStopSlow:
             self.finished = {k: o for k, o in self.finished.items() if self.odo - o < FINISHED_KEEP_M}
             self.node, self.braking, self.done, self.pending = node, False, False, None
             self.armed = v < ARM_MAX_V
+            self.waiting = ARM_MAX_V <= v < ARM_MODEL_MAX_V
             self.rem, self.seen_ns, self.jump = d_now, fix, None
         # else: no sign, or one recently finished (a stray fix naming it): ignored, a new node's count kept
 
     age = now - self.seen_ns
     confirmed = self.rem is not None and age <= (LAPSE_NS if self.braking else CARD_MAX_AGE_NS)
-    if not self.done and self.rem is not None and (self.rem < 0. or (self.armed and (
+    if not self.done and self.rem is not None and (self.rem < 0. or ((self.armed or self.waiting) and (
         gas or brake or not active or (not confirmed and self.braking) or (v < STOP_V and self.rem <= NEAR_LINE_M)))):
       self._finish()  # passed (armed or not: an unarmed sign met again later is a new pass), or ended for good
+    if self.waiting and confirmed and not self.done:
+      horizon = model_horizon(sm['modelV2'])
+      if horizon is not None and horizon < MODEL_SLOWING_RATIO * 10. * v:
+        self.armed, self.waiting = True, False
     if not enabled or not active:
       self.out = None  # nothing held while openpilot does not drive (as pre_turn)
       return None

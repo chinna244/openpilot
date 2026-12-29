@@ -76,6 +76,9 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def speed_limit_vision(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("SpeedLimitVision")
 
+def stop_lined(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return started and params.get_bool("SpeedLimitVision") and params.get_bool("VisionForceStop")
+
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
@@ -208,6 +211,8 @@ procs += [
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
   # display only, selfdrived ignores it not running
   PythonProcess("speed_limit_vision", "openpilot.sunnypilot.speed_limit_vision.speed_limit_vision", speed_limit_vision),
+
+  PythonProcess("stop_lined", "openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_lined", stop_lined),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]

@@ -9,7 +9,7 @@ part of this port.
 
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.curve import frozen_raw_curve
-from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import (CARD_BEFORE_M, CARD_MIN_V, CARD_PAST_M,
+from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.force_stop import (CARD_BEFORE_M, CARD_MIN_V, CARD_PAST_M, LINE_MAX_AGE_NS,
                                                                                      SIGN_MODEL_AGREE_M, ForceStop, StopFrame, StopPlan,
                                                                                      vehicle_tune)
 from openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.lead_tracking import LeadDetector
@@ -24,6 +24,7 @@ SOURCE_AGE_NS = 150_000_000
 SERVICES = ('modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState')
 CARD_SERVICE = 'customReserved12'  # the turn map's message carries the card stop sign; not in SERVICES (1 Hz GPS must not reset VFS)
 CARD_MIN_M, CARD_MAX_M = 5.0, 80.0
+LINE_SERVICE = 'customReserved13'  # stop_lined, optional like the card
 CARD_MAX_AGE_NS = 1_600_000_000
 
 
@@ -46,6 +47,19 @@ def card_stop_m(sm, now_ns: int, v_ego: float, last: tuple[float, int] | None = 
     return None, last
   d = last[0] - max(0., v_ego) * age / 1e9
   return (d if CARD_MIN_M <= d <= CARD_MAX_M else None), last
+
+
+def stop_line_m(sm, now_ns: int, v_ego: float) -> float | None:
+  """the painted line's distance ahead of the camera now, None without a fresh one"""
+  try:
+    if sm.logMonoTime[LINE_SERVICE] > 0 and sm.valid[LINE_SERVICE]:
+      m = sm[LINE_SERVICE]
+      age = now_ns - int(m.measuredMonoTime)
+      if m.lineFound and 0 <= age <= LINE_MAX_AGE_NS:
+        return float(m.lineDistance) - max(0., v_ego) * age / 1e9
+  except (AttributeError, KeyError, TypeError, ValueError):
+    pass
+  return None
 
 
 def model_horizon(model) -> float | None:
@@ -155,7 +169,8 @@ class VisionForceStop:
                         bool(car.leftBlinker or car.rightBlinker), float(car.steeringAngleDeg), resume_requested=resume_requested,
                         perception_available=perception_available, sign=vision_fresh, vision_distance_m=vision_distance,
                         acceleration_mps2=float(car.aEgo), actuator_delay_s=float(cp.longitudinalActuatorDelay),
-                        vision_source_ns=int(vision_sign) if vision_fresh else 0, card_m=card_m)
+                        vision_source_ns=int(vision_sign) if vision_fresh else 0, card_m=card_m,
+                        line_m=stop_line_m(sm, now_ns, float(car.vEgo)))
       self.plan = self.policy.step(frame, vehicle_tune(str(cp.carFingerprint)), 0)
       return self.plan
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
