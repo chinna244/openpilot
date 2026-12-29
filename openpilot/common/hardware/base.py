@@ -43,7 +43,8 @@ class ThermalConfig:
   gnss: ThermalZone | None = None
   bottomSoc: ThermalZone | None = None
 
-  def get_msg(self):
+  def get_msg(self, mark=lambda name: None):
+    """mark(name) is called after each sensor or group of sensors"""
     ret = {}
     for f in fields(ThermalConfig):
       v = getattr(self, f.name)
@@ -52,6 +53,7 @@ class ThermalConfig:
           ret[f.name + "TempC"] = [x.read() for x in v]
         else:
           ret[f.name + "TempC"] = v.read()
+        mark(f.name + " temperature")
     return ret
 
 class HardwareBase(ABC):

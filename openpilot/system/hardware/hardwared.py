@@ -28,6 +28,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.statsd import statlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
 from openpilot.sunnypilot.system.hardware.hardwared_ext import HardwaredExt, is_engaged
+from openpilot.sunnypilot.system.hardware.sensor_reader import SensorReader
 from openpilot.sunnypilot.system.hardware.step_timer import StepTimer
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
@@ -257,7 +258,8 @@ def hardware_thread(end_event, hw_queue) -> None:
   last_uptime_ts: float = time.monotonic()
 
   HARDWARE.initialize_hardware()
-  thermal_config = HARDWARE.get_thermal_config()
+  sensors = SensorReader(HARDWARE.get_thermal_config(), end_event)
+  sensors.start()
 
   fan_controller = FanController(int(1./DT_HW))
   chestnut = Chestnut()
@@ -305,8 +307,10 @@ def hardware_thread(end_event, hw_queue) -> None:
     if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge:
       continue
 
-    msg = messaging.new_message('deviceState', valid=True)
-    msg.deviceState = thermal_config.get_msg()
+    reading = sensors.latest
+    sensors_stale = sensors.is_stale(reading)
+    msg = messaging.new_message('deviceState', valid=not sensors_stale)
+    msg.deviceState = reading.temps
     msg.deviceState.deviceType = HARDWARE.get_device_type()
     steps.mark("temperatures")
 
@@ -418,7 +422,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
 
-    if show_alert:
+    if show_alert or (sensors_stale and onroad_conditions["ignition"]):
       msg.deviceState.fanSpeedPercentDesired = 100
     steps.mark("temperature alert")
 
@@ -491,13 +495,11 @@ def hardware_thread(end_event, hw_queue) -> None:
     steps.mark("power monitor")
     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
     msg.deviceState.carBatteryCapacityUwh = max(0, power_monitor.get_car_battery_capacity())
-    current_power_draw = HARDWARE.get_current_power_draw()
-    statlog.sample("power_draw", current_power_draw)
-    msg.deviceState.powerDrawW = current_power_draw
+    statlog.sample("power_draw", reading.power_draw_w)
+    msg.deviceState.powerDrawW = reading.power_draw_w
 
-    som_power_draw = HARDWARE.get_som_power_draw()
-    statlog.sample("som_power_draw", som_power_draw)
-    msg.deviceState.somPowerDrawW = som_power_draw
+    statlog.sample("som_power_draw", reading.som_power_draw_w)
+    msg.deviceState.somPowerDrawW = reading.som_power_draw_w
     steps.mark("power draw")
 
     # Check if we need to shut down
