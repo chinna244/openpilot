@@ -217,19 +217,33 @@ class TestEpsFlash:
     assert stale_command(self.sent()) is None and "parked" not in self.sent()
 
   ANGLE = {"identity": {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True},
-           "offers": {"v6": True, "restore": True}, "gates_erase": [], "gates_backup": []}
+           "offers": {"update": True, "restore": True}, "gates_erase": [], "gates_backup": []}
 
-  def test_v6_is_named_and_sent_as_the_c4_page_sends_it(self):
-    from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import COMMANDS
-    assert sw.EPS_COMMANDS == COMMANDS
+  def test_v61_is_named_and_sent_as_the_c4_page_sends_it(self):
     self.status(self.ANGLE)
     b = {x["action"]: x for x in self.open()["buttons"]}
-    assert b["update_v6"]["title"] == "update to V6.1" and b["update_v6"]["ask"].startswith("Update to V6.1?")
+    assert b["update"]["title"] == "update to V6.1" and b["update"]["ask"].startswith("Update to V6.1?") and "install_v6" not in b
     self.params.remove("EpsFlashCommand")
-    assert not self.act(action="update_v6") and not self.act(action="update_v6", confirm="update") and self.sent() is None
-    assert not self.act(action="update", confirm="update") and self.sent() is None     # not offered: V5.2 is installed
-    assert self.act(action="update_v6", confirm="update_v6")
-    assert (self.sent()["cmd"], self.sent()["rom"]) == ("update", "R")
+    assert not self.act(action="update") and not self.act(action="update", confirm="install_v6") and self.sent() is None
+    assert not self.act(action="install_v6", confirm="install_v6") and self.sent() is None          # not offered
+    assert self.act(action="update", confirm="update")
+    assert self.sent()["cmd"] == "update" and not {"rom", "build", "stage"} & set(self.sent())      # the flasher refuses a command with one
+
+  def test_upstreams_v6_says_what_it_costs_and_has_its_own_confirmation(self):
+    from openpilot.sunnypilot.system.eps_flash.session import V6_RESULT_SHA256
+    st = {**self.ANGLE, "offers": {"restore": True, "other_v6": True}}
+    st["identity"] = {**st["identity"], "f188": "KSD5+3210X+D+00", "result_sha256": V6_RESULT_SHA256}
+    self.status(st)
+    s = self.open()
+    assert s["line"] == "V6.1" and [x["action"] for x in s["buttons"]] == ["restore_stock", "install_v6"]
+    b = s["buttons"][1]
+    assert b["title"] == b["slider"] == "install V6, less torque" and "less steering torque than V6.1 below about 35 mph" in b["ask"]
+    assert "never been done on a car" in b["ask"] and "pdate" not in b["ask"]
+    self.params.remove("EpsFlashCommand")
+    for confirm in (None, "install", "update", True):
+      assert not self.act(action="install_v6", confirm=confirm)
+    assert not self.act(action="update", confirm="update") and self.sent() is None                  # V6.1 has no update
+    assert self.act(action="install_v6", confirm="install_v6") and self.sent()["cmd"] == "install_v6"
 
   def test_the_parked_question_is_asked_and_only_an_answer_is_sent(self):
     self.status({**self.ANGLE, "ask_parked": True})

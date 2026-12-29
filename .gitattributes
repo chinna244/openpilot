@@ -3,7 +3,7 @@
 # to move existing files into LFS:
 # git add --renormalize .
 *.onnx filter=lfs diff=lfs merge=lfs -text
-openpilot/selfdrive/modeld/models/big_*_tinygrad.pkl filter=lfs diff=lfs merge=lfs -text
+openpilot/selfdrive/modeld/models/big_*_tinygrad.safetensors filter=lfs diff=lfs merge=lfs -text
 openpilot/sunnypilot/modeld_v2/models/*.pkl filter=lfs diff=lfs merge=lfs -text
 *.svg filter=lfs diff=lfs merge=lfs -text
 *.png filter=lfs diff=lfs merge=lfs -text
@@ -23,6 +23,7 @@ openpilot/system/settings_web/static/launch.png -filter binary
 # client, which writes into .git and makes launch_chffrplus.sh skip every staged update as "modified"
 docs/assets/comma-logo.png -filter binary
 openpilot/common/tests/fixtures/qrcode_*.npz -filter binary
+openpilot/sunnypilot/selfdrive/assets/images/car_top.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/offroad/icon_cloud.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/icons_mici/cloud.png -filter binary
 openpilot/sunnypilot/selfdrive/assets/icons_mici/cx5_top.png -filter binary

@@ -2,7 +2,7 @@
 """Add or delete a Wi-Fi AP interface next to wlan0, so a hotspot runs while wlan0 stays a client.
 
 The device has no `iw`, so this talks nl80211 over a raw generic netlink socket. stdlib only:
-WifiManager runs it as root with `sudo -n python3 -I wifi_ap_iface.py add|del <ifname>`.
+networkd runs it as root with `python3 -IB wifi_ap_iface.py add|del <ifname>`.
 """
 import os
 import socket
@@ -57,6 +57,7 @@ def new_interface_payload(parent_ifindex: int, ifname: str) -> bytes:
 
 def _request(sock: socket.socket, family: int, cmd: int, payload: bytes, seq: int) -> dict[int, bytes]:
   """Send one request, return the attributes of its reply (if any); raise OSError on a netlink error."""
+  sock.settimeout(5)  # networkd waits for this
   sock.send(genl_msg(family, cmd, payload, seq))
   reply: dict[int, bytes] = {}
   while True:

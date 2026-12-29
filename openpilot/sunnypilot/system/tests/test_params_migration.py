@@ -5,10 +5,10 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from opendbc.car.structs import car
-from openpilot.sunnypilot.system.params_migration import _migrate_mazda_longitudinal, _migrate_model_bundle_slots
+from openpilot.sunnypilot.system.params_migration import _migrate_mazda_longitudinal, _migrate_model_bundle_slots, run_migration
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):
@@ -59,3 +59,9 @@ class TestMazdaLongitudinalMigration(OpenpilotTestCase):
             # the driver's own choices are not touched
             assert params.get("MazdaRadarMode") == radar_mode and params.get("AlphaLongitudinalEnabled") == alpha
             assert not params.get_bool("MazdaStockCruise")
+
+  def test_the_boot_holds_it(self):
+    params = Params()
+    params.remove("MazdaAlphaLong")
+    run_migration(params)
+    assert params.get("MazdaAlphaLong") == 1

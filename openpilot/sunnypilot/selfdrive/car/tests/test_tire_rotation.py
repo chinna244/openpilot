@@ -8,7 +8,7 @@ import pytest
 
 from openpilot.sunnypilot.selfdrive.car import tire_rotation as R
 from openpilot.sunnypilot.selfdrive.car import tire_rotationd as D
-from openpilot.sunnypilot.selfdrive.car.tire_pressure import WHEELS, order
+from openpilot.sunnypilot.selfdrive.car.tire_pressure import WHEELS, order, set_side, swap, view
 
 CORNERS = ("front_left", "front_right", "rear_left", "rear_right")
 SIZE = {1: 0.04, 2: 0.1, 3: -0.1, 4: -0.04}   # each tire's own rolling size in %: front L-R -0.08, rear L-R -0.20 as on the car
@@ -18,6 +18,18 @@ FORWARD_CROSS = {"front_left": "rear_left", "front_right": "rear_right", "rear_l
 REARWARD_CROSS = {"front_left": "rear_right", "front_right": "rear_left", "rear_left": "front_left", "rear_right": "front_right"}
 X = {"front_left": "rear_right", "front_right": "rear_left", "rear_left": "front_right", "rear_right": "front_left"}
 PATTERNS = {"straight": STRAIGHT, "forward cross": FORWARD_CROSS, "rearward cross": REARWARD_CROSS, "x": X}
+
+
+class Store:
+  """Params that keep JSON."""
+  def __init__(self, **values):
+    self.values = json.loads(json.dumps(values))
+
+  def get(self, key):
+    return json.loads(json.dumps(self.values.get(key)))
+
+  def put(self, key, value, block=True):
+    self.values[key] = json.loads(json.dumps(value))
 
 
 def drive(wheels, heat=5.0, gain=0.3, noise=0.0, rng=random, size=SIZE):
@@ -337,6 +349,75 @@ class TestDaemon:
     # and the next rotation starts from there
     s = run(s, [drive(now)] * 9 + [drive(moved(now, X))] * 6)
     assert s["order"] == moved(now, X)
+
+  def test_a_swap_during_a_read_starts_over(self, tmp_path):
+    names = [self.route(tmp_path, n) for n in (1, 2)]
+    params = Store()
+    def read(logs):
+      params.put("TireRotation", swap(params.get("TireRotation"), "front_left", "rear_left"))
+      return drive(WHEELS)
+    assert D.check(params, str(tmp_path), read) == 0
+    swapped = params.get("TireRotation")["order"]
+    assert D.check(params, str(tmp_path), lambda logs: pytest.fail("a drive from before the swap")) == 0
+    s = params.get("TireRotation")
+    assert s == {"order": swapped, "drives": [], "pairs": [], "proven": [False, False], "seen": names}
+
+  def test_a_swap_leaves_out_the_drive_still_being_recorded(self, tmp_path):
+    self.route(tmp_path, 1)
+    now = self.route(tmp_path, 2, files=("rlog.zst", "rlog.zst.lock"))
+    params = Store(TireRotation=swap(None, "front_left", "rear_left"))
+    D.check(params, str(tmp_path), lambda logs: pytest.fail("before the swap"))
+    assert now in params.get("TireRotation")["seen"]
+
+  @pytest.mark.parametrize("seed", range(12))
+  def test_fuzz_swaps_sides_and_rotations(self, tmp_path, seed):
+    """The driver's order stands against everything driven before it, right drives never change it, and a rotation later on is
+    found once there are enough drives after the last swap."""
+    rng = random.Random(seed)
+    params, wheels, logs, n = Store(), list(WHEELS), {}, 0
+    def went(k):
+      nonlocal n
+      for _ in range(k):
+        n += 1
+        logs[self.route(tmp_path, n, t=n * 100.0)] = drive(wheels)
+    def check():
+      D.check(params, str(tmp_path), lambda paths: json.loads(json.dumps(logs[paths[0].split("/")[-2].rsplit("--", 1)[0]])))
+      o = params.get("TireRotation")["order"]
+      assert list(order({"order": o})) == o
+      return o
+    def driver_corrects():
+      """Swaps until the page shows every tire where it is, like a person: hold the wrong one, tap where it belongs."""
+      for _ in range(8):
+        shown = view(None, params.get("TireRotation"))
+        wrong = [w for w in WHEELS if wheels[shown["tire"][w] - 1] != w]
+        if not wrong:
+          break
+        w = rng.choice(wrong)
+        params.put("TireRotation", swap(params.get("TireRotation"), w, wheels[shown["tire"][w] - 1]))
+      assert not wrong
+    went(9)
+    assert check() == wheels
+    for _ in range(6):
+      wheels = moved(wheels, rng.choice(list(PATTERNS.values())))
+      if rng.random() < 0.5:  # the driver is faster, with some drives on the new wheels looked at, some not
+        went(rng.randrange(5))
+        if rng.random() < 0.5:
+          check()
+        went(rng.randrange(3))
+        driver_corrects()
+        # sides the view only guessed right stay open; the app's Set sides names them
+        for axle in ("front", "rear"):
+          tire = wheels.index(f"{axle}_left") + 1
+          params.put("TireRotation", set_side(params.get("TireRotation"), tire, "left") or params.get("TireRotation"))
+        assert check() == wheels
+        for _ in range(9):
+          went(1)
+          assert check() == wheels
+      else:
+        went(6)
+        assert check() == wheels
+        went(9)
+        assert check() == wheels
 
   def test_a_damaged_state_keeps_the_wheels_and_goes_on(self, tmp_path):
     name = self.route(tmp_path, 1)

@@ -20,6 +20,8 @@ CHESTNUT_PRESENT = chestnut_present()
 if COMMA_HARDWARE and not CHESTNUT_PRESENT:
   os.environ.setdefault('DEV', 'QCOM')
 from tinygrad.device import Device
+from tinygrad.engine.jit import TinyJit
+from tinygrad.tensor import Tensor
 import numpy as np
 import threading
 import time
@@ -82,6 +84,11 @@ def _find_driving_pkl(bundle):
   return None
 
 
+def _clear_turns(queues: list[Tensor]) -> None:
+  for queue in queues:
+    queue[..., log.Desire.turnLeft:log.Desire.turnRight + 1].assign(0).realize()
+
+
 class FrameMeta:
   frame_id: int = 0
   timestamp_sof: int = 0
@@ -112,6 +119,7 @@ class ModelState(ModelStateBase):
     self.MIN_LAT_CONTROL_SPEED = 0.3
     self.PLANPLUS_CONTROL: float = 1.0
     self.chestnut = chestnut
+    self._clear_turns_jit = TinyJit(_clear_turns)
 
     pkl_path = _find_driving_pkl(model_bundle)
     assert pkl_path is not None, f"No driving pkl found for {'chestnut' if chestnut else 'small model'} — all models must be compiled with compile_modeld.py"
@@ -152,8 +160,22 @@ class ModelState(ModelStateBase):
   def warmup(self) -> None:
     dummy_frames, transforms, dummy_inputs = self.adapter.get_dummy_inputs()
     self.run(dummy_frames, transforms, dummy_inputs)
+    if self.chestnut:
+      for _ in range(2):  # TinyJit compiles on its first two calls
+        self.clear_turn_desire()
     self.adapter.reset_warmup_buffers()
     self.prev_desire[:] = 0
+
+  def clear_turn_desire(self) -> None:
+    queues = [queue for name, queue in self.adapter.input_queues.items() if 'desire' in name and queue.shape[-1] == self.constants.DESIRE_LEN]
+    if self.chestnut:
+      # no host mapping over USB: as_memoryview would return a copy
+      self._clear_turns_jit(queues)
+      return
+    for queue in queues:
+      # written through the host mapping: a tensor op here compiles a kernel mid-drive, ~0.5 s on the first turn
+      history = np.frombuffer(queue.uop.buffer.as_memoryview(allow_zero_copy=True), dtype=queue.dtype.fmt).reshape(queue.shape)
+      history[..., [log.Desire.turnLeft, log.Desire.turnRight]] = 0
 
   @property
   def mlsim(self) -> bool:

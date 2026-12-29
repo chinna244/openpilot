@@ -1,6 +1,6 @@
-"""Live car values for the app's Vehicle page (Mazda CX-5 2022): read off the CAN bus, only while the page asks for them.
+"""Live car values for the Vehicle page of the app and of the C4 (Mazda CX-5 2022): read off the CAN bus, only while the page asks for them.
 
-Nothing is sent from here: fuel, rpm, gear, coolant and doors are broadcast by the car, the oil and transmission
+Nothing is sent from here: fuel, rpm, gear, coolant, outside temperature and doors are broadcast by the car, the oil and transmission
 temperatures are the answers to card's reads (engine_temps.py).
 """
 import threading
@@ -45,7 +45,8 @@ class VehicleLive:
     self.trail: deque[tuple[float, int, int]] = deque()
     self.first.clear()
 
-  def read(self) -> dict:
+  def read(self, wait: bool = True) -> dict:
+    """wait: for the first values of a page that just opened."""
     with self.lock:
       self.wanted = time.monotonic()
       if self.thread is None or not self.thread.is_alive():
@@ -55,7 +56,7 @@ class VehicleLive:
         first = True
       else:
         first = False
-    if first:
+    if first and wait:
       self.first.wait(FIRST_S)
     return self.view(time.monotonic())
 
@@ -95,6 +96,8 @@ class VehicleLive:
             v["gear"] = now, f"D{box}" if letter == "D" and 1 <= box <= 6 else letter
         elif addr == trip_fuel.COUNTER_ADDR:
           v["coolant"] = now, d[0] - 40
+          if -40 < (outside := ((d[6] & 3) << 8 | d[7]) / 4 - 128) <= 60:
+            v["outside"] = now, outside
           if self.last is not None and now - self.last[0] <= trip_fuel.MAX_GAP_S:
             self.dist += (d[1] - self.last[1]) % 256
             self.fuel += (d[2] - self.last[2]) % 256
@@ -128,8 +131,9 @@ class VehicleLive:
       return x if t is not None and now - t <= stale else None
     if get("rpm") is None:
       return {"on": False}
-    temps = {k: get(k, TEMP_STALE_S if k in engine_temps.READS else STALE_S) for k in ("coolant", *engine_temps.READS)}
+    temps = {k: get(k, TEMP_STALE_S if k in engine_temps.READS else STALE_S) for k in ("coolant", "outside", *engine_temps.READS)}
     fuel = get("fuel")
     return {"on": True, "rpm": round(get("rpm"), -1), "mph": round(get("kph") / 1.609344), "gear": get("gear"), "mpg": get("mpg"),
             "fuel": int(fuel + 0.5) if fuel is not None else None, "doors": get("doors"),
-            **{f"{k}_f": to_f(c) if c is not None else None for k, c in temps.items()}}
+            **{f"{k}_f": to_f(c) if c is not None else None for k, c in temps.items()},
+            **{f"{k}_c": round(c) if c is not None else None for k, c in temps.items()}}

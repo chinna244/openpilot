@@ -11,8 +11,8 @@ from openpilot.system.settings_web import settings_web as sw
 from openpilot.system.settings_web import vehicle_live as V
 
 
-def counters(dist, fuel, coolant=122):
-  return 0x420, bytes([coolant, dist % 256, fuel % 256, 0, 0, 0, 0, 0]), 0
+def counters(dist, fuel, coolant=122, outside=532):
+  return 0x420, bytes([coolant, dist % 256, fuel % 256, 0, 0, 0, outside >> 8, outside & 0xFF]), 0
 
 
 def level(raw):
@@ -33,7 +33,8 @@ def test_drive_values():
                     tuple(p.make_can_msg("DOORS", 0, {})), OIL, TRANS])], i / 10)
   v = live.view(8.0)
   assert v == {"on": True, "rpm": 2180, "mph": 65, "gear": "D6", "mpg": round(14 * 0.2 / 1609.34 / (0.25 / 3785.41)), "fuel": 45,
-               "doors": [], "coolant_f": 180, "oil_f": 202, "trans_f": 119}
+               "doors": [], "coolant_f": 180, "oil_f": 202, "trans_f": 119, "outside_f": 41,
+               "coolant_c": 82, "oil_c": 95, "trans_c": 48, "outside_c": 5}
   assert live.view(7.9 + V.STALE_S + 0.1) == {"on": False}
 
 
@@ -79,15 +80,18 @@ def test_gear_shown_through_a_shift():
 
 def test_fuzz_matches_the_dbc():
   rng = random.Random(0)
-  parser = CANParser("mazda_2017", [("ENGINE_DATA", 0), ("GEAR", 0), ("DOORS", 0)], 0)
+  parser = CANParser("mazda_2017", [("ENGINE_DATA", 0), ("GEAR", 0), ("DOORS", 0), ("CHECK_AND_TEMP", 0)], 0)
   for i in range(300):
-    frames = [(a, rng.randbytes(8), 0) for a in (V.ENGINE_DATA, V.GEAR, V.DOORS)]
+    frames = [(a, rng.randbytes(8), 0) for a in (V.ENGINE_DATA, V.GEAR, V.DOORS, V.trip_fuel.COUNTER_ADDR)]
     live = V.VehicleLive()
     live.feed([(i, frames)], 0.0)
     parser.update([(i * 10 ** 7 + 1, frames)])
     e, g, d = (parser.vl[k] for k in ("ENGINE_DATA", "GEAR", "DOORS"))
     v = live.view(0.0)
     assert (live.vals["rpm"][1], live.vals["kph"][1]) == pytest.approx((e["RPM"], e["SPEED"]))
+    out = parser.vl["CHECK_AND_TEMP"]
+    assert live.vals["coolant"][1] == out["COOLANT_TEMP"]
+    assert live.vals.get("outside", (0, None))[1] == (out["OUTDOOR_TEMP"] if -40 < out["OUTDOOR_TEMP"] <= 60 else None)
     letter = V.GEARS.get(int(g["GEAR"]))
     assert v["gear"] == (f"D{int(g['GEAR_BOX'])}" if letter == "D" and 1 <= g["GEAR_BOX"] <= 6 else letter)
     assert v["doors"] == [n for n, s in zip(("Front left", "Front right", "Rear left", "Rear right", "Liftgate"), ("FL", "FR", "BL", "BR", "LEFTGATE"),
@@ -115,6 +119,10 @@ def test_reads_the_bus_only_while_asked(monkeypatch):
     assert v["on"] and v["fuel"] == 40 and live.thread is thread
     thread.join(3)
     assert not thread.is_alive() and live.thread is None
+    t = time.monotonic()
+    live.read(wait=False)  # the C4's page: never held up
+    assert time.monotonic() - t < 0.1
+    live.thread.join(3)
     sock = live.sock
     for _ in range(5):
       pm.send("can", can_list_to_can_capnp([engine(p), level(60)]))  # while nobody looks: old by the time the page opens

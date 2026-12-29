@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 from opendbc.car.can_definitions import CanData
-from opendbc.car.mazda.values import CAR
+from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.sunnypilot.selfdrive.car import tire_pressure as TP
@@ -131,8 +131,13 @@ def test_fuzz_only_the_eight_reads_and_one_at_a_time():
 
 
 def test_panda_lets_every_request_out_in_the_car_mode():
+  from opendbc.car.car_helpers import interfaces
   safety = libsafety_py.libsafety
-  for model, param in ((CarParams.SafetyModel.elm327, 1), (CarParams.SafetyModel.mazda, 0)):
+  CI = interfaces[CX5]
+  no_fw = {bus: {} for bus in range(7)}
+  params = [CI.get_params(CX5, no_fw, [], alpha_long=a, is_release=False, docs=False).safetyConfigs[0].safetyParam for a in (False, True)]
+  assert all(p & MazdaSafetyFlags.TPMS for p in params)  # the rule the reads need
+  for model, param in ((CarParams.SafetyModel.elm327, 1), *((CarParams.SafetyModel.mazda, p) for p in params)):
     safety.set_safety_hooks(model, param)
     safety.init_tests()
     for m in map(T.request, T.DIDS + T.TEMP_DIDS):
@@ -193,9 +198,10 @@ def test_card_polls_with_its_other_frames(monkeypatch, replay):
 
 @pytest.mark.parametrize("temp_answer", [lambda did: [], lambda did: [bytes([3, 0x7F, 0x22, 0x31, 0, 0, 0, 0])]])
 def test_a_cluster_without_temperatures_still_gives_every_pressure(temp_answer):
-  saved = []
-  d = Drive(lambda did: [ok(did, 0xB0)] if did in T.DIDS else temp_answer(did), save=saved.append).run(T.PERIOD_S * 8 - 1)
-  assert d.psi == [[35.0] * 4] * 8 == saved and d.events[-1]["active"]
+  saved, temps = [], []
+  d = Drive(lambda did: [ok(did, 0xB0)] if did in T.DIDS else temp_answer(did),
+            save=lambda psi, celsius: saved.append(psi) or temps.append(celsius)).run(T.PERIOD_S * 8 - 1)
+  assert d.psi == [[35.0] * 4] * 8 == saved and temps == [[None] * 4] * 8 and d.events[-1]["active"]
   assert not {m.dat[3] for t, m in d.sent if t > 1000.0 + T.PERIOD_S * T.MAX_MISSES} & {x & 0xFF for x in T.TEMP_DIDS}
 
 
@@ -210,7 +216,7 @@ def test_celsius():
 
 def saved_by(answer, seconds):
   saved = []
-  d = Drive(answer, save=saved.append).run(seconds)
+  d = Drive(answer, save=lambda psi, celsius: saved.append(psi)).run(seconds)
   return d, saved
 
 
@@ -221,6 +227,17 @@ def test_real_pressures_are_saved_and_sleeping_sensors_are_not():
   assert saved_by(lambda did: [ok(did, 0xB0 if did == 0x2A06 else 0)], 5)[1] == [[None, 35.0, None, None]]
   # the cluster goes silent after two answers
   assert saved_by(lambda did: [ok(did, 0xB0)] if did < 0x2A07 else [], 5)[1] == [[35.0, 35.0, None, None]]
+
+
+def test_the_temperatures_are_saved_with_their_pressures():
+  saved = []
+  temps = {0x2A0A: 66, 0x2A0B: 0, 0x2A0C: 0xFF, 0x2A0D: 44}
+  Drive(lambda did: [ok(did, temps.get(did, 0xB0))], save=lambda *a: saved.append(a)).run(5)
+  assert saved == [([35.0] * 4, [16, None, None, -6])]
+  # the cluster goes silent after the first temperature
+  saved.clear()
+  Drive(lambda did: [ok(did, temps.get(did, 0xB0))] if did < 0x2A0B else [], save=lambda *a: saved.append(a)).run(5)
+  assert saved == [([35.0] * 4, [16, None, None, None])]
 
 
 def test_ff_is_no_reading_but_an_answer():
@@ -244,19 +261,57 @@ class TestTirePressure:
 
   def test_view(self):
     v = TP.view({"psi": [35.4, 28.6, None, 31.0], "t": [9.0, 5.0, None, 7.0]})
-    assert v["t"] == 5.0 and v["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low"}
-    assert v["wheels"]["rear_left"] == {"psi": None, "level": None} and v["wheels"]["front_left"]["level"] == "low"
+    assert v["t"] == 5.0 and v["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low", "celsius": None}
+    assert v["wheels"]["rear_left"] == {"psi": None, "level": None, "celsius": None} and v["wheels"]["front_left"]["level"] == "low"
+    assert v["recommended"] == 35
 
   @pytest.mark.parametrize("saved", [None, {}, [], "x", {"psi": None}, {"psi": [35.0]}, {"psi": ["x", {}, 0, -1], "t": None},
+                                     {"psi": [None] * 4, "celsius": [20] * 4},
                                      {"psi": [float("nan")] * 4, "t": ["x"] * 4}])
   def test_view_of_nothing_usable(self, saved):
     v = TP.view(saved)
-    assert v["t"] is None and set(v["wheels"]) == set(TP.WHEELS) and all(x == {"psi": None, "level": None} for x in v["wheels"].values())
+    assert v["t"] is None and set(v["wheels"]) == set(TP.WHEELS) and all(x == {"psi": None, "level": None, "celsius": None} for x in v["wheels"].values())
 
   @pytest.mark.parametrize("t", ["x", None, 5.0, ["x", 1.0, 1.0, 1.0], [float("nan"), 1.0, 1.0, 1.0], [1.0]])
   def test_unknown_time(self, t):
     v = TP.view({"psi": [35.0] * 4, "t": t})
     assert v["t"] is None and all(x["psi"] == 35.0 for x in v["wheels"].values())
+
+  @pytest.mark.parametrize("celsius", [None, "x", [1.0], ["x", None, -50, float("nan")]])
+  def test_unusable_temperatures(self, celsius):
+    v = TP.view({"psi": [35.0] * 4, "celsius": celsius, "t": [1.0] * 4})
+    assert v["t"] == 1.0 and all(x["psi"] == 35.0 and x["celsius"] is None for x in v["wheels"].values())
+
+  def test_swap(self):
+    first = TP.swap(None, "front_left", "rear_right")
+    assert first == {"order": ["front_right", "front_left", "rear_left", "rear_right"], TP.RESTART: True,
+                     "drives": [], "pairs": [], "proven": [False, False], "seen": []}
+    known = {"order": list(TP.WHEELS), "drives": [1], "pairs": [2], "proven": [True, True], "seen": ["a"]}
+    assert TP.swap(known, "front_left", "front_left")["order"] == list(TP.WHEELS)
+    assert TP.swap(known, "front_left", "front_right") | {"seen": 0} == first | {"order": ["front_left", "rear_right", "rear_left", "front_right"], "seen": 0}
+    # the view shows tire 1 rear left and tire 4 rear right, sides not known: the driver says it is the other way round
+    open_ = {"order": ["rear", "front_right", "front_left", "rear"]}
+    assert TP.swap(open_, "rear_left", "rear_right")["order"] == ["rear_right", "front_right", "front_left", "rear_left"]
+    assert TP.swap(open_, "rear_left", "front_left")["order"] == ["front_left", "front_right", "rear", "rear"]
+
+  def test_fuzz_a_swap_trades_two_places_and_the_order_stays_whole(self):
+    rng = random.Random(0)
+    rotation = None
+    for _ in range(3000):
+      if rng.random() < 0.1:  # an axle whose sides are not known any more
+        axle = rng.choice(("front", "rear"))
+        rotation = {"order": [axle if w.startswith(axle) else w for w in TP.order(rotation)]}
+      before = TP.view(None, rotation)
+      a, b = rng.sample(TP.WHEELS, 2)
+      rotation = json.loads(json.dumps(TP.swap(rotation, a, b)))
+      after = TP.view(None, rotation)
+      assert list(TP.order(rotation)) == rotation["order"]
+      if not before["unsure"]:
+        assert after["tire"] == before["tire"] | {a: before["tire"][b], b: before["tire"][a]}
+      elif {a, b} == set(before["unsure"]):
+        assert (after["tire"][a], after["tire"][b]) == (before["tire"][b], before["tire"][a]) and not after["unsure"]
+      side = rng.choice(("left", "right"))
+      rotation = TP.set_side(rotation, rng.randint(1, 4), side) or rotation
 
   @pytest.mark.parametrize("rotation", [None, {}, "x", {"order": None}, {"order": ["front_left"] * 4}, {"order": [1, 2, 3, 4]}, {"order": ["front_left"]},
                                         {"order": ["front", "front_left", "rear", "rear"]}, {"order": ["front_left", "front_right", "rear", "x"]},
@@ -291,21 +346,23 @@ class TestTirePressure:
   def test_fuzz_a_tire_shows_its_last_real_reading_and_never_looks_newer(self):
     rng = random.Random(0)
     for _ in range(200):
-      saved, last = None, dict.fromkeys(TP.WHEELS, (None, None))
+      saved, last, warm = None, dict.fromkeys(TP.WHEELS, (None, None)), dict.fromkeys(TP.WHEELS)
       for t in range(1, 30):
-        psi = [rng.choice([None, 0.0, 28.6, 31.0, 35.0]) for _ in range(4)]
-        saved = json.loads(json.dumps(TP.merge(saved, psi, float(t))))  # as the param keeps it
+        psi, temps = [rng.choice([None, 0.0, 28.6, 31.0, 35.0]) for _ in range(4)], [rng.choice([None, -12, 0, 25]) for _ in range(4)]
+        saved = json.loads(json.dumps(TP.merge(saved, psi, temps, float(t))))  # as the param keeps it
         last |= {w: (p, t) for w, p in zip(TP.WHEELS, psi, strict=True) if p}
+        warm |= {w: c for w, p, c in zip(TP.WHEELS, psi, temps, strict=True) if p}
         v = TP.view(saved)
         assert {w: x["psi"] for w, x in v["wheels"].items()} == {w: p for w, (p, _) in last.items()}
+        assert {w: x["celsius"] for w, x in v["wheels"].items()} == warm
         assert v["t"] == min((a for _, a in last.values() if a), default=None)
 
   def test_card_saves_and_keeps_a_low_tire_that_did_not_answer(self):
     from openpilot.selfdrive.car.card import Car
     card = mock.Mock(tires={"psi": [34.8, 27.9, 35.0, 35.0], "t": [5.0] * 4})
     with mock.patch("openpilot.selfdrive.car.card.system_time_valid", return_value=True), mock.patch("time.time", return_value=9.0):
-      Car.save_tire_pressures(card, [34.6, None, None, None])
-    card.params.put.assert_called_once_with("TirePressures", {"psi": [34.6, 27.9, 35.0, 35.0], "t": [9.0, 5.0, 5.0, 5.0]})
+      Car.save_tire_pressures(card, [34.6, None, None, None], [16, None, None, None])
+    card.params.put.assert_called_once_with("TirePressures", {"psi": [34.6, 27.9, 35.0, 35.0], "celsius": [16, None, None, None], "t": [9.0, 5.0, 5.0, 5.0]})
     with mock.patch("openpilot.selfdrive.car.card.system_time_valid", return_value=False):
-      Car.save_tire_pressures(card, [34.6, 28.0, None, None])
+      Car.save_tire_pressures(card, [34.6, 28.0, None, None], [None] * 4)
     assert card.tires["t"] == [None, None, 5.0, 5.0]

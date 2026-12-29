@@ -35,7 +35,6 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.events_zp import EngagementEvents
 from openpilot.sunnypilot.selfdrive.selfdrived.model_events import ModelEventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.selfdrived_zp import SelfdrivedZP
-from openpilot.sunnypilot.common.ignition import get_ignition_state
 from opendbc.sunnypilot.car.mazda.values import MazdaFlagsSP
 
 REPLAY = "REPLAY" in os.environ
@@ -59,28 +58,6 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
-
-# Key-off in Park: the panda drops CAN ignition 20-70 ms before the car's CAN goes quiet, and hardwared takes the device
-# offroad on that same edge. The canError that follows is the shutdown itself, so its alert is hidden for a short window.
-# So is controlsMismatch: on that edge the panda goes to noOutput before selfdrived stops (routes 00000023 t=279,
-# 00000020, 0000001e, 0000001c). The events are kept: they still disengage and still hold commIssue back.
-# MADS lateral's own mismatch (controlsMismatchLateral) stays shown. Behind the Smart CAN Filter the radar goes quiet on
-# that edge too and radarLostCameraOnly follows (route 00000045 t=499.41), so it is hidden as well.
-KEY_OFF_ALERT_GRACE_S = 3.0
-KEY_OFF_HIDDEN_ALERTS = ("canError/", "canBusMissing/", "controlsMismatch/", "radarLostCameraOnly/")
-# The car's CAN can also go quiet before pandaStates (10 Hz) reports the ignition off: route 0000002a t=661.979 canValid
-# fell 8 ms before the report and the banner latched. Parked with the ignition still reported on, these alerts wait this
-# long for the report; a real fault in Park is shown after it.
-KEY_OFF_IGNITION_LAG_S = 0.5
-GearShifter = car.CarState.GearShifter
-
-
-def parked(CS, enabled: bool) -> bool:
-  return CS.gearShifter == GearShifter.park and CS.vEgo < 0.1 and not enabled
-
-
-def key_off_in_park(CS, enabled: bool, ignition_on: bool) -> bool:
-  return parked(CS, enabled) and not ignition_on
 
 
 class SelfdriveD:
@@ -163,8 +140,6 @@ class SelfdriveD:
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
-    self.key_off_frame: int | None = None
-    self.parked_alert_frame: int | None = None
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.steer_help_cnt = 0
@@ -655,27 +630,9 @@ class SelfdriveD:
                      self.state_machine.soft_disable_timer, pers]
 
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
-    alerts = alerts + self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
+    alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
-    ignition_on = get_ignition_state(self.sm['pandaStates'])
-    hidden_now = any(a.alert_type.startswith(KEY_OFF_HIDDEN_ALERTS) for a in alerts)
-    if key_off_in_park(CS, self.enabled, ignition_on):
-      if self.key_off_frame is None:
-        self.key_off_frame = self.sm.frame
-      if (self.sm.frame - self.key_off_frame) * DT_CTRL < KEY_OFF_ALERT_GRACE_S:
-        alerts = [a for a in alerts if not a.alert_type.startswith(KEY_OFF_HIDDEN_ALERTS)]
-    else:
-      self.key_off_frame = None
-      if parked(CS, self.enabled) and hidden_now:
-        if self.parked_alert_frame is None:
-          self.parked_alert_frame = self.sm.frame
-        if (self.sm.frame - self.parked_alert_frame) * DT_CTRL < KEY_OFF_IGNITION_LAG_S:
-          alerts = [a for a in alerts if not a.alert_type.startswith(KEY_OFF_HIDDEN_ALERTS)]
-    # restarted only by leaving Park: a fault that comes and goes while parked still shows 0.5 s after it first appeared
-    if not parked(CS, self.enabled):
-      self.parked_alert_frame = None
-
-    self.AM.add_many(self.sm.frame, alerts)
+    self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def publish_selfdriveState(self, CS):

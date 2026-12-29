@@ -211,6 +211,7 @@ class Car:
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
+    self.card_ext.vehicle_info.update(can_list)
 
     self.sm.update(0)
 
@@ -293,14 +294,14 @@ class Car:
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
       self.last_actuators_output, can_sends = self.CI.apply(CC, self.card_ext.controls_update(CS, CC, convert_carControlSP(CC_SP)), now_nanos)
-      can_sends = [*can_sends, *self.tpms.send(now_nanos * 1e-9), *self.engine_temps.send(now_nanos * 1e-9)]
+      can_sends = [*can_sends, *self.tpms.send(now_nanos * 1e-9), *self.engine_temps.send(now_nanos * 1e-9), *self.card_ext.can_sends()]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
 
-  def save_tire_pressures(self, psi: list[float | None]) -> None:
+  def save_tire_pressures(self, psi: list[float | None], celsius: list[int | None]) -> None:
     t = time.time() if system_time_valid() else None  # noqa: TID251 - wall clock (the time the C4 and the phone show)
-    self.tires = tire_pressure.merge(self.tires, psi, t)
+    self.tires = tire_pressure.merge(self.tires, psi, celsius, t)
     self.params.put(tire_pressure.PARAM, self.tires)  # written on another thread
 
   def step(self):

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.system.ui.lib.wifi_manager import networkd_state
 
 PAGE_PORT = int(os.getenv("JETLINK_PAGE_PORT", "5600"))
 PASSWORD_KEY = "JetlinkWebPassword"
@@ -29,7 +30,7 @@ MAC_KEY = "JetlinkWifiMac"  # the Jetson's Wi-Fi address, learned on the C4's ow
 PREFIX = "/jetlink"
 GET_PATHS = ("/", "/api/session", "/events", "/logs", "/api/system", "/api/task")
 POST_PATHS = ("/api/login", "/api/logout", "/api/logout-all", "/api/password", "/api/command", "/api/settings", "/api/action")
-LEASE_GLOBS = ("/var/lib/NetworkManager/dnsmasq-*.leases", "/var/lib/misc/dnsmasq*.leases", "/tmp/dnsmasq*.leases")
+LEASE_GLOBS = ("/run/networkd/dnsmasq.leases",)
 CELLULAR_PREFIXES = ("rmnet", "wwan", "ppp", "ccmni")
 MAX_STREAMS = 4
 SEEN_FRESH = 20.0  # s a found Jetson is trusted without a new probe
@@ -149,11 +150,7 @@ class Jetlink:
 
   @staticmethod
   def _wlan_hotspot() -> bool:
-    try:
-      text = subprocess.run(["nmcli", "-t", "-f", "DEVICE,CONNECTION", "device"], capture_output=True, text=True, timeout=3).stdout
-    except Exception:
-      return False
-    return "wlan0:Hotspot" in text.splitlines()
+    return networkd_state()["on_station"]
 
   @staticmethod
   def _leases() -> list[str]:

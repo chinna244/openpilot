@@ -697,12 +697,16 @@ class TestExtras(OpenpilotTestCase):
     assert sw.NOTIFIER.tires({"psi": [35.0, 28.6, 28.0, 35.0], "t": [1.0] * 4}, named) and calls[-1].startswith("Front right 28.6 psi, Front left 28.0")
 
   def test_vehicle_page_follows_a_rotation(self):
+    from openpilot.sunnypilot.selfdrive.car import tire_pressure
     from opendbc.car.structs import car
     self.params.put("TirePressures", {"psi": [35.4, 28.6, 31.0, 35.2], "t": [5.0] * 4}, block=True)
     self.params.put("TireRotation", {"order": ["rear", "front_left", "front_right", "rear"]}, block=True)
     self.params.put("CarParamsPersistent", car.CarParams.new_message(carFingerprint="MAZDA_CX5_2022").to_bytes(), block=True)
     t = sw.vehicle_state()["tires"]
+    self.params.put("TireRotation", tire_pressure.swap(self.params.get("TireRotation"), "front_left", "front_right"), block=True)  # on the C4
+    swapped = sw.vehicle_state()["tires"]
     self.params.remove("TireRotation")
+    assert swapped["wheels"]["front_right"]["psi"] == 28.6 and swapped["wheels"]["front_left"]["psi"] == 31.0
     assert t["wheels"]["front_left"]["psi"] == 28.6 and t["unsure"] == ["rear_left", "rear_right"]
 
   def test_set_tire_side(self):
@@ -724,7 +728,7 @@ class TestExtras(OpenpilotTestCase):
       t = sw.vehicle_state()["tires"]
       assert (t is not None) == shown
       if shown:
-        assert t["t"] == 5.0 and t["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low"} and t["wheels"]["rear_left"]["level"] == "low"
+        assert t["t"] == 5.0 and t["wheels"]["rear_right"] == {"psi": 28.6, "level": "very_low", "celsius": None} and t["wheels"]["rear_left"]["level"] == "low"
 
   def test_battery_warning_once_per_parking(self, monkeypatch):
     calls = []

@@ -445,38 +445,33 @@ class TestSettingsWeb(OpenpilotTestCase):
     calls.clear()
     assert phone_bridge.apply_request(wm, {"op": "tethering", "value": True})
     assert calls[0][0] == "f" and calls[1] == ("t", True)  # forwarding set before the hotspot starts
-    assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and int(wm._current_network_metered) == 1
+    assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and calls[-1] == ("m", 1)
 
   def test_wifi_scan_list(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
-    out = "40:WPA2:home\n80:WPA2 WPA3:home\n70::cafe\n60:WPA2 802.1X:office\n55:WPA3:new\n50:WEP:old\n90:WPA2:own\n30:WPA1 WPA2:a\\:b\\\\c\n20:WPA2:\n"
-    with mock.patch.object(phone_bridge.subprocess, "run", return_value=SimpleNamespace(stdout=out)):
-      nets = phone_bridge.scan_wifi("own")
-    assert nets == [{"ssid": "home", "signal": 80, "secure": True}, {"ssid": "cafe", "signal": 70, "secure": False},
-                    {"ssid": "a:b\\c", "signal": 30, "secure": True}]
+    from openpilot.system.ui.lib.wifi_manager import Network, SecurityType
+    nets = [Network("cafe", 70, SecurityType.OPEN, False), Network("home", 80, SecurityType.WPA, False),
+            Network("office", 60, SecurityType.UNSUPPORTED, False), Network("own", 100, SecurityType.WPA, True)]
+    assert phone_bridge.scan_wifi(SimpleNamespace(scan=lambda: nets)) == [{"ssid": "home", "signal": 80, "secure": True},
+                                                                         {"ssid": "cafe", "signal": 70, "secure": False}]
 
-  def _picker(self, works=(), saved=("home", "phone"), current="home", on_station=False, state_error=False):
+  def _picker(self, works=(), saved=("home", "phone"), current="home", on_station=False):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
     from openpilot.system.ui.lib.wifi_manager import ConnectStatus, WifiState
 
     class FakeWM:
       _tethering_ssid = "own"
-      _active = False
 
       def __init__(self):
-        self.calls, self.saved, self._callback_queue = [], set(saved), ["stale"]
+        self.calls, self.saved = [], set(saved)
         self.ready = threading.Event()
         self.ready.set()
-        self._requests = SimpleNamespace(put=lambda f: f())
         self.wifi_state = WifiState(current, ConnectStatus.CONNECTED if current else ConnectStatus.DISCONNECTED)
 
       @property
       def connected_ssid(self): return self.wifi_state.ssid if self.wifi_state.status == ConnectStatus.CONNECTED else None
       def is_connection_saved(self, ssid): return ssid in self.saved
       def tethering_on_station(self): return on_station
-      def _init_wifi_state(self):
-        if state_error:
-          raise OSError("no D-Bus")
       def _go(self, ssid):
         self.wifi_state = WifiState(ssid, ConnectStatus.CONNECTING)
         end = WifiState(ssid, ConnectStatus.CONNECTED) if ssid in works else WifiState()
@@ -492,7 +487,7 @@ class TestSettingsWeb(OpenpilotTestCase):
         self.calls.append(("forget", ssid))
         self.saved.discard(ssid)
     wm = FakeWM()
-    return wm, phone_bridge.WifiPicker(wm, join_timeout=1.0, gone=0.1, poll=0.01)
+    return wm, phone_bridge.WifiPicker(wm, join_timeout=1.0, poll=0.01)
 
   def _join(self, picker, ssid, password=""):
     ok = picker.request({"op": "join", "value": {"ssid": ssid, "password": password}})
@@ -511,12 +506,10 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert self._join(p, "home") and p.join["state"] == "joined" and wm.calls == []  # already on it
 
   def test_wifi_join_fails_goes_back(self):
-    for err in (False, True):
-      wm, p = self._picker(works=("home",), state_error=err)
-      assert self._join(p, "new", "wrongpassword")
-      assert p.join == {"ssid": "new", "state": "failed"} and wm.connected_ssid == "home"
-      assert wm.calls == [("connect", "new", "wrongpassword"), ("forget", "new"), ("activate", "home")]
-      assert wm._callback_queue == []  # no "wrong password" on the C4 screen later
+    wm, p = self._picker(works=("home",))
+    assert self._join(p, "new", "wrongpassword")
+    assert p.join == {"ssid": "new", "state": "failed"} and wm.connected_ssid == "home"
+    assert wm.calls == [("connect", "new", "wrongpassword"), ("forget", "new"), ("activate", "home")]
     wm, p = self._picker(works=("home",))
     assert self._join(p, "phone") and wm.connected_ssid == "home"
     assert wm.calls == [("activate", "phone"), ("activate", "home")] and "phone" in wm.saved  # out of range: stays saved
@@ -527,7 +520,7 @@ class TestSettingsWeb(OpenpilotTestCase):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
     wm, p = self._picker(works=("phone",))
     go = threading.Event()
-    with mock.patch.object(phone_bridge, "scan_wifi", side_effect=lambda own: go.wait(5) and []):
+    with mock.patch.object(phone_bridge, "scan_wifi", side_effect=lambda wm: go.wait(5) and []):
       assert p.request({"op": "scan"}) and p.request({"op": "join", "value": {"ssid": "phone", "password": ""}})
       assert not p.request({"op": "join", "value": {"ssid": "home", "password": ""}})
       assert p.state()["join"]["state"] == "joining" and wm.calls == []  # shown at once, runs after the scan
@@ -537,35 +530,13 @@ class TestSettingsWeb(OpenpilotTestCase):
         time.sleep(0.01)
     assert p.join == {"ssid": "phone", "state": "joined"} and wm.calls == [("activate", "phone")]
 
-  def test_wifi_join_leftover_state(self):
+  def test_wifi_join_never_ends(self):
     from openpilot.system.ui.lib.wifi_manager import WifiState
-    # NetworkManager is joining the target while WifiManager still shows the previous network
-    wm, p = self._picker(works=("phone",))
-    wm.wifi_state = WifiState("home", ConnectStatus.CONNECTING)
-    def go(ssid):
-      if ssid == "phone":
-        threading.Timer(0.5, lambda: setattr(wm, "wifi_state", WifiState("phone", ConnectStatus.CONNECTED))).start()
-    wm._go = go
-    wm._init_wifi_state = lambda: setattr(wm, "wifi_state", WifiState("phone", ConnectStatus.CONNECTING))
-    assert self._join(p, "phone") and p.join["state"] == "joined" and wm.calls == [("activate", "phone")]
-    wm, p = self._picker(works=("home",))  # fails while the previous one was still connecting: goes back to it
-    wm.wifi_state = WifiState("home", ConnectStatus.CONNECTING)
-    assert self._join(p, "phone") and p.join["state"] == "failed" and wm.connected_ssid == "home"
-
-  def test_wifi_join_waits_for_its_turn(self):
-    wm, p = self._picker(works=("phone",))
-    go, jobs = wm._go, []
-    wm._go = lambda ssid: jobs.append(lambda: go(ssid))
-    wm._requests = SimpleNamespace(put=jobs.append)
-    assert p.request({"op": "join", "value": {"ssid": "phone", "password": ""}})
-    time.sleep(1.3)  # longer than the join timeout: a hotspot change is still ahead of it
-    assert p.join["state"] == "joining"
-    for job in jobs:
-      job()
-    t0 = time.monotonic()
-    while p.join["state"] == "joining" and time.monotonic() - t0 < 5:
-      time.sleep(0.01)
-    assert p.join["state"] == "joined"
+    wm, p = self._picker(works=("home",))
+    go = wm._go
+    wm._go = lambda ssid: setattr(wm, "wifi_state", WifiState("new", ConnectStatus.CONNECTING)) if ssid == "new" else go(ssid)
+    assert self._join(p, "new", "longenough") and p.join["state"] == "failed"  # the time is up
+    assert wm.calls[1:] == [("forget", "new"), ("activate", "home")] and wm.connected_ssid == "home"
 
   def test_wifi_join_refused(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
@@ -577,7 +548,7 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert p.request({"op": "join", "value": {"ssid": "new", "password": ""}}) and not p.request({"op": "scan"})  # one job at a time
     while p.join["state"] == "joining" or p._busy.locked():
       time.sleep(0.01)
-    with mock.patch.object(phone_bridge, "scan_wifi", side_effect=OSError("no nmcli")):
+    with mock.patch.object(phone_bridge, "scan_wifi", side_effect=TimeoutError("no scan results")):
       assert p.request({"op": "scan"})  # free again after a job
       while p._busy.locked():
         time.sleep(0.01)
@@ -700,8 +671,8 @@ class TestSettingsWeb(OpenpilotTestCase):
     C = phone_bridge.AutoHotspot(now=lambda: clock[0])
     self.params.put_bool("SettingsWebHotspotOn", False, block=True)
     phone_bridge.remember_hotspot(wm, self.params, C)
-    wm.set_tethering_active(True, _auto=True, keep_station=True)
-    assert calls == [(True, {"keep_station": True})] and C.override is None and not self.params.get_bool("SettingsWebHotspotOn")
+    wm.set_tethering_active(True, _auto=True)
+    assert calls == [(True, {})] and C.override is None and not self.params.get_bool("SettingsWebHotspotOn")
     wm.set_tethering_active(False)
     assert C.override is False
     # the phone sets Auto without the C4 screen
@@ -752,27 +723,23 @@ class TestSettingsWeb(OpenpilotTestCase):
     # left on: turned back on once Wi-Fi setup is done, with forwarding first
     self.params.put_bool("SettingsWebHotspotOn", True, block=True)
     assert phone_bridge.restore_hotspot(FakeWM(), self.params)
-    assert calls[0][0] == "f" and calls[1] == ("t", True, {"keep_station": True})  # never moves wlan0 off home Wi-Fi
-    # hotspot can't start next to home Wi-Fi: retried, then left off (no wlan0 takeover)
+    assert calls[0][0] == "f" and calls[1] == ("t", True, {})
+    # hotspot can't start next to home Wi-Fi: retried, then left off (networkd never takes wlan0 from it)
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(comes_up=False), self.params, settle=0, tries=2, try_wait=0.05)
-    assert [c for c in calls if c[0] == "t"] == [("t", True, {"keep_station": True})] * 2
+    assert [c for c in calls if c[0] == "t"] == [("t", True, {})] * 2
     # home Wi-Fi in range but not joined yet: never started (the wlan0 hotspot would block it)
     calls.clear()
     wm = FakeWM()
     wm.wifi_state = SimpleNamespace(status=ConnectStatus.DISCONNECTED)
-    wm.networks = [SimpleNamespace(ssid="home", is_tethering=False)]
     wm.is_connection_saved = lambda ssid: ssid == "home"
+    wm.scan = lambda: [SimpleNamespace(ssid="cafe"), SimpleNamespace(ssid="home")]
     assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05) and calls == []
-    # at boot the Wi-Fi page is closed, so WifiManager has no scan: NetworkManager's list is used
-    wm.networks = []
-    with mock.patch.object(phone_bridge.subprocess, "run", return_value=SimpleNamespace(stdout="cafe\nhome\n")):
-      assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05) and calls == []
-    with mock.patch.object(phone_bridge.subprocess, "run", side_effect=OSError("no nmcli")):  # unsure: home Wi-Fi kept
-      assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=1, try_wait=0.05) and calls == []
+    wm.scan = mock.Mock(side_effect=TimeoutError("no scan results"))  # unsure: home Wi-Fi kept
+    assert not phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=1, try_wait=0.05) and calls == []
     # only unknown networks around (away from home): started, wlan0 allowed
-    with mock.patch.object(phone_bridge.subprocess, "run", return_value=SimpleNamespace(stdout="cafe\n")):
-      assert phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05)
+    wm.scan = lambda: [SimpleNamespace(ssid="cafe")]
+    assert phone_bridge.restore_hotspot(wm, self.params, settle=0, tries=2, try_wait=0.05)
     # already up (only the UI restarted): left alone
     calls.clear()
     assert not phone_bridge.restore_hotspot(FakeWM(active=True), self.params) and calls == []
@@ -1047,12 +1014,28 @@ def test_network_today_only_and_wlan_station(monkeypatch):
   meter = SimpleNamespace(days=lambda: {"2026-12-01": [1, 2, 3, 4], sw.local_day(): [5, 6, 7, 8]})
   assert sw._usage_days(meter, True) == {sw.local_day(): [5, 6, 7, 8]} and len(sw._usage_days(meter, False)) == 2
   assert sw._usage_days(None, True) == {}
-  # Wi-Fi bytes count unless the hotspot runs on wlan0 (on_station), from the UI's status, no nmcli
-  monkeypatch.setattr(sw, "_nm_devices", lambda: pytest.fail("nmcli used"))
+  # Wi-Fi bytes count unless the hotspot runs on wlan0 (on_station), from the UI's status without asking networkd
+  monkeypatch.setattr(sw, "networkd_state", lambda: pytest.fail("networkd asked"))
   cases = (({"active": True, "on_station": True}, False), ({"active": True, "on_station": False}, True), ({"active": False, "on_station": False}, True))
   for st, station in cases:
     sw.params.put("SettingsWebNetStatus", st, block=True)
     assert sw._wlan_is_station() is station, st
+
+
+def test_network_state(monkeypatch):
+  from openpilot.system.ui.lib.wifi_manager import NO_STATE
+  sw.params = Params()
+  home = {**NO_STATE, "ssid": "home", "connected": True}
+  cases = ((NO_STATE, "", False, None), (home, "home", False, None), ({**home, "connected": False}, "", False, None),
+           ({**home, "hotspot": True, "hotspot_up": True}, "home", True, ("ap0",)), ({**home, "hotspot": True}, "home", False, None),
+           ({**home, "ssid": "own", "hotspot": True, "hotspot_up": True, "on_station": True}, "", True, ("wlan0",)))
+  for state, ssid, on, iface in cases:
+    asked = []
+    monkeypatch.setattr(sw, "networkd_state", lambda s=state: s)
+    monkeypatch.setattr(sw, "_hotspot_clients", lambda ifaces, a=asked: a.append(ifaces) or 2)
+    ns = sw.network_state(today_only=True)
+    assert ns["wifi"]["ssid"] == ssid and ns["wifi"]["connected"] == bool(ssid) and ns["hotspot"]["on"] is on
+    assert ns["hotspot"]["clients"] == (2 if on else 0) and asked == ([iface] if on else [])
 
 
 def test_jetlink_sweep_only_when_allowed(monkeypatch):

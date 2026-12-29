@@ -1,10 +1,13 @@
 """Jetlink page proxied by the phone app: sign-in kept on the C4, cookies never reach the phone, framing only same-origin."""
 import json
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
@@ -238,6 +241,18 @@ class TestJetlinkWeb(JetlinkCase):
     jl._leases = list
     likely, sweep = jl.candidates()
     assert likely == ["192.168.43.87"] and sweep and "192.168.43.1" not in sweep
+
+  def test_discovery_from_networkd(self):
+    from openpilot.system import networkd
+    from openpilot.system.ui.lib.wifi_manager import NO_STATE
+    assert jetlink_web.LEASE_GLOBS == (str(networkd.RUN / "dnsmasq.leases"),)
+    lease = Path(tempfile.mkdtemp()) / "dnsmasq.leases"
+    lease.write_text("1798500000 f0:68:e3:10:b9:7f 192.168.43.87 jetson 01:f0:68:e3:10:b9:7f\n")
+    with mock.patch.object(jetlink_web, "LEASE_GLOBS", (str(lease),)):
+      assert jetlink_web.Jetlink._leases() == ["192.168.43.87"]
+    for on in (True, False):
+      with mock.patch.object(jetlink_web, "networkd_state", return_value={**NO_STATE, "on_station": on}):
+        assert jetlink_web.Jetlink._wlan_hotspot() is on
 
   def _home(self, mac_of, up=("192.168.1.73", "192.168.1.80")):
     import ipaddress

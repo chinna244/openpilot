@@ -8,8 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from opendbc.car.mazda.values import CAR
+from opendbc.car.structs import car
+from opendbc.sunnypilot.car.mazda.long_mode import long_offer
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.common.version import training_version, training_version_sp
+from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, REQUIRED_JSON_VERSION
 from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
   run_migration_zp
 
@@ -76,3 +81,46 @@ class TestLaneCenterUIMigration(OpenpilotTestCase):
   def test_old_key_is_gone(self):
     with pytest.raises(UnknownKeyName):
       Params().get(OLD_LANE_CENTER_READOUT)
+
+
+class TestSunnypilotTrainingSeed(OpenpilotTestCase):
+  """hardwared blocks onroad until sunnypilot's guide is done: only a new install may see it."""
+
+  def test_existing_install_skips_the_guide(self):
+    params = Params()
+    params.put("CompletedTrainingVersion", training_version, block=True)
+    run_migration_zp(params)
+    assert params.get("CompletedTrainingVersionSP") == training_version_sp
+
+  def test_new_install_sees_it(self):
+    params = Params()
+    for stored in (None, "0"):
+      if stored is not None:
+        params.put("CompletedTrainingVersion", stored, block=True)
+      run_migration_zp(params)
+      assert params.get("CompletedTrainingVersionSP") is None
+
+  def test_a_guide_left_open_stays_open(self):
+    params = Params()
+    params.put("CompletedTrainingVersion", training_version, block=True)
+    params.put("CompletedTrainingVersionSP", "0", block=True)
+    run_migration_zp(params)
+    assert params.get("CompletedTrainingVersionSP") == "0"
+
+
+class TestTheDriversPicksStand(OpenpilotTestCase):
+  """fork: upstream moves every install once to its new small model and, on this car, to the radar race. Here both are the driver's."""
+
+  def test_no_switch_of_the_small_model_or_the_radar_method(self):
+    small = {"ref": "ccm", "internalName": "CCM", "minimumSelectorVersion": REQUIRED_JSON_VERSION}
+    picks = {ACTIVE_BUNDLE_KEYS["qcom"]: small, "MazdaRadarMode": 2, "MazdaAlphaLong": 1, "AlphaLongitudinalEnabled": True,
+             "MazdaStockCruise": False, "SpeedLimitPolicy": 2}
+    params = Params()
+    for key, value in picks.items():
+      params.put(key, value, block=True)
+    for _ in range(2):
+      run_migration_zp(params)
+      assert {key: params.get(key) for key in picks} == picks
+      engine = [car.CarParams.CarFw(ecu="engine", fwVersion=b"PW67-188K2-E\x00")]
+      offer = long_offer(CAR.MAZDA_CX5_2022, True, engine, params.get, True)
+      assert offer.on and offer.alpha_switch and not offer.race

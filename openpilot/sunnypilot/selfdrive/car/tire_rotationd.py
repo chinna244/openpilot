@@ -14,7 +14,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.car import tire_rotation
-from openpilot.sunnypilot.selfdrive.car.tire_pressure import ROTATION_PARAM
+from openpilot.sunnypilot.selfdrive.car.tire_pressure import RESTART, ROTATION_PARAM
 from openpilot.sunnypilot.selfdrive.car.tpms_read import BUS, DIDS, RX_ADDR, TEMP_DIDS, parse_reply, to_celsius, to_psi
 
 WHEEL_SPEEDS = 0x215   # FL FR RL RR, 0.01 kph from -100
@@ -25,6 +25,15 @@ SETTLE_S = 60.0        # after parking, the log is still being closed
 POLL_S = 60.0
 READ_TIMEOUT_S = 1200.0
 SEGMENT = re.compile(r"^([0-9a-f]{8}--[0-9a-f]{10})--(\d+)$")
+
+
+def on_device(root: str) -> list[str]:
+  """Every route with a segment here, the one being recorded too, oldest first."""
+  found: dict[str, float] = {}
+  for entry in os.scandir(root):
+    if m := SEGMENT.match(entry.name):
+      found[m[1]] = max(found.get(m[1], 0.0), entry.stat().st_mtime)
+  return sorted(found, key=found.__getitem__)
 
 
 def routes(root: str) -> list[tuple[str, list[str]]]:
@@ -96,11 +105,18 @@ def read_apart(logs: list[str]) -> dict | None:
 
 def check(params: Params, root: str, read=read_apart) -> int:
   """Look at the drives not seen yet, saving after each one. Returns how many."""
-  state = tire_rotation.new_state(params.get(ROTATION_PARAM))
+  saved = params.get(ROTATION_PARAM)
+  state = tire_rotation.new_state(saved)
+  if isinstance(saved, dict) and saved.get(RESTART):  # the driver swapped two tires: what was driven before says nothing about now
+    state["seen"] = on_device(root)[-SEEN:]
+    params.put(ROTATION_PARAM, state, block=True)
   new = [(route, logs) for route, logs in routes(root)[-NEW_ROUTES:] if route not in state["seen"]]
-  for route, logs in new:
+  for n, (route, logs) in enumerate(new):
     drive = read(logs)
-    state = tire_rotation.new_state(params.get(ROTATION_PARAM))  # the driver may have set a side in the app meanwhile
+    saved = params.get(ROTATION_PARAM)  # the driver may have set a side in the app meanwhile
+    if isinstance(saved, dict) and saved.get(RESTART):  # or swapped two tires on the C4: the next check starts over
+      return n
+    state = tire_rotation.new_state(saved)
     before = state["order"]
     if drive is not None and any(x is not None for x in drive.values()):
       try:

@@ -4,7 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-A V6 update reads the calibration set itself (session.raised_set): a stock backup that never read it is enough, and nothing but two
+fork: a flash of an image that raises some sets alone (session.V6_RAISED_SETS: V6.1, set 5) reads the calibration
+set itself (raised_set): a stock backup that never read it is enough, and nothing but two
 valid, equal reads of a set V6 raises goes on. A refusal waits for the full compare, which locks angle steering on firmware we do not
 know; nothing is erased.
 """
@@ -14,7 +15,7 @@ import os
 
 import pytest
 
-from openpilot.sunnypilot.system.eps_flash import ccp, checksums, release as R, session as S, vbf as V, view
+from openpilot.sunnypilot.system.eps_flash import ccp, checksums, session as S, vbf as V, view
 from openpilot.sunnypilot.system.eps_flash.tests.test_eps_flash import assist_ram, patched
 from openpilot.sunnypilot.system.eps_flash.tests.v6_car import V6Car
 
@@ -24,6 +25,7 @@ OLD = {}                                  # a backup from before the field
 class SetCar(V6Car):
   def __init__(self, tmp_path, monkeypatch, start="new", *backups):
     super().__init__(tmp_path, monkeypatch, start)
+    monkeypatch.setattr(S, "V6_RAISED_SETS", {self.sha["v6"]: (5,)})
     self.give(*(backups or [OLD]))
     self.asked: list[bytes] = []
     self.eps.on_request = lambda req: self.asked.append(bytes(req))
@@ -127,15 +129,24 @@ def test_a_cut_update_is_finished_without_a_read(car):
   assert c.tap("finish") and c.held() == "v6" and len(c.sent()) == n
 
 
-def test_other_updates_read_nothing(car):
-  c = car(start="old")
-  c.plain = True                          # the page's update, without rom R
-  assert c.tap("update") and c.held() == "new" and not c.sent() and c.record is None
+def test_an_image_that_raises_every_set_reads_nothing(car):
+  c = car({"assist_set": 8})
+  c.three()
+  assert "update" not in c.page()[1] and c.tap("install_v6") and c.held() == "v6 other" and not c.sent() and c.record is None
+
+
+def test_from_stock_it_is_read_too(car):
+  c = car(start="stock")
+  c.eps.ccp.ram.update(assist_ram(8))
+  assert not c.tap("install") and "set 8 is not" in c.d.result["msg"] and c.held() == "stock" and not c.eps.tried and not c.locked
+  c.eps.ccp.ram.update(assist_ram(5))
+  c.d._run("install")
+  assert c.held() == "v6" and [e["sets"] for e in c.record] == [[8, 8], [5, 5]]
 
 
 def test_the_way_back_reads_nothing(car):
   c = car(start="v6")
-  assert c.tap("restore_stock") and c.tap("install") and not c.sent() and c.record is None
+  assert c.tap("restore_stock") and c.held() == "stock" and not c.sent() and c.record is None
 
 
 # ------------------------------------------------------------------ stops, with nothing erased
@@ -144,9 +155,9 @@ def test_the_way_back_reads_nothing(car):
 def test_every_other_set(car, s):
   c = car()
   c.eps.ccp.ram.update(assist_ram(s))
-  c.refused(f"set {s} is not one V6 raises")
+  c.refused(f"set {s} is not one this image raises")
   assert [e["sets"] for e in c.record] == [[s, s]] and c.record[0]["why"]
-  assert view.status(c.d.snapshot()) == ("No V6 update", "Nothing changed. The log says why.")
+  assert view.status(c.d.snapshot()) == ("Not installed", "Nothing changed. The log says why.")
 
 
 BAD = {"learn pending": ({"learn": 1}, "config learn pending"), "erased": ({"cfg": 0xFFFFFF}, "configuration erased"),
@@ -257,23 +268,14 @@ def test_an_error_of_the_transport_still_ends_the_session(car):
   c.refused("read failed: no bus")
 
 
-@pytest.mark.parametrize("why", ["no application", "no file", "another image", "no backup", "no disk"])
+@pytest.mark.parametrize("why", ["no application", "no backup", "no disk"])
 def test_what_is_asked_before_or_with_it(car, monkeypatch, why):
   c = car({"assist_set": 5, "assist_sets": [5, 5]})
-  if why in ("no file", "another image"):
-    monkeypatch.setattr(R, "V6_RELEASED", False)
   if why == "no application":
     monkeypatch.setattr(S, "identify", lambda ctx, listen_s=0.0: {"where": "silent"})
     with pytest.raises(S.Abort, match="does not answer") as e:
-      S.run_flash(c.ctx(), "update", rom="R")
+      S.run_flash(c.ctx(), "update")
     assert e.value.reason == "silent" and not e.value.fatal and not c.eps.tried and b"\x10\x02" not in c.asked
-  elif why == "no file":
-    os.unlink(R.V6_TEST_FILE)
-    c.refused("it needs")
-  elif why == "another image":
-    with open(R.V6_TEST_FILE, "w") as f:
-      f.write("ab" * 32)
-    c.refused("does not hold the sha256")
   elif why == "no backup":
     st = c.d.store()                      # the dump too: a stock image proves itself without a record
     for n in os.listdir(st.dumps):
@@ -297,7 +299,7 @@ def test_the_record_decides_nothing_for_the_update(car):
   path = os.path.join(c.d.store().unit_dir, S.SET_READS)
   S._write_json(path, [{"ts": "t", "sets": [5, 5], "why": None}])
   c.eps.ccp.ram.update(assist_ram(8))
-  c.refused("set 8 is not one V6 raises")
+  c.refused("set 8 is not one this image raises")
   assert len(c.record) == 2
   c.eps.ccp.ram.update(assist_ram(5))
   with open(path, "w") as f:

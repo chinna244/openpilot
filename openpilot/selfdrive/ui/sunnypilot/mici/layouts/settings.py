@@ -17,8 +17,9 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMi
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.software import SoftwareLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.steering import SteeringLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tires import TiresBigButton, TiresLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tires import CarBigButton, CarLayoutMici, supported
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.trips import TripsLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.vehicle import VehicleLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.visuals import VisualsLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.sunnypilot.ui_state import set_always_offroad
@@ -60,11 +61,12 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     panels = [
       (tr("models"),    ModelsLayoutMici,    gui_app.texture(f"{SP_ICON}/icon_models.png", 64, 64)),
-      (tr("cruise"),    CruiseLayoutMici,    gui_app.texture(f"{SP_ICON}/icon_vehicle.png", 64, 64)),
+      (tr("cruise"),    CruiseLayoutMici,    gui_app.texture("icons/speed_limit.png", 64, 64)),
       (tr("steering"),  SteeringLayoutMici,  gui_app.texture(f"{SP_ICON}/icon_lateral.png", 64, 64)),
       (tr("display"),   DisplayLayoutMici,   gui_app.texture(f"{SP_ICON}/icon_display.png", 64, 64)),
       (tr("visuals"),   VisualsLayoutMici,   gui_app.texture(f"{SP_ICON}/icon_visuals.png", 64, 64)),
       (tr("trips"),     TripsLayoutMici,     gui_app.texture(f"{SP_ICON}/icon_trips.png", 64, 64)),
+      (tr("vehicle"),   VehicleLayoutMici,   gui_app.texture(f"{SP_ICON}/icon_vehicle.png", 64, 64)),
     ]
 
     sp_buttons = []
@@ -72,12 +74,14 @@ class SettingsLayoutSP(OP.SettingsLayout):
       panel = panel_cls()
       btn = SettingsBigButton(label, "", icon)
       btn.set_click_callback(lambda p=panel: gui_app.push_widget(p))
+      if panel_cls is VehicleLayoutMici:   # for a car that sends something to show
+        btn.set_visible(lambda: bool(ui_state.vehicle_info) and not supported())   # fork: the CX-5 has its own page
       sp_buttons.append(btn)
 
-    tires_panel = TiresLayoutMici()
-    tires_btn = TiresBigButton()
-    tires_btn.set_click_callback(lambda: gui_app.push_widget(tires_panel))
-    sp_buttons.append(tires_btn)
+    car_panel = CarLayoutMici()
+    car_btn = CarBigButton()
+    car_btn.set_click_callback(lambda: gui_app.push_widget(car_panel))
+    sp_buttons.append(car_btn)
 
     sunnylink_panel = SunnylinkLayoutMici()
     sunnylink_btn = SunnylinkBigButton(tr("sunnylink"), "", gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/sunnylink.png", 76, 44))

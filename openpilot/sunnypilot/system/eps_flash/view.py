@@ -24,28 +24,30 @@ import time
 from typing import NamedTuple
 
 from openpilot.sunnypilot.system.eps_flash import release as R
-from openpilot.sunnypilot.system.eps_flash.session import KIT_NAMES, counted, NEWER_OPEN, PART, STOCK_F188, closed, load_releases
+from openpilot.sunnypilot.system.eps_flash.session import KIT_NAMES, counted, NEWER_OPEN, PART, STOCK_F188, V6_OTHER_SHA256, V6_RESULT_SHA256, closed, \
+  load_releases
 
 TITLES = {
   "backup": "back up",
   "check": "check EPS",
   "install": "install",
   "update": "update",
-  "update_v6": "update",
   "finish": "finish",
   "restore_stock": "restore",
+  "install_v6": f"install {R.OTHER_NAME}",      # fork: upstream's V6, always behind the others and never an update
   "stop": "stop",
   "log": "log",
 }
 ACTIONS = tuple(TITLES)
 
 # the one confirmation of an action that erases, or that throws away a running backup. {to}: the release it writes
-V6_NAME = "V6.1"                 # the image session.V6_RESULT_SHA256 pins, by its name in releases.json
-SLIDER = {"install": "install {to}", "update": "update to {to}", "update_v6": f"update to {V6_NAME}", "restore_stock": "restore stock",
-          "finish": "finish update", "check": "check EPS", "stop": "stop backup"}
+SLIDER = {"install": "install {to}", "update": "update to {to}", "restore_stock": "restore stock",
+          "install_v6": f"install {R.OTHER_NAME}\nless torque", "finish": "finish update", "check": "check EPS", "stop": "stop backup"}
 _KEEP = "Stay parked and keep the ignition on."
-CONFIRM = {"install": f"Install {{to}}? It takes about 70 seconds. {_KEEP}", "update": f"Update to {{to}}? It takes about 90 seconds. {_KEEP}",
-           "update_v6": f"Update to {V6_NAME}? It takes about 90 seconds. {_KEEP}",
+_LESS = f"{R.OTHER_NAME} has less steering torque than {R.OFFERED_NAME} below about 35 mph."
+_UNTRIED = f"Changing {R.OFFERED_NAME} to {R.OTHER_NAME} has never been done on a car."
+CONFIRM = {"install": f"Install {{to}}? It takes about 90 seconds. {_KEEP}", "update": f"Update to {{to}}? It takes about 90 seconds. {_KEEP}",
+           "install_v6": f"Install {R.OTHER_NAME}? {_LESS} It takes about 90 seconds. {_KEEP}",
            "restore_stock": f"Restore the stock firmware? It takes about 90 seconds. {_KEEP}",
            "finish": f"Finish the update? It takes about 90 seconds. {_KEEP}",
            "check": "Check the EPS? There is no steering assist for 10 seconds. Stay parked, engine off. Nothing is erased.",
@@ -86,14 +88,14 @@ def say(text: str, title: str, body: str = "", icon: str = WARN, tap: str | None
   return Line(text, Brief(title, body, icon, tap))
 
 
-# why there is no V6 button (session.v6_problem)
-V6_WHY = {"backup": say("no stock backup here.", "", f"no {V6_NAME}: there is no\nstock backup here"),
-          "refused": say("this EPS refused an erase before.", "", f"no {V6_NAME}: a part\nrefused an erase"),
-          "memory": say("the record of its erases is damaged.", "", f"no {V6_NAME}: its erase\nrecord is damaged"),
-          "record": say("no clean install on record. Restore stock first.", "", f"for {V6_NAME}, first restore\nstock, then V5.2"),
-          "worn": say("a part has reached its erase limit.", "", f"no {V6_NAME}: a part is\nworn out"),
-          "set": say("its backup has no assist set that it is made for.", "", f"no {V6_NAME} for this car's\nsteering"),
-          "image": say("this comma lacks its image.", "", f"no {V6_NAME} image on\nthis comma")}
+# why there is no Install or Update (session.v6_problem)
+V6_WHY = {"backup": say("no stock backup here.", "", f"no {R.OFFERED_NAME}: there is no\nstock backup here"),
+          "refused": say("this EPS refused an erase before.", "", f"no {R.OFFERED_NAME}: a part\nrefused an erase"),
+          "memory": say("the record of its erases is damaged.", "", f"no {R.OFFERED_NAME}: its erase\nrecord is damaged"),
+          "record": say("no clean install on record. Restore stock first.", "", f"for {R.OFFERED_NAME}, first\nrestore stock"),
+          "worn": say("a part has reached its erase limit.", "", f"no {R.OFFERED_NAME}: a part is\nworn out"),
+          "set": say("its backup has no assist set that it is made for.", "", f"no {R.OFFERED_NAME} for this car's\nsteering"),
+          "image": say(f"this comma lacks the {R.OFFERED_NAME} image.", "", f"no {R.OFFERED_NAME} image on\nthis comma")}
 
 BACKUP_FIRST = say("Back up this EPS: the read shows what it holds.", "back up", "unknown firmware,\na backup identifies it", tap="backup")
 OTHER_F188 = say("Not firmware this comma knows. Back up, then send us the log.", "back up", "unknown firmware,\nthen send us the log", tap="backup")
@@ -133,7 +135,7 @@ BATTERY_RE = re.compile(r"battery ([\d.]+) V, need ([\d.]+) V \((.*)\)")
 START_ENGINE = Brief("back up stock first", "start the engine\nand stay parked", UPDATE)
 BACKUP_TIME = Line("Start the engine, then back up. About 10 min.", START_ENGINE)   # 85,200 reads of 5 bytes, 6.5 ms each on the emulator
 
-RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating",
+RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Installing", "update": "Updating", "install_v6": "Installing",
            "finish": "Installing",
            "restore_stock": "Restoring", "check": "Checking EPS"}
 # the camera latches an LKAS fault while the EPS is in its boot, and other modules log it as missing: a restart
@@ -141,7 +143,7 @@ RUNNING = {"identify": "Reading EPS", "backup": "Backing up", "install": "Instal
 RESTART = "Ignition off and on to clear the dash."
 CYCLE = "turn the ignition\noff, then on"
 WINDOW = say("Ignition off 5 s, then on.", "turn ignition off", "wait 5 seconds, then\nturn it on again", BAD)
-DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART),
+DONE = {"backup": ("Backed up", "Copy the backup off the comma."), "install": ("Installed", RESTART), "install_v6": ("Installed", RESTART),
         "update": ("Updated", RESTART), "finish": ("Installed", RESTART), "restore_stock": ("Restored", RESTART),
         "check": ("Checked", RESTART)}
 
@@ -200,8 +202,7 @@ REASONS = {"key": ("Key refused", KEY),
            "silent": ("No EPS answer", say("Ignition on, then try again.", "EPS not answering", "turn ignition on,\nthen try again")),
            "no_release": ("No release", NO_RELEASE),
            "image": ("Stopped", say("The new firmware failed its checks. Nothing changed.", "{op} stopped", "new firmware is bad,\nnothing changed")),
-           "held": ("Update held", say("V5.2 was put on by command. Nothing changed.", "update held", "V5.2 was put on by\ncommand, left alone")),
-           "v6": ("No V6 update", say("Nothing changed. The log says why.", "V6 not installed", "nothing changed,\nthe log says why")),
+           "v6": ("Not installed", say("Nothing changed. The log says why.", "not installed", "nothing changed,\nthe log says why")),
            "panda": ("Panda not ready", say("Restart the comma.", "panda not ready", "restart the comma")),
            "vin": ("Car not read yet", NOT_READ)}
 # the same findings on a unit in its boot, where the driver has to hear first that the car is not to be driven
@@ -286,12 +287,7 @@ def held_name(st: dict) -> str:
 def offered_name(st: dict) -> str | None:
   """The release that Install or Update would write now, or None."""
   o = st.get("offers") or {}
-  if o.get("v6") and not o.get("update"):
-    return V6_NAME
-  if not (o.get("update") or o.get("flash")):
-    return None
-  patch, to = o.get("patch") or {}, o.get("update_to")
-  return release_name(patch.get("result_sha256"), to, patch.get("cal_id")) or (f"build {to:02X}" if isinstance(to, int) else R.OFFERED_NAME)
+  return R.OFFERED_NAME if o.get("update") or o.get("flash") else None
 
 
 def angle_line(st: dict) -> str:
@@ -358,7 +354,8 @@ def _stuck(st: dict) -> tuple[str, str] | None:
 def _limit(st: dict) -> tuple[str, str] | None:
   """A part of a running EPS reached the kit's erase limit, and nothing else is left to do about it."""
   o, fw = st.get("offers") or {}, firmware(st)
-  if not o.get("worn") or o.get("no_dump") or fw not in ("stock", "angle") or any(o.get(k) for k in ("flash", "update", "restore", "check")):
+  if not o.get("worn") or o.get("no_dump") or o.get("v6_hold") or fw not in ("stock", "angle") or \
+     any(o.get(k) for k in ("flash", "update", "restore", "check")):
     return None
   return ("Stock firmware" if fw == "stock" else "Angle firmware"), say(
     f"The EPS works. {_reached(o['worn'])}: no more changes.", "erase limit reached", "the EPS works, but\ntakes no more changes")
@@ -406,15 +403,6 @@ def _warning(part: str, barred: bool) -> Line:
   return say(f"{part} refused an erase. Trying again could leave the car without power steering.", "risky to try again", _RISK, BAD)
 
 
-def _update_first(st: dict) -> bool:
-  """An update is open and erases none of the parts that refused (session.update_blocks, from the patches); a restore would, and
-  a second refusal closes the updates."""
-  j = st.get("journal") or {}
-  marks = {a for a in j.get("refused") or {} if a in counted(j)}
-  o = st.get("offers") or {}
-  return bool(marks and o.get("update") and "update_erases" in o) and not marks & {*o["update_erases"]}
-
-
 def ask_parked(st: dict | None) -> bool:
   """The driver has to say that the car is parked with the engine off: the EPS sits in its boot and nothing else can."""
   return bool((st or {}).get("ask_parked"))
@@ -425,16 +413,36 @@ def risky(action: str, st: dict | None) -> bool:
   return action not in ("finish", "check", "stop") and _marked(st or {}) is not None
 
 
+def _on_v61(st: dict | None) -> bool:
+  return _ident(st or {}).get("result_sha256") == V6_RESULT_SHA256
+
+
+def _finishes_v6(st: dict | None) -> bool:
+  """fork: the stopped flash was writing V6, the driver's own choice: Finish says so, and does not call it an update."""
+  return ((st or {}).get("journal") or {}).get("target_sha256") == V6_OTHER_SHA256
+
+
+def question(action: str, st: dict | None) -> str:
+  """What an action is called where it is confirmed."""
+  if action == "finish" and _finishes_v6(st):
+    return f"finish {R.OTHER_NAME} install"
+  return SLIDER[action].format(to=offered_name(st or {}) or R.OFFERED_NAME)
+
+
 def slider(action: str, st: dict | None) -> str:
   """The comma 4's confirmation; two lines fit beside its handle."""
   if ask_parked(st) and action != "stop":
     return "parked with\nengine off"
-  return "risk losing\nsteering" if risky(action, st) else SLIDER[action].format(to=offered_name(st or {}) or R.OFFERED_NAME)
+  return "risk losing\nsteering" if risky(action, st) else question(action, st)
 
 
 def confirm(action: str, st: dict | None) -> str:
   """The same question on the comma 3X, which has no slider: a dialog."""
   text = CONFIRM[action].format(to=offered_name(st or {}) or R.OFFERED_NAME)
+  if action == "install_v6" and _on_v61(st):
+    text = text.replace(_LESS, f"{_LESS} {_UNTRIED}")
+  if action == "finish" and _finishes_v6(st):
+    text = f"Finish installing {R.OTHER_NAME}? {_LESS} It takes about 90 seconds. {_KEEP}"
   if ask_parked(st) and action != "stop":
     return f"Is the car parked with the engine off? The comma cannot read it from this car. {text}"
   if not risky(action, st):
@@ -451,7 +459,7 @@ def _found(st: dict, why: str) -> Line:
 
 
 def _primary(st: dict) -> tuple[str, bool]:
-  return next(((a, on) for a, on in buttons(st) if a not in ("log", "stop")), ("", False))
+  return next(((a, on) for a, on in buttons(st) if a not in ("log", "stop", "install_v6")), ("", False))
 
 
 def _for(st: dict, text: Line) -> Line:
@@ -472,7 +480,7 @@ def _next(st: dict, text: str, body: str, icon: str, title: str) -> Line:
 
 def _tries_again(a: str, action: str) -> bool:
   """The button a is the operation that stopped."""
-  return a == action or (a == "update_v6" and action == "update")
+  return a == action
 
 
 def _go(st: dict, text: str) -> Line:
@@ -546,7 +554,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
   if action != "identify" and state == "fatal" and _way_on(st):
     if firmware(st) != "unfinished" and (st.get("offers") or {}).get("check"):
       return STOPPED, CHECK_FIRST            # it stopped after the last write: the EPS runs
-    then = "finish the update" if (st.get("offers") or {}).get("resume") else "restore stock"
+    then = (f"finish the {R.OTHER_NAME} install" if _finishes_v6(st) else "finish the update") if (st.get("offers") or {}).get("resume") else "restore stock"
     return STOPPED, say(f"Turn the ignition off, then on, and {then}.", NO_POWER, "do not drive. turn the\nignition off, then on", BAD)
   if action != "identify" and state == "failed" and _way_on(st):
     return STOPPED, _again(st, action)
@@ -554,7 +562,7 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
     # the recovery could only complete an angle release, or did with the fewest erases
     part = _marked({**st, "identity": {**_ident(st), "recognized": True}})
     return NOT_RESTORED, say(
-      f"The EPS works. {part} of it would not erase." + (" Tap update." if _update_first(st) else "") if part else
+      f"The EPS works. {part} of it would not erase." if part else
       "The EPS works, on angle firmware." + (" You can try again." if _way_on(st) else ""),
       "stock not restored", "the EPS works, but a\npart would not erase" if part else "the EPS works, still\non custom firmware")
   if action == "backup" and state == "done" and blocked in REASONS:
@@ -592,6 +600,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
       if o.get("restore_given_up"):
         return "Angle locked", say(f"The EPS works. {part or 'A part'} of it would not erase. Send us the log.",
                                    "part will not erase", "the EPS works,\nsend us the log")
+      if (why := _no_restore(st)) and not o.get("check"):          # there is no button to name
+        return "Angle locked", say(f"The EPS works. {why}", "no stock backup" if o.get("no_dump") else "erase limit reached",
+                                   "the EPS works, but it\ncannot go back to stock")
       return "Angle locked", say("The EPS works. Restore stock.", "restore", "the EPS works, only\nstock is possible now", tap="restore_stock")
     if o.get("check") and not gate:
       return "Angle locked", UNLOCK_CHECK if st.get("lock") else CHECK_FIRST
@@ -606,17 +617,13 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
       return "Angle firmware", say(text, "erase limit reached", "the EPS works, but it\ncannot go back to stock")
     if part and not gate:
       name = _release(st)
-      line = say(f"{part} refused: tap update. A restore could leave the car without power steering.", "do not restore", _RISK, BAD)
-      return f"{name} firmware" if name else "Angle firmware", line if _update_first(st) else _warning(part, closed(st.get("journal")))
+      return f"{name} firmware" if name else "Angle firmware", _warning(part, closed(st.get("journal")))
     if o.get("v6_why") in V6_WHY:
       why = V6_WHY[o["v6_why"]]
-      return "Angle firmware", Line(f"{angle_line(st)}. No {V6_NAME}: {why}", why.brief._replace(title=f"{now} installed"))
+      return "Angle firmware", Line(f"{angle_line(st)}. No {R.OFFERED_NAME}: {why}", why.brief._replace(title=f"{now} installed"))
     if to:
       return "Angle firmware", _for(st, gate) if gate else _go(st, angle_line(st))
     # nothing newer: a gate only stands in the way of a restore, whose own button says so
-    if o.get("update_held"):
-      return "Angle firmware", say(gate or "V5.2, installed by command. Its update is held back.",
-                                   f"{now} installed", "put on by command,\nupdates are held", OK)
     return "Angle firmware", say(gate or angle_line(st), "up to date", f"{now} installed", OK)
   if fw == "stock" and blocked in REASONS:
     return "Unknown firmware", _found(st, blocked)           # why there is no install: before what the backup needs
@@ -632,6 +639,9 @@ def status(st: dict | None, is_stale: bool = False) -> tuple[str, str]:
       return "Stock firmware", _go(st, "Copy the backup off the comma.")
     if not gate and o.get("no_release"):
       return "Stock firmware", NO_RELEASE
+    if not gate and o.get("v6_why") in V6_WHY and not o.get("no_dump"):
+      why = V6_WHY[o["v6_why"]]
+      return "Stock firmware", Line(f"No {R.OFFERED_NAME}: {why}", why.brief._replace(title="stock installed"))
     if not gate and o.get("backup") and not o.get("flash"):
       return "Stock firmware", BACKUP_TIME
     return "Stock firmware", _for(st, gate) if gate else say("", "stock installed", "nothing to install", OK)
@@ -704,13 +714,15 @@ def buttons(st: dict | None) -> list[tuple[str, bool]]:
       out.append(("install", ready_erase))
     else:
       out.append(("backup", bool(o.get("backup")) and ready_backup))
+    if o.get("other_v6"):
+      out.append(("install_v6", ready_erase))
   elif fw == "angle":
     if o.get("update"):
       out.append(("update", ready_erase))
-    if o.get("v6"):
-      out.append(("update_v6", ready_erase))
     if o.get("restore"):
       out.append(("restore_stock", ready_erase))        # where not, the card says why (_no_restore)
+    if o.get("other_v6"):
+      out.append(("install_v6", ready_erase))
   elif fw == "unfinished":
     if o.get("resume"):
       out.append(("finish", ready_erase))
@@ -727,7 +739,7 @@ def log_lines(st: dict | None) -> list[str]:
   return list((st or {}).get("plain") or [])[-8:]
 
 
-LOG_WORD = {"backup": "backup", "install": "install", "finish": "install", "update": "update",
+LOG_WORD = {"backup": "backup", "install": "install", "install_v6": "install", "finish": "install", "update": "update",
             "restore_stock": "restore", "check": "check"}
 
 
@@ -747,9 +759,13 @@ def button_text(action: str, st: dict | None) -> str:
   gates = st.get("gates_backup" if action == "backup" else "gates_erase") or []
   if (b := gate_text(gates).brief) is not None:
     return b.title
-  if action in ("install", "update", "update_v6"):
+  if action in ("install", "update"):
     return _go(st, "").brief.text
-  return {"backup": "with the engine on,\nabout 10 min", "check": "no assist for 10 s", "finish": "the stopped update",
+  if action == "install_v6":
+    # two short lines beside the icon; the whole of it is in confirm(), on the phone
+    return f"less torque than {R.OFFERED_NAME}\nunder 35 mph" + (", untried" if _on_v61(st) else "")
+  return {"backup": "with the engine on,\nabout 10 min", "check": "no assist for 10 s",
+          "finish": f"the stopped {R.OTHER_NAME} install" if _finishes_v6(st) else "the stopped update",
           "restore_stock": "stock firmware,\nfrom your backup"}.get(action, "")
 
 
@@ -805,7 +821,7 @@ def guide(st: dict | None) -> Said | None:
   action, state = st.get("action") or "", st.get("state")
   if _running(st) or (state in ("failed", "fatal") and action != "identify"):
     return None
-  if action == "install" and state == "done" and not (st.get("offers") or {}).get("check"):
+  if (action in ("install", "install_v6") or (action == "finish" and _finishes_v6(st))) and state == "done" and not (st.get("offers") or {}).get("check"):
     return Said("installed", _done(st, action)[1])
   if firmware(st) == "angle":
     return _angle_update(st)
@@ -899,6 +915,8 @@ def not_ready_card(st: dict) -> Said | None:
                                                "EPS not ready", "engine off, charge the\nbattery, then try again"))
   if car.get("rested") and car.get("ignition") and not st.get("engine"):
     a, _ = _primary(st)
+    if st.get("action") == "install_v6":
+      return Said("EPS not ready", say("Ready now: try again.", "EPS ready now", f"try to install {R.OTHER_NAME}\nagain", UPDATE))
     return Said("EPS not ready", say("Ready now: try again.", "try again", "the EPS is ready now", UPDATE, a))
   rest = rest_card(st, car)
   if rest is None:
@@ -932,6 +950,11 @@ STEP_S = {"held": 9.0, "backup": 0.5, "image": 1.0, "unlock": 1.0, "driver": 1.0
           "whole": 5.0, "restart": 1.5, "final": 8.5}
 CHECK_S = 10.0
 OP = {**LOG_WORD, "finish": "update"}
+
+
+def _op(st: dict) -> str:
+  a = st.get("action") or ""
+  return "install" if a == "finish" and _finishes_v6(st) else OP.get(a, "update")
 
 
 def _step_s(k: str) -> float:
@@ -1001,7 +1024,7 @@ def brief(st: dict | None, is_stale: bool = False) -> Brief | Progress:
   b = card(st, is_stale).detail.brief
   if isinstance(b, Progress):
     return b
-  return b._replace(title=b.title.format(op=OP.get(st.get("action") or "", "update")), tap=b.tap if b.tap and (b.tap, True) == _primary(st) else None)
+  return b._replace(title=b.title.format(op=_op(st)), tap=b.tap if b.tap and (b.tap, True) == _primary(st) else None)
 
 
 # ------------------------------------------------------------------ the comma 3X
@@ -1020,7 +1043,7 @@ def rows(st: dict | None, is_stale: bool = False) -> Rows:
   st = st or {}
   c, fw, shown = card(st, is_stale), firmware(st), dict(buttons(st))
   to = offered_name(st)
-  a = next((k for k in shown if k not in ("log", "stop", "restore_stock")), None)
+  a = next((k for k in shown if k not in ("log", "stop", "restore_stock", "install_v6")), None)       # fork: V6 has no row here
   installed = {"stock": "Stock", "angle": held_name(st), "unfinished": "Not finished", "unknown": "Unknown"}.get(fw, "Not read yet")
   o, restore, text = st.get("offers") or {}, shown.get("restore_stock"), str(c.detail)
   available = c.title
@@ -1031,7 +1054,7 @@ def rows(st: dict | None, is_stale: bool = False) -> Rows:
       available = f"{to} available"
     elif fw == "angle" and a is None and c.title != _low(NOT_RESTORED):
       up_to_date = c.detail.brief.icon == OK
-      available = "updates are held" if o.get("update_held") else "up to date" if up_to_date else "no update"
+      available = "up to date" if up_to_date else "no update"
       if up_to_date:
         # nothing to do: a gate only stands in the way of a restore, whose button is grey then
         text = "" if restore is not False else str(gate_text(st.get("gates_erase")))
@@ -1067,11 +1090,12 @@ def prompt(st: dict | None) -> Prompt | None:
     return Prompt(_title(b.title), "Turn the ignition off, then on. This clears the dash warnings." if b.text == CYCLE else str(c.detail))
   a, on = _primary(st)
   label = "Try Again" if _tries_again(a, action) and state == "failed" else \
-    {"finish": "Finish Update", "restore_stock": "Restore Stock", "backup": "Back Up", "check": "Check EPS"}.get(a, TITLES.get(a, "").capitalize())
+    {"finish": f"Finish {R.OTHER_NAME} Install" if _finishes_v6(st) else "Finish Update",
+     "restore_stock": "Restore Stock", "backup": "Back Up", "check": "Check EPS"}.get(a, TITLES.get(a, "").capitalize())
   a = a if on else None
   if firmware(st) == "unfinished" and isinstance(b, Brief) and b.title == NO_POWER:
     return Prompt("No Power Steering", f"Do not drive. {c.detail}", a, label)
-  title = f"{OP[action]} stopped" if c.title == _low(STOPPED) else c.title
+  title = f"{_op(st)} stopped" if c.title == _low(STOPPED) else c.title
   return Prompt(_title(title), str(c.detail), a, label)
 
 

@@ -1,18 +1,16 @@
-"""Runs the Wi-Fi / hotspot changes the phone settings app (system/settings_web) asks for, on the UI's own WifiManager.
+"""Runs the Wi-Fi / hotspot changes the phone settings app (system/settings_web) asks for.
 
-The hotspot (concurrent ap0 or fallback on wlan0), its band and password belong to this process's WifiManager; a
-second WifiManager in another process would fight it. The phone app writes SettingsWebNetRequest; this applies it and
-publishes the state back in SettingsWebNetStatus.
+networkd owns Wi-Fi and the hotspot (on ap0, or on wlan0 as fallback) and serves several WifiManagers: this has its own, since
+the UI's only follows networkd while the C4's network page is open. The phone app writes SettingsWebNetRequest; this applies it
+and publishes the state back in SettingsWebNetStatus.
 """
-import os
-import re
 import subprocess
 import threading
 import time
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, WifiState
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, Network, SecurityType, WifiManager
 
 POLL_S = 0.5
 STATUS_S = 2.0
@@ -21,12 +19,48 @@ AUTO_KEY = "SettingsWebHotspotAuto"
 AUTO_OFF_AFTER_S = 600.0  # hotspot stays on this long after the drive / the Jetson hold ends
 AUTO_RETRY_S = 30.0  # a start or stop that didn't take is tried again after this
 HOLD_PATTERN = "[j]etlink_hold.py"  # the app's Wake (or the PC's); the [j] keeps pgrep off itself
-READY_TIMEOUT_S = 120.0  # WifiManager setup at boot
+READY_TIMEOUT_S = 120.0  # until networkd is up at boot
 SETTLE_S = 30.0  # at boot, time for the client radio to join a known Wi-Fi before the hotspot starts
 TRIES, TRY_WAIT_S = 3, 20.0
-JOIN_TIMEOUT_S = 30.0  # joining a network, and going back to the previous one after a failed join
-JOIN_QUEUE_S = 120.0  # hotspot changes asked for before the join run first
-JOIN_GONE_S = 2.0  # not joining any more for this long: the join failed
+JOIN_TIMEOUT_S = 35.0  # joining a network, and going back to the previous one after a failed join. networkd gives up after 30
+SCAN_TIMEOUT_S = 20.0
+
+
+class BridgeWifiManager(WifiManager):
+  """Shared by the threads here. _loop() keeps it up to date"""
+
+  def __init__(self):
+    super().__init__()
+    self._active = False
+    self._lock = threading.RLock()
+    self.ready = threading.Event()  # once networkd has sent the hotspot's band, password and state
+
+  def _request(self, *request, **state):
+    with self._lock:
+      super()._request(*request, **state)
+
+  def process_callbacks(self):
+    with self._lock:
+      super().process_callbacks()
+
+  def _update(self, state):
+    super()._update(state)
+    if self._sock is not None:
+      self.ready.set()
+
+  def is_tethering_active(self) -> bool:
+    return self._state["hotspot_up"]  # not while it starts, it may fail
+
+  def scan(self, timeout: float = SCAN_TIMEOUT_S) -> list[Network]:
+    """The result of a new scan. networkd only scans while somebody asks for it"""
+    scans = self._state["scans"]
+    self.set_active(True)
+    try:
+      if not _wait(lambda: self._state["scans"] != scans, timeout):
+        raise TimeoutError("no scan results")
+      return self.networks
+    finally:
+      self.set_active(False)
 
 
 def _full_prime() -> bool:
@@ -50,7 +84,6 @@ def apply_request(wm, req: dict) -> bool:
     wm.set_tethering_password(v)
   elif op == "metered" and v in (0, 1, 2):
     wm.set_current_network_metered(MeteredType(v))
-    wm._current_network_metered = MeteredType(v)  # only refreshed while the network page is open; the phone reads it back
   else:
     return False
   return True
@@ -117,17 +150,17 @@ class AutoHotspot:
     return want
 
 
-def remember_hotspot(wm, params, auto: AutoHotspot | None = None) -> None:
+def remember_hotspot(wm, params, auto: AutoHotspot | None = None) -> None:  # for the UI's WifiManager and ours
   """Every hotspot switch (C4 screen or phone) goes through set_tethering_active; keep the last choice for the next boot.
   A switch by AutoHotspot passes _auto=True: not remembered, and not a manual override."""
   orig = wm.set_tethering_active
 
-  def set_and_remember(active: bool, _auto: bool = False, **kw):
+  def set_and_remember(active: bool, _auto: bool = False):
     if not _auto:
       params.put_bool(HOTSPOT_KEY, bool(active))
       if auto is not None:
         auto.manual(active)
-    orig(active, **kw)
+    orig(active)
   wm.set_tethering_active = set_and_remember
 
 
@@ -144,7 +177,7 @@ def _hold_running() -> bool:
 
 
 def auto_step(wm, params, auto: AutoHotspot) -> bool | None:
-  if not wm.ready.is_set():  # until setup has read the saved band and password
+  if not wm.ready.is_set():
     return None
   onroad = _onroad()
   want = auto.step(params.get_bool(AUTO_KEY), onroad, not onroad and _hold_running(), wm.is_tethering_active())
@@ -152,34 +185,21 @@ def auto_step(wm, params, auto: AutoHotspot) -> bool | None:
     cloudlog.info(f"phone_bridge: auto hotspot {'on' if want else 'off'}")
     if want:
       wm.set_ipv4_forward(not _full_prime())
-    wm.set_tethering_active(want, _auto=True, keep_station=want)  # never takes wlan0 off home Wi-Fi
+    wm.set_tethering_active(want, _auto=True)
   return want
 
 
-def scan_wifi(own_ssid: str) -> list[dict]:
-  """Networks around the C4 that it can join, strongest first. Asks NetworkManager directly: WifiManager only scans while
-  the C4's network page is open. Company logins (802.1X), WEP and WPA3-only are left out, WifiManager can't join them."""
-  out = subprocess.run(["nmcli", "-t", "-f", "SIGNAL,SECURITY,SSID", "device", "wifi", "list", "ifname", "wlan0", "--rescan", "yes"],
-                       capture_output=True, text=True, errors="replace", timeout=30, check=True,
-                       env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout  # nmcli alters names with a curly apostrophe (iPhones) in the C locale
-  nets: dict[str, dict] = {}
-  for line in out.splitlines():
-    signal, _, rest = line.partition(":")
-    security, _, ssid = rest.partition(":")
-    ssid = re.sub(r"\\(.)", r"\1", ssid)  # nmcli -t escapes ':' and '\'
-    kinds = set(security.split()) - {"--"}
-    if not ssid or ssid == own_ssid or not signal.isdigit() or "802.1X" in kinds or (kinds and not kinds & {"WPA1", "WPA2"}):
-      continue
-    if ssid not in nets or int(signal) > nets[ssid]["signal"]:
-      nets[ssid] = {"ssid": ssid, "signal": int(signal), "secure": bool(kinds)}
-  return sorted(nets.values(), key=lambda n: -n["signal"])
+def scan_wifi(wm) -> list[dict]:
+  """Networks around the C4 that it can join, strongest first. Company logins (802.1X), WEP and WPA3-only are left out."""
+  nets = [n for n in wm.scan() if not n.is_tethering and n.security_type != SecurityType.UNSUPPORTED]
+  return sorted(({"ssid": n.ssid, "signal": n.strength, "secure": n.security_type != SecurityType.OPEN} for n in nets), key=lambda n: -n["signal"])
 
 
 class WifiPicker:
   """The phone app's network list: scan, and join with a way back to the previous network. One job at a time."""
 
-  def __init__(self, wm, join_timeout=JOIN_TIMEOUT_S, gone=JOIN_GONE_S, poll=POLL_S):
-    self.wm, self.join_timeout, self.gone, self.poll = wm, join_timeout, gone, poll
+  def __init__(self, wm, join_timeout=JOIN_TIMEOUT_S, poll=POLL_S):
+    self.wm, self.join_timeout, self.poll = wm, join_timeout, poll
     self.nets: list[dict] | None = None  # None until the first scan
     self.scanning = False
     self.scan_failed = False
@@ -227,45 +247,27 @@ class WifiPicker:
 
   def _scan(self) -> None:
     self.scan_failed = True  # until it worked
-    self.nets = scan_wifi(self.wm._tethering_ssid)
+    self.nets = scan_wifi(self.wm)
     self.scan_failed = False
 
   def _wait_joined(self, ssid: str) -> bool:
-    started = threading.Event()  # WifiManager runs requests one by one: the time counts from when this one ran
-    self.wm._requests.put(started.set)
-    if not started.wait(JOIN_QUEUE_S):
-      return False
-    t0 = t_joining = time.monotonic()
-    while self.wm.connected_ssid != ssid:
-      t = time.monotonic()
-      if self.wm.wifi_state.status == ConnectStatus.CONNECTING and self.wm.wifi_state.ssid in (ssid, None):
-        t_joining = t
-      if t - t0 > self.join_timeout or t - t_joining > self.gone:
-        try:
-          self.wm._init_wifi_state()  # a missed signal must not undo a join that worked: ask NetworkManager
-        except Exception:  # still goes back to the previous network
-          cloudlog.exception("phone_bridge Wi-Fi state")
-        if t - t0 > self.join_timeout or self.wm.wifi_state != WifiState(ssid, ConnectStatus.CONNECTING):
-          return self.wm.connected_ssid == ssid
-        t_joining = t  # still joining: the state was left over from the previous network
-      time.sleep(self.poll)
-    return True
+    # the state is never older than our last request, and it's no longer on this network once networkd has given up
+    _wait(lambda: self.wm.connected_ssid == ssid or self.wm.wifi_state.ssid != ssid, self.join_timeout, self.poll)
+    return self.wm.connected_ssid == ssid
 
   def _join(self, ssid: str, password: str) -> None:
     wm = self.wm
     prev = wm.wifi_state.ssid  # also one it is still connecting to
     saved = wm.is_connection_saved(ssid)
     if wm.connected_ssid != ssid:
-      if saved:  # connect_to_network deletes the saved profile first (its password and metered setting): never for a saved one
+      if saved:  # connect_to_network replaces the saved profile (its password and metered setting): never for a saved one
         wm.activate_connection(ssid)
       else:
         wm.connect_to_network(ssid, password)
       if not self._wait_joined(ssid):
         if not saved:
-          wm.forget_connection(ssid)  # or the wrong password would count as a saved network
-        if not wm._active:  # else "wrong password" shows up when the C4's network page is opened some day
-          wm._callback_queue = []
-        if prev and prev != ssid:  # even if it looks connected: a join that ran late may still take it off
+          wm.forget_connection(ssid)  # also ends the join if networkd is still at it
+        if prev and prev != ssid and wm.is_connection_saved(prev):  # networkd may pick another saved one by itself
           wm.activate_connection(prev)
           self._wait_joined(prev)
         self.join = {"ssid": ssid, "state": "failed"}
@@ -274,42 +276,31 @@ class WifiPicker:
     self.join = {"ssid": ssid, "state": "joined"}
 
 
-def _wait(cond, timeout: float) -> bool:
+def _wait(cond, timeout: float, poll: float = POLL_S) -> bool:
   t0 = time.monotonic()
   while not cond():
     if time.monotonic() - t0 > timeout:
       return False
-    time.sleep(0.5)
+    time.sleep(poll)
   return True
 
 
 def _saved_wifi_in_range(wm) -> bool:
-  """Not joined, yet a saved network (not our own hotspot) is visible: the wlan0 hotspot would block it."""
+  """Not joined, yet a saved network is visible: the wlan0 hotspot would block it."""
   if wm.wifi_state.status == ConnectStatus.CONNECTED:
     return False
   try:
-    own = getattr(wm, "_tethering_ssid", "")
-    return any(ssid != own and wm.is_connection_saved(ssid) for ssid in _visible_ssids(wm))
+    return any(wm.is_connection_saved(n.ssid) for n in wm.scan())
   except Exception:
     return True  # unsure: fail toward keeping home Wi-Fi
 
 
-def _visible_ssids(wm) -> set[str]:
-  # WifiManager only scans while the network page is open (inactive at boot), so ask NetworkManager directly
-  nets = {n.ssid for n in wm.networks if not n.is_tethering}
-  if nets:
-    return nets
-  out = subprocess.run(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list"], capture_output=True, text=True, timeout=15, check=True).stdout
-  return {line.replace("\\:", ":").replace("\\\\", "\\") for line in out.splitlines() if line}
-
-
 def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=TRIES, try_wait=TRY_WAIT_S) -> bool:
-  """At boot the hotspot is off (nothing in NetworkManager starts it); turn it back on if it was left on.
-  It never takes wlan0 off home Wi-Fi: the client gets time to join first, and a failed start next to it is retried, not
-  moved onto wlan0 (that would block home Wi-Fi on every boot). With no Wi-Fi around, the wlan0 hotspot is still used."""
+  """At boot the hotspot is off; turn it back on if it was left on.
+  It never takes wlan0 off home Wi-Fi: the client gets time to join first, and networkd doesn't move a failed start next to it
+  onto wlan0 (that would block home Wi-Fi on every boot). With no Wi-Fi around, the wlan0 hotspot is still used."""
   if not params.get_bool(HOTSPOT_KEY) or params.get_bool(AUTO_KEY):  # in Auto, AutoHotspot decides
     return False
-  # after WifiManager setup has read the saved band, password and hotspot state, or they'd be overwritten with defaults
   if not wm.ready.wait(timeout):
     cloudlog.warning("phone_bridge: Wi-Fi not ready, hotspot not restored")
     return False
@@ -325,7 +316,7 @@ def restore_hotspot(wm, params, timeout=READY_TIMEOUT_S, settle=SETTLE_S, tries=
         continue
     cloudlog.info(f"phone_bridge: turning the hotspot back on (left on before restart), try {i + 1}")
     wm.set_ipv4_forward(not _full_prime())
-    wm.set_tethering_active(True, keep_station=True)
+    wm.set_tethering_active(True)
     if _wait(wm.is_tethering_active, try_wait):
       return True
   cloudlog.warning("phone_bridge: hotspot not restored, Wi-Fi left as it is")
@@ -348,6 +339,7 @@ def _loop(wm, auto: AutoHotspot):
   picker = WifiPicker(wm)
   while True:
     try:
+      wm.process_callbacks()
       for req in sorted((r for r in (params.get("SettingsWebNetRequest") or []) if isinstance(r, dict)), key=lambda r: r.get("id", 0)):
         if req.get("id", 0) > last_id:
           last_id = req["id"]
@@ -368,8 +360,10 @@ def _loop(wm, auto: AutoHotspot):
     time.sleep(POLL_S)
 
 
-def start(wifi_manager) -> None:
+def start(ui_wifi_manager) -> None:
   auto = AutoHotspot()
-  remember_hotspot(wifi_manager, Params(), auto)
-  threading.Thread(target=_restore, args=(wifi_manager,), daemon=True, name="phone_bridge_restore").start()  # phone requests keep flowing meanwhile
-  threading.Thread(target=_loop, args=(wifi_manager, auto), daemon=True, name="phone_bridge").start()
+  wm = BridgeWifiManager()
+  remember_hotspot(ui_wifi_manager, Params(), auto)
+  remember_hotspot(wm, Params(), auto)
+  threading.Thread(target=_restore, args=(wm,), daemon=True, name="phone_bridge_restore").start()  # phone requests keep flowing meanwhile
+  threading.Thread(target=_loop, args=(wm, auto), daemon=True, name="phone_bridge").start()

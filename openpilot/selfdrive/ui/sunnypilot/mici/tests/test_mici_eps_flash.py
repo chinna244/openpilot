@@ -150,13 +150,13 @@ def test_the_home_alerts_fit_and_open_the_page(gui, params, monkeypatch):
   opened = []
   monkeypatch.setattr(offroad_alerts, "open_eps_flash", lambda: opened.append(1))
   layout = offroad_alerts.MiciOffroadAlertsSP()
-  for key, extra in (("Offroad_EpsUnfinished", "may be"), ("Offroad_EpsUpdate", "V6")):
+  for key, extra in (("Offroad_EpsUnfinished", "may be"), ("Offroad_EpsUpdate", "V6.1")):
     set_offroad_alert(key, True, extra)
   layout._refresh({a.key: params.get(a.key) for a in layout.sorted_alerts} | {"UpdateAvailable": False, "UpdaterNewDescription": None})
   items = {i.alert_data.key: i for i in layout.alert_items}
   drawn = helpers.Drawn(monkeypatch)
   import raylib_nb as rl
-  for key, says in (("Offroad_EpsUnfinished", "Power steering may be off"), ("Offroad_EpsUpdate", "V6 can be installed")):
+  for key, says in (("Offroad_EpsUnfinished", "Power steering may be off"), ("Offroad_EpsUpdate", "V6.1 can be installed")):
     w = items[key]
     assert says in w.alert_data.text and w.is_visible
 
@@ -223,6 +223,23 @@ def test_the_drivers_word_that_the_car_is_parked_goes_with_the_command_it_was_as
   from openpilot.system.ui.lib.text_measure import measure_text_cached
   label = eps_flash.view.slider("restore_stock", STATES["unfinished_ask_parked"])
   assert all(measure_text_cached(gui_app.font(FontWeight.DISPLAY), t, 48).x <= 520 - 180 for t in label.split("\n"))
+
+
+@pytest.mark.parametrize("a,name", [("install_v6", "v61_and_v6"), ("finish", "other_v6_unfinished"), ("update", "other_v6_runs"), ("install", "stock_and_v6")])
+def test_the_sliders_label_is_clear_of_its_handle(gui, params, a, name):
+  from openpilot.sunnypilot.system.eps_flash import view
+  from openpilot.system.ui.lib.application import FontWeight, gui_app
+  from openpilot.system.ui.lib.text_measure import measure_text_cached
+  label = view.slider(a, STATES[name])
+  lines, line = [], ""
+  for t in label.replace("\n", " \n ").split(" "):          # wrapped as the slider's label does
+    if t == "\n" or measure_text_cached(gui_app.font(FontWeight.DISPLAY), f"{line} {t}".strip(), 48).x > 520 - 180:
+      lines.append(line)
+      line = "" if t == "\n" else t
+    else:
+      line = f"{line} {t}".strip()
+  lines.append(line)
+  assert len(lines) <= 2 and all(measure_text_cached(gui_app.font(FontWeight.DISPLAY), t, 48).x <= 520 - 180 for t in lines), lines
 
 
 def test_the_developer_page_carries_the_entry_for_a_mazda(gui, params):

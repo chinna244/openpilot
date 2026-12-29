@@ -39,6 +39,7 @@ from openpilot.system.settings_web.history import SettingsHistory
 from openpilot.system.settings_web.battery import BatteryLog
 from openpilot.system.settings_web.push import Notifier, Push
 from openpilot.system.settings_web.vehicle_live import VehicleLive
+from openpilot.system.ui.lib.wifi_manager import networkd_state
 
 PORT = int(os.getenv("SETTINGS_WEB_PORT", "8088"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -1156,35 +1157,14 @@ def usage_loop(stop: threading.Event):
   WIFI_USAGE.save(force=True)
 
 
-_nm_cache: tuple[float, dict] = (-1e9, {})
-
-
 def _wlan_is_station() -> bool:
-  """wlan0 joined to a network (not the hotspot), from what the C4 UI publishes (phone_bridge) instead of running nmcli every
-  10 s; nmcli only when the UI hasn't published it."""
+  """wlan0 joined to a network (not the hotspot), from what the C4 UI publishes (phone_bridge); networkd itself only when the UI
+  hasn't published it."""
   st = params.get("SettingsWebNetStatus")
   if isinstance(st, dict) and "active" in st:
     return not (st.get("active") and st.get("on_station"))  # on_station: the hotspot runs on wlan0, its bytes are phones' traffic
-  wl_state, wl_conn = _nm_devices().get("wlan0", ("", ""))
-  return wl_state.startswith("connected") and wl_conn != "Hotspot"
-
-
-def _nm_devices() -> dict:
-  """iface -> (state, connection name) from NetworkManager, cached a few seconds."""
-  global _nm_cache
-  if time.monotonic() - _nm_cache[0] < 5.0:
-    return _nm_cache[1]
-  out = {}
-  try:
-    res = subprocess.run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "device"], capture_output=True, text=True, timeout=3)
-    for line in res.stdout.splitlines():
-      parts = line.split(":", 2)
-      if len(parts) == 3:
-        out[parts[0]] = (parts[1], parts[2])
-  except (OSError, subprocess.SubprocessError):
-    pass
-  _nm_cache = (time.monotonic(), out)
-  return out
+  nw = networkd_state()
+  return nw["connected"] and not nw["on_station"]
 
 
 def _hotspot_clients(ifaces: tuple[str, ...]) -> int:
@@ -1199,13 +1179,9 @@ def _hotspot_clients(ifaces: tuple[str, ...]) -> int:
 def network_state(today_only: bool = False) -> dict:
   """today_only: just today's usage (the tabs' rows, every 15 s), not the 400-day history only the Network page charts."""
   ms = _modem_state()
-  nm = _nm_devices()
-  wl_state, wl_conn = nm.get("wlan0", ("", ""))
-  ap_state, _ = nm.get("ap0", ("", ""))
-  hotspot_on_wlan = wl_conn == "Hotspot"
-  hotspot = hotspot_on_wlan or ap_state.startswith("connected")
-  wl_conn = wl_conn.removeprefix("openpilot connection ").removeprefix("sunnypilot connection ")
-  ssid = wl_conn if wl_state.startswith("connected") and not hotspot_on_wlan else ""
+  nw = networkd_state()
+  hotspot_on_wlan, hotspot = nw["on_station"], nw["hotspot_up"]
+  ssid = nw["ssid"] if nw["connected"] and not hotspot_on_wlan else ""
   wtx, wrx = _iface_bytes("wlan0")
   cell = {k: ms.get(k) for k in ("state", "connected", "operator", "network_type", "band", "channel", "registration",
                                  "signal_strength", "signal_quality", "ip_address", "temperatures", "modem_version")}
@@ -1820,13 +1796,9 @@ def _eps_open(now: float) -> set:
   return {c for c, r in _eps["pages"].items() if r["held"] and now - r["last"] < EPS_FRESH_S}
 
 
-# a button that is no command of its own, as the C4's page sends it (eps_flash_page.COMMANDS)
-EPS_COMMANDS = {"update_v6": {"cmd": "update", "rom": "R"}}
-
-
 def _eps_command(cmd: str, parked: bool = False) -> None:
   """parked: the driver confirmed that the car is parked with the engine off (view.ask_parked), for this one operation"""
-  params.put(EPS_COMMAND, {**EPS_COMMANDS.get(cmd, {"cmd": cmd}), "id": next(_eps_ids), **stamp(), **({"parked": True} if parked else {})})
+  params.put(EPS_COMMAND, {"cmd": cmd, "id": next(_eps_ids), **stamp(), **({"parked": True} if parked else {})})
 
 
 def _eps_steps(st: dict | None) -> list:
@@ -1844,10 +1816,10 @@ def _eps_steps(st: dict | None) -> list:
 
 
 def _eps_button(view, a: str, enabled: bool, st: dict | None) -> dict:
-  """hold: an erase (or a check, which takes the assist away) is confirmed by press and hold, with the C4's own question; V6 and
-  V5.2 are both "update" on the C4's button, so the name is the confirmation's"""
+  """hold: an erase (or a check, which takes the assist away) is confirmed by press and hold, with the C4's own question,
+  whose name for it says which firmware it writes"""
   hold = a in view.SLIDER and a != "stop"
-  title = view.SLIDER[a].format(to=view.offered_name(st or {}) or "the angle firmware") if hold else view.TITLES[a]
+  title = view.question(a, st).replace("\n", ", ") if hold else view.TITLES[a]
   return {"action": a, "enabled": enabled, "title": title, "slider": title if hold else None,
           "ask": view.confirm(a, st) if hold or (a == "stop" and (st or {}).get("action") == "backup") else None, "parked": hold and view.ask_parked(st)}
 

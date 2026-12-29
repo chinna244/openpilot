@@ -7,7 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 EpsFlashStatus snapshots for the mici and the tizi EPS firmware page tests: every state either page draws. No UI
 imports, so each test module still picks its own UI.
 """
-from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, V52_RESULT_SHA256, V6_RESULT_SHA256, flash_steps
+from openpilot.sunnypilot.system.eps_flash.session import BACKUP_STEPS, V6_OTHER_SHA256, V6_RESULT_SHA256, flash_steps
 from openpilot.sunnypilot.system.eps_flash.view import REASONS, V6_WHY
 
 APP_STOCK = {"where": "app", "f188": "KSD5-3210X-C-00", "modified": False}
@@ -39,15 +39,16 @@ def steps(seq, upto, state="run", pct=None):
 
 
 INSTALL = flash_steps("flash")
-UPDATE = flash_steps("update", n_erase=2, n_write=2)
-# the releases as shipped: a V5 unit (build 0x12) with V5.1 (0x13) offered
+UPDATE = flash_steps("update", n_erase=4, n_write=4)
+# the releases as shipped: a V5 unit (build 0x12) with V6 offered
 APP_V5 = {"where": "app", "f188": "KSD5+3210X+C+00", "modified": True, "recognized": True, "build": 0x12,
           "result_sha256": "24c06ac3a230df0dc0bae04d8a3a9d646e0a591a7581f057142e5b1497a1595c"}
-UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x13,
-                 "patch": {"result_sha256": "cedbe5c7e45751ba2728418f7c1aca81946921bae673f5edb8c6c5b306616df1"}}
-APP_V52 = {**APP_V5, "build": 0x14, "result_sha256": V52_RESULT_SHA256}
+UPDATE_OFFERS = {"backup": True, "restore": True, "update": True, "update_to": 0x16, "patch": {"result_sha256": V6_RESULT_SHA256}}
+APP_V52 = {**APP_V5, "build": 0x14, "result_sha256": "64d140e769d595c1991e520d1a063f478a13791507255e8553277e94d1accd09"}
 APP_V6 = {**APP_V5, "f188": "KSD5+3210X+D+00", "build": 0x16, "verified": True, "result_sha256": V6_RESULT_SHA256}
-V6_OFFERS = {"backup": True, "restore": True, "v6": True}
+# fork: V6.1 (APP_V6 above) is what Install and Update write; upstream's V6 has an action of its own
+APP_V6_OTHER = {**APP_V6, "result_sha256": V6_OTHER_SHA256}
+V6_CUT = {"direction": "update", "phase": "aborted after erase", "source_sha256": V6_RESULT_SHA256, "target_sha256": V6_OTHER_SHA256}
 RESTORE = flash_steps("restore")
 PLAIN = ["Checking the EPS before erasing.", "Checks passed, erasing.", "Part 1 of 3 written and checked."]
 
@@ -228,20 +229,40 @@ STATES = {
   "will_not_erase": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True, "offers": {"restore": True},
                      "journal": {"direction": "restore", "phase": "aborted after erase", "lock_refusal": "later", "stuck": ["0x40000"]}},
   "unfinished_no_backup": {"identity": BOOT, **GATES_OK, "offers": {"resume": False, "restore": False, "no_dump": True}},
-  "v6_offered": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car()},
+  "v6_offered": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car()},
   "v6_offered_low": {"identity": APP_V52, "gates_erase": ["battery 11.21 V, need 11.3 V (charger on)"], "gates_backup": [], **BACKUP,
-                     "offers": V6_OFFERS, **car()},
-  "v6_offered_unrested": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car(rested=False)},
-  "v6_offered_rest_unknown": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS, **car(rested=False, rest="unknown")},
+                     "offers": UPDATE_OFFERS, **car()},
+  "v6_offered_unrested": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car(rested=False)},
+  "v6_offered_rest_unknown": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car(rested=False, rest="unknown")},
   "v6_offered_engine_on": {"identity": APP_V52, "gates_erase": ["engine running: switch it off, then 4 min"], "gates_backup": [], **BACKUP,
-                           "engine": True, "offers": V6_OFFERS, **car(rested=False)},
+                           "engine": True, "offers": UPDATE_OFFERS, **car(rested=False)},
   "v6_updating": {"busy": True, "state": "running", "action": "update", "pct": 40, "erasing_started": True, "log": LOG, "offers": {},
                   "identity": APP_V52, "steps": steps(flash_steps("update", n_erase=4, n_write=4), "write2", pct=40)},
   "v6_updated": {"state": "done", "action": "update", "op": "update", "log": LOG, "identity": APP_V6, **GATES_OK, **BACKUP,
                  "offers": {"backup": True, "restore": True}},
+  "v61_and_v6": {"identity": APP_V6, **GATES_OK, **BACKUP, "log": LOG, "op": "update", "op_started": 1_796_638_500.0,
+                 "offers": {"backup": True, "restore": True, "other_v6": True}, **car()},
+  "v61_and_v6_ignition_off": {"identity": APP_V6, "gates_erase": ["ignition off"], "gates_backup": ["ignition off"], **BACKUP,
+                              "offers": {"backup": True, "restore": True, "other_v6": True}, **car(ignition=False)},
+  "stock_and_v6": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "flash": True, "other_v6": True}, **car()},
+  "stock_and_v6_other_set": {"identity": APP_STOCK, **GATES_OK, **BACKUP, "offers": {"backup": True, "v6_why": "set", "other_v6": True}, **car()},
+  "v52_and_v6": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": {**UPDATE_OFFERS, "other_v6": True}, **car()},
+  "other_v6_installing": {"busy": True, "state": "running", "action": "install_v6", "pct": 40, "erasing_started": True, "log": LOG, "offers": {},
+                          "identity": APP_V6, "steps": steps(flash_steps("update"), "write2", pct=40)},
+  "other_v6_installed": {"state": "done", "action": "install_v6", "op": "install_v6", "log": LOG, "identity": APP_V6_OTHER, **GATES_OK, **BACKUP,
+                         "offers": UPDATE_OFFERS, **car()},
+  "other_v6_not_ready": {"state": "failed", "action": "install_v6", "op": "install_v6", "log": LOG, "identity": APP_V6, **GATES_OK, **BACKUP,
+                         "result": {"reason": "programming", "hint": "cycle"}, "offers": {"backup": True, "restore": True, "other_v6": True}, **car()},
+  "other_v6_stopped": {"state": "failed", "action": "install_v6", "op": "install_v6", "log": LOG, "identity": APP_V6, **GATES_OK, **BACKUP,
+                       "offers": {"backup": True, "restore": True, "other_v6": True}, **car()},
+  "other_v6_cut": {"state": "fatal", "action": "install_v6", "op": "install_v6", "log": LOG, "identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True,
+                   "lock": True, "journal": V6_CUT, "offers": {"resume": True, "restore": True}},
+  "other_v6_unfinished": {"identity": BOOT, **GATES_OK, **BACKUP, "interrupted": True, "lock": True, "journal": V6_CUT,
+                          "offers": {"resume": True, "restore": True}},
+  "other_v6_runs": {"identity": APP_V6_OTHER, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS, **car()},
   "v6_runs": {"identity": APP_V6, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True}, **car()},
-  "v6_refused_before_erase": {"state": "failed", "action": "update", "log": LOG, "identity": APP_V52, **GATES_OK, **BACKUP, "offers": V6_OFFERS,
+  "v6_refused_before_erase": {"state": "failed", "action": "update", "log": LOG, "identity": APP_V52, **GATES_OK, **BACKUP, "offers": UPDATE_OFFERS,
                               "result": {"ok": False, "msg": "", "reason": "v6"}, **car()},
-  **{f"v6_why_{w}": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": {**V6_OFFERS, "v6": False, "v6_why": w}, **car()} for w in V6_WHY},
+  **{f"v6_why_{w}": {"identity": APP_V52, **GATES_OK, **BACKUP, "offers": {"backup": True, "restore": True, "v6_why": w}, **car()} for w in V6_WHY},
   "unknown_firmware": {"identity": {**APP_M1, "verified": False}, **GATES_OK, **BACKUP, "offers": {"backup": True}},
 }

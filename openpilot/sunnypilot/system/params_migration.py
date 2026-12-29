@@ -153,7 +153,7 @@ def run_migration(_params):
   # seed TeslaMadsScreenButton for existing Tesla installs
   _migrate_tesla_mads_screen_button(_params)
 
-  # keep an existing Mazda install on the longitudinal setup it had
+  # fork: hold a Mazda on the alpha interface, where the Radar Method is picked
   _migrate_mazda_longitudinal(_params)
 
   # seed the chestnut model slot from the pre-split single slot

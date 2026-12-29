@@ -1,14 +1,15 @@
 """
 The four tire pressures from the Mazda instrument cluster while driving (UDS 0x22, 0x720 -> 0x728): logged, and saved for the
-C4 screen and the phone app (tire_pressure.py). The tire temperatures are only logged, for tire_rotation.py.
+C4 screen and the phone app (tire_pressure.py), with the tire temperatures of the same round.
 
 The cluster has them but does not broadcast them. Every PERIOD_S card sends its reads, one at a time, along with its other
 frames and picks the answer up from the CAN it reads anyway, so nothing waits for the cluster. The panda lets out these
-eight exact requests and nothing else to the cluster (mazda_tpms_tx in opendbc's mazda_fork.h).
+eight exact requests and nothing else to the cluster (mazda_tpms_read_ok in opendbc's mazda.h).
 
 Seen on a 2025 CX-5: each request answered with one byte within 0.02 s, 0 until the car has rolled (sensors asleep).
-KPA_PER_COUNT, 0xFF for "no reading" and the temperature reads are from other Mazdas; a cluster without temperatures is
-soon only asked for the pressures. tire_pressure.WHEELS has the order.
+KPA_PER_COUNT and 0xFF for "no reading" are from other Mazdas. The temperatures (count - 50 C) fit this car in 11 drives: within
+4 C of the outside temperature at the start of 9 of them, and 1 to 1.5 psi more for each 10 F while the tires warm up. A cluster without
+temperatures is soon only asked for the pressures. tire_pressure.WHEELS has the order.
 """
 from collections.abc import Callable
 
@@ -54,7 +55,7 @@ def parse_reply(dat: bytes, did: int) -> tuple[str, int] | None:
 class TpmsPoller:
   """One request in flight at a time. card calls recv with every CAN batch and send with every sendcan; neither raises."""
 
-  def __init__(self, car_fingerprint: str, replay: bool = False, save: Callable[[list[float | None]], None] | None = None):
+  def __init__(self, car_fingerprint: str, replay: bool = False, save: Callable[[list[float | None], list[int | None]], None] | None = None):
     self.active = car_fingerprint == CAR.MAZDA_CX5_2022 and not replay
     self.replies: list[tuple[str, int] | None] = []  # this round's, in dids order
     self.dids = DIDS + TEMP_DIDS
@@ -62,7 +63,7 @@ class TpmsPoller:
     self.sent_t: float | None = None                 # when the request in flight went out
     self.next_t = 0.0                                # when the next round starts
     self.misses = 0
-    self.save = save                                 # gets a round's pressures, None for a tire without one
+    self.save = save                                 # gets a round's pressures and temperatures, None for a tire without one
 
   def recv(self, can_list) -> None:
     if self.sent_t is None:
@@ -110,10 +111,11 @@ class TpmsPoller:
       if self.temp_misses >= MAX_MISSES:
         self.dids = DIDS
     self.active = self.misses < MAX_MISSES
-    cloudlog.event("tpms_read", psi=psi, celsius=[to_celsius(r) for r in temps], replies=self.replies, active=self.active)
+    celsius = [to_celsius(r) for r in temps]
+    cloudlog.event("tpms_read", psi=psi, celsius=celsius, replies=self.replies, active=self.active)
     self.replies = []
     if self.save is not None and any(psi):  # nothing new when all are asleep
-      self.save([p or None for p in psi] + [None] * (len(DIDS) - len(psi)))
+      self.save([p or None for p in psi] + [None] * (len(DIDS) - len(psi)), celsius + [None] * (len(DIDS) - len(celsius)))
 
   def _fail(self) -> None:
     self.active, self.sent_t = False, None
