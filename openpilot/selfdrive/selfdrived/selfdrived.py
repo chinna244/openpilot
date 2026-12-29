@@ -409,7 +409,8 @@ class SelfdriveD:
     # ******************************************************************************************
 
     # Handle lane change
-    if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
+    if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange and \
+       not self.sm['modelDataV2SP'].zoompilot.laneChangeTurned:
       direction = self.sm['modelV2'].meta.laneChangeDirection
       mdv2sp = self.sm['modelDataV2SP']
 

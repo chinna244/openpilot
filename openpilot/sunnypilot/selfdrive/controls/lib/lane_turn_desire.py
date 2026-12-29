@@ -14,6 +14,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_guard import OVERRIDE
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 TURN_DIRECTIONS = {log.Desire.turnLeft: TurnDirection.turnLeft, log.Desire.turnRight: TurnDirection.turnRight}
+# fork: the lane change to the turn's own side
+LANE_CHANGE_TOWARD = {log.Desire.turnLeft: log.Desire.laneChangeLeft, log.Desire.turnRight: log.Desire.laneChangeRight}
 
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 TURN_MIN_SPEED = 0.5
@@ -43,6 +45,8 @@ TURN_HEADING_WINDOW_NS = 10_000_000_000
 # by the rules above alone, whatever was sent over it. At 20 mph it came 2 m before and 3 m after the driver's turn-in (routes
 # 00000088 219615bcc5 t=120, 00000089 1cc7df02e8 t=141): the model planned straight on until the driver turned.
 # 40 m, all 410 local drives: 174 of the 369 turns taken from 15 mph up are sent 1 s or more before them (115 without), 4 over 30 m early.
+# The lane change into the turn lane is the usual way there: running to the signalled side, it does not hold the turn back, which
+# ends it (DesireHelper). It held back 92 turns on those drives, by 1.0 s in the median (route 0000008c f4301b5aa8 t=277).
 TURN_MAP_DISTANCE = 40.  # m to the junction node
 TURN_MAP_HOLD_M = 10.  # a fix may move the junction this far without ending the turn; further on it is another junction
 TURN_MAP_SPEED_MAX = 25 * CV.MPH_TO_MS  # over it a lane change past a side street is likelier; 30 mph would send 8 more of those turns in time
@@ -165,8 +169,8 @@ class LaneTurnController:
     return self.signal_desire if sent else desire
 
   def map_turn(self, sm, now_ns, current_desire, *, model_stop, plan_end_speed, supported) -> bool:
-    """Whether the signalled turn is sent over the speed setting. Changes nothing _select reads. A setting under 20 mph asks for
-    turns only below it: none here."""
+    """Whether the signalled turn is sent over the speed setting, also in place of a lane change to its side. Changes nothing _select
+    reads. A setting under 20 mph asks for turns only below it: none here."""
     cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
     signal = self.signal_desire
     left = signal == log.Desire.turnLeft
@@ -177,7 +181,8 @@ class LaneTurnController:
       self.map_against_ns = now_ns
     self.map_guard.update(TURN_DIRECTIONS[signal] if self.map_sent else TurnDirection.none, cs.leftBlinker, cs.rightBlinker, cs.vEgo,
                           cc.latActive and cs.steeringPressed, cs.steeringTorque, cs.steeringAngleDeg)
-    if (self.map_over or self.turn_done or not self.enabled or not self.applied or not supported or current_desire != log.Desire.none or
+    if (self.map_over or self.turn_done or not self.enabled or not self.applied or not supported or
+        current_desire not in (log.Desire.none, LANE_CHANGE_TOWARD[signal]) or
         not device.started or not cs.canValid or cs.canTimeout or not cc.latActive or cs.standstill or str(cs.gearShifter) != 'drive' or
         self.lane_turn_value < LANE_CHANGE_SPEED_MIN or not self.lane_turn_value <= cs.vEgo < TURN_MAP_SPEED_MAX or
         (cs.leftBlindspot if left else cs.rightBlindspot) or TURN_DIRECTIONS[signal] in (self.map_guard.rejected, self.guard.rejected)):

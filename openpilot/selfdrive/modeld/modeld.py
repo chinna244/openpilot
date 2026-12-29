@@ -526,6 +526,7 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = TURN_DIRECTIONS.get(model_desire, TurnDirection.none)
+      mdv2sp_send.modelDataV2SP.zoompilot.laneChangeTurned = DH.turned_direction != log.LaneChangeDirection.none
       settings.blendful.fill(mdv2sp_send.modelDataV2SP)
 
       fill_driving_model_data(drivingdata_send, modelv2_send)

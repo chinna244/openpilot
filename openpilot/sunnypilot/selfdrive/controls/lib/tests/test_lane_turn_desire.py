@@ -556,10 +556,113 @@ class TestStarPilotSignalTurn(OpenpilotTestCase):
     self.assertEqual([self.step() for _ in range(5)], [log.Desire.none] * 5)  # one frame under the press threshold is no release
     self.assertEqual(self.step(), log.Desire.turnLeft)
 
-  def test_map_turn_waits_for_the_running_lane_change(self):
-    self.approach(frames=1)
+  def test_map_turn_takes_over_from_the_lane_change_to_its_side(self):
+    self.approach(distance=60., frames=1)
     self.assertEqual([self.step(log.Desire.laneChangeLeft) for _ in range(60)], [log.Desire.laneChangeLeft] * 60)
-    self.assertEqual(self.step(), log.Desire.turnLeft)
+    self.map.preTurnDistance = 40.
+    self.assertEqual(self.step(log.Desire.laneChangeLeft), log.Desire.turnLeft)
+
+  def test_map_turn_waits_for_a_lane_change_to_the_other_side(self):
+    self.approach(frames=1)
+    self.assertEqual([self.step(log.Desire.laneChangeRight) for _ in range(60)], [log.Desire.laneChangeRight] * 60)
+
+  def test_a_turn_under_the_setting_waits_for_the_lane_change(self):
+    self.approach(v_ego=8., frames=1)
+    self.assertEqual([self.step(log.Desire.laneChangeLeft) for _ in range(60)], [log.Desire.laneChangeLeft] * 60)
+
+  @parameterized.expand([(AutoLaneChangeMode.NUDGE,), (AutoLaneChangeMode.NUDGELESS,)])
+  def test_no_second_lane_change_after_a_dropout(self, mode):
+    """One frame without steering, or without the junction, while the turn is sent: the held signal starts no lane change again."""
+    for drop in ('steering', 'junction'):
+      for right in (False, True):
+        with self.subTest((drop, right)):
+          self.setUp()
+          dh = DesireHelper()
+          dh.alc.update_params = lambda: None
+          dh.alc.lane_change_set_timer = mode
+          self.car.brakePressed = False
+          self.car.leftBlinker, self.car.rightBlinker = not right, right
+          self.approach(distance=60., frames=0)
+          side = -1. if right else 1.
+          sent = []
+          for i in range(160):
+            self.car.steeringPressed = i >= 20 and i % 20 < 10
+            self.car.steeringTorque = side * 20. * self.car.steeringPressed
+            self.map.preTurnDistance = 35. if i >= 60 else 60.
+            self.control.latActive = not (drop == 'steering' and i == 75)
+            self.map.preTurnState = 'armed:nojunc' if drop == 'junction' and i == 75 else 'armed'
+            if drop == 'junction' and i == 75:
+              self.map.preTurnDistance = -1.
+            sent.append(self.step(dh.desire))
+            dh.update(self.car, self.control.latActive, 1., turning=sent[-1] in (log.Desire.turnLeft, log.Desire.turnRight))
+            if i > 76:
+              self.assertEqual(dh.lane_change_state, LaneChangeState.preLaneChange)  # not off: Blendful and the e2e lift wait
+          turn, change = (log.Desire.turnRight, log.Desire.laneChangeRight) if right else (log.Desire.turnLeft, log.Desire.laneChangeLeft)
+          self.assertEqual((sent[59], sent[60:75], sent[76:]), (change, [turn] * 15, [log.Desire.none] * 84))
+
+  @parameterized.expand([(AutoLaneChangeMode.NUDGE,), (AutoLaneChangeMode.NUDGELESS,)])
+  def test_the_turn_ends_the_lane_change_and_is_one_request(self, mode):
+    """The real DesireHelper beside it: into the turn lane, turn over the setting, down through it."""
+    dh = DesireHelper()
+    dh.alc.update_params = lambda: None
+    dh.alc.lane_change_set_timer = mode
+    self.car.brakePressed = False
+    self.approach(distance=60., frames=0)
+    sent = []
+    for i in range(160):
+      self.car.steeringPressed = 20 <= i < 30  # the nudge
+      self.car.steeringTorque = 20. * self.car.steeringPressed
+      self.map.preTurnDistance = 60. - 0.4 * i if i < 145 else 1.
+      self.car.vEgo = max(11. - 0.03 * max(i - 60, 0), 8.)
+      sent.append(self.step(dh.desire))
+      dh.update(self.car, True, 1., turning=sent[-1] in (log.Desire.turnLeft, log.Desire.turnRight))
+      if sent[-1] == log.Desire.turnLeft:
+        self.assertNotEqual(dh.lane_change_state, LaneChangeState.laneChangeStarting)
+    first = sent.index(log.Desire.turnLeft)
+    self.assertEqual(sent[first - 1], log.Desire.laneChangeLeft)
+    self.assertGreater(self.map.preTurnDistance, 0.)
+    self.assertEqual(sent[first:], [log.Desire.turnLeft] * (160 - first))  # no second pulse, no lane change after it
+
+  def test_a_lane_change_ended_by_the_turn_needs_a_new_signal(self):
+    """The junction went by over the setting: the driver's hand in the turn is no nudge (route 00000078 t=303)."""
+    dh = DesireHelper()
+    dh.alc.update_params = lambda: None
+    dh.alc.lane_change_set_timer = AutoLaneChangeMode.NUDGE
+    cs = DummyCarState(vEgo=10., leftBlinker=True)
+
+    def hand(on, side=1.):
+      cs.steeringPressed, cs.steeringTorque = on, side * on
+
+    dh.update(cs, True, 1.)
+    hand(True)
+    dh.update(cs, True, 1.)
+    self.assertEqual(dh.desire, log.Desire.laneChangeLeft)
+    dh.update(cs, True, 1., turning=True)
+    for i in range(40):
+      hand(i % 10 < 5)
+      dh.update(cs, True, 1.)
+      self.assertEqual((dh.lane_change_state, dh.desire), (LaneChangeState.preLaneChange, log.Desire.none))
+    hand(False)
+    cs.leftBlinker, cs.rightBlinker = False, True  # the other side is another signal
+    dh.update(cs, True, 1.)
+    hand(True, -1.)
+    dh.update(cs, True, 1.)
+    self.assertEqual(dh.desire, log.Desire.laneChangeRight)
+    hand(False)
+    dh.update(cs, True, 1., turning=True)
+    for cs.leftBlinker, cs.rightBlinker in ((True, False), (False, True)):  # to the other side and back, with no frame between
+      dh.update(cs, True, 1.)
+    hand(True, -1.)
+    dh.update(cs, True, 1.)
+    self.assertEqual(dh.desire, log.Desire.laneChangeRight)
+    dh.update(cs, True, 1., turning=True)
+    hand(False)
+    for signal in (False, True):  # and so is this one, off and on again
+      cs.rightBlinker = signal
+      dh.update(cs, True, 1.)
+    hand(True, -1.)
+    dh.update(cs, True, 1.)
+    self.assertEqual(dh.desire, log.Desire.laneChangeRight)
 
   def test_a_turn_refused_under_the_setting_is_not_sent_for_the_map(self):
     self.approach(v_ego=8., frames=12)

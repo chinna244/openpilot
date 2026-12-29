@@ -665,6 +665,7 @@ struct ModelDataV2ZP @0xb99ad9cc1f2c3736 {
   # (sunnypilot/selfdrive/controls/lib/lane_turn_planner.py). Logged whether or not Lane Turn
   # Desire is on, and not yet what DesireHelper sends: laneTurnDirection is.
   laneTurn @1 :LaneTurnPlan;
+  laneChangeTurned @2 :Bool;  # fork: a turn ended the lane change of this signal: no nudge starts another, so none is asked for
 
   struct LaneTurnPlan {
     state @0 :State;

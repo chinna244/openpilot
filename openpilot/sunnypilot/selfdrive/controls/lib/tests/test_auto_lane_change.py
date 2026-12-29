@@ -302,7 +302,6 @@ class TestOneLanePerBlinker(OpenpilotTestCase):
   def setup_method(self):
     self.DH = DesireHelper()
     self.DH.alc.read_params = lambda: None
-    self.DH.lane_turn_controller.update_params = lambda: None
 
   def _step(self, cs, lane_change_prob=0.0, n=1):
     for _ in range(n):

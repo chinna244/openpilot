@@ -20,6 +20,7 @@ class DesireHelper:
     self.prev_steering_pressed = False
     self.steering_pressed = False
     self.desire = log.Desire.none
+    self.turned_direction = LaneChangeDirection.none  # fork: the side whose lane change a turn has ended in this signal
     self.alc = AutoLaneChangeController(self)
 
   @staticmethod
@@ -76,16 +77,21 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        # fork: none starts while a turn is sent over this speed (lane_turn_desire.py): the driver's hand helps the turn
-        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked and not turning:
+        # fork: none starts while a turn is sent over this speed (lane_turn_desire.py): the driver's hand helps the turn,
+        # nor again on the signal whose lane change it ended
+        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked and not turning and \
+             self.turned_direction != self.lane_change_direction:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
-        if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
+        # fork: a turn sent over this speed (lane_turn_desire.py) ends it: else it takes the turn back under it, and the turn is sent twice
+        if turning or (lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME):
           self.lane_change_timer = 0.0
+          if turning:
+            self.turned_direction = self.lane_change_direction
           if one_blinker:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
@@ -93,6 +99,8 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
+    if not one_blinker or self.turned_direction != self.get_lane_change_direction(carstate):
+      self.turned_direction = LaneChangeDirection.none  # by the signal alone: a steering dropout re-arms the state above on a held one
     self.prev_one_blinker = one_blinker and lateral_active
 
     self.desire = self.lane_change_desire()
