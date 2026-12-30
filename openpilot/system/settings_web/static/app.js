@@ -1224,18 +1224,42 @@ function cloudView(svc) {
   const v = makeView(name, "Settings"); v.append(h("h1", {}, name));
   const hero = h("div", { class: "hero" }); const pairWrap = h("div", {}); const loginWrap = h("div", {});
   const info = h("div", { class: "card" }); const statsWrap = h("div", {}); const vehWrap = h("div", {}); const drivesWrap = h("div", {}); const localWrap = h("div", {});
-  v.append(hero, pairWrap, loginWrap, statsWrap, vehWrap, h("div", { class: "group-title" }, "Status"), info, drivesWrap, localWrap);
+  v.append(hero, pairWrap, loginWrap);
   const ring = h("div", { class: "cring" }, h("span", { class: "wave" }), h("span", { class: "wave" }), h("span", { class: "core", html: CLOUD_ICON }));
   const htitle = h("div", { class: "htitle" }), hsub = h("div", { class: "hsub" }), hmeta = h("div", { class: "hmeta" });
   hero.append(ring, htitle, hsub, hmeta);
   let remote = null, statsMode = "all", lastSig = "", remoteSig = "";
-  // Konik keeps every drive: a month or a day of them at a time. The filter stays in place while the list below it changes (the phone's date picker is open on it)
-  const all = svc === "konik"; let month = "", day1 = "", localOpen = false;
-  const kTitle = h("div", { class: "group-title" }), kMonths = h("div", { class: "seg", style: "margin:0 0 8px" }), kDay = h("input", { type: "date", class: "dinp", "aria-label": "Drives on one day" }), kList = h("div", {});
-  const kClear = h("button", { style: "color:var(--accent);font-size:15px;padding:7px 4px", hidden: true }, "Whole month");
-  const kFilter = h("div", {}, kMonths, h("div", { class: "drange", style: "margin-bottom:4px" }, h("span", {}, "Day"), kDay, kClear));
-  kDay.addEventListener("change", () => { day1 = kDay.value; if (day1) month = day1.slice(0, 7); renderRemote(); });
-  kClear.addEventListener("click", () => { day1 = kDay.value = ""; renderRemote(); });
+  // each part of the page, each month and each day opens with its arrow: Konik keeps every drive
+  const opened = new Set();
+  const arrow = (key, title, sub, box, fill) => { // fill: makes what is inside, the first time it opens
+    const desc = h("div", { class: "desc" }, sub), row = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, title), desc), h("span", { class: "chev", html: CHEV }));
+    const el = h("div", { class: "fold" }, row); let filled = !fill;
+    const show = () => { const on = opened.has(key); if (on && !filled) { filled = true; box.append(...fill()); } box.hidden = !on; el.classList.toggle("open", on); row.setAttribute("aria-expanded", String(on)); };
+    row.addEventListener("click", () => { if (!opened.delete(key)) opened.add(key); show(); });
+    show(); return { el, desc, show };
+  };
+  const section = (key, title, ...kids) => { const box = h("div", { style: "margin-top:8px" }, ...kids), a = arrow(key, title, "", box); return { el: h("div", { style: "margin-top:12px" }, h("div", { class: "card" }, a.el), box), desc: a.desc }; };
+  const kDay = h("input", { type: "date", class: "dinp", "aria-label": "Go to a day" }), kNote = h("div", { class: "group-desc", hidden: true }), kList = h("div", {});
+  const kDrives = h("div", {}, h("div", { class: "drange", style: "margin:0 0 8px" }, h("span", {}, "Go to day"), kDay), kNote, kList);
+  const sec = { stats: section("stats", "Statistics", statsWrap), veh: section("veh", "Vehicle info", vehWrap), status: section("status", "Status", info), drives: section("drives", `Drives on ${svc === "konik" ? "Konik" : "comma"}`, drivesWrap), local: section("local", "On this C4", localWrap) };
+  v.append(...Object.values(sec).map((x) => x.el));
+  const dayOf = (d) => localDay(new Date(d.start * 1000));
+  const group = (ds, n) => { const m = new Map(); for (const d of ds) { const k = dayOf(d).slice(0, n); if (!m.has(k)) m.set(k, []); m.get(k).push(d); } return [...m]; };
+  const byMonth = (id, drives, rowOf, sub) => group(drives, 7).flatMap(([m, ds]) => { // months, their days, a day's drives: each made when its arrow opens it
+    const box = h("div", { class: "card", style: "margin:0 0 8px 14px" });
+    const a = arrow(id + "m:" + m, new Date(m + "-01T12:00:00").toLocaleDateString(undefined, { month: "long", year: "numeric" }), sub(ds), box, () => group(ds, 10).map(([k, dd]) => {
+      const rows = h("div", { style: "border-top:.5px solid var(--sep)" }), b = arrow(id + "d:" + k, dayLabel(dd[0].start), sub(dd), rows, () => dd.map(rowOf));
+      b.el.append(rows); b.el.dataset.day = k; return b.el;
+    }));
+    return [h("div", { class: "card", style: "margin-bottom:8px" }, a.el), box];
+  });
+  kDay.addEventListener("change", () => { const k = kDay.value; if (!k) { kNote.hidden = true; return; }
+    const found = ((remote || {}).drives || []).some((d) => dayOf(d) === k);
+    kNote.hidden = found; kNote.textContent = `No drives on ${new Date(k + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}.`;
+    if (!found) return;
+    for (const o of [...opened]) if (/^[md]:/.test(o)) opened.delete(o);
+    opened.add("m:" + k.slice(0, 7)); opened.add("d:" + k); remoteSig = ""; renderRemote();
+    const at = kList.querySelector(`[data-day="${k}"]`); if (at) { at.style.scrollMarginTop = "110px"; at.scrollIntoView(); } }); // clear of the top bar
   // engaged stretches per cloud drive, loaded as rows scroll into view, two at a time
   const tlCache = new Map(), tlQ = [], tlWait = new Map(); let tlBusy = 0;
   const drawInfo = (bar, info) => {
@@ -1252,7 +1276,7 @@ function cloudView(svc) {
     api(`/api/timeline?svc=${svc}&route=${encodeURIComponent(name)}`).then(done).catch(() => done(null)).finally(() => { tlBusy--; tlPump(); }); } };
   const tlObs = "IntersectionObserver" in window ? new IntersectionObserver((ents) => ents.forEach((en) => { if (!en.isIntersecting) return; tlObs.unobserve(en.target); tlQ.push([en.target, en.target.dataset.route]); tlPump(); }), { rootMargin: "200px" }) : null;
   const infoRow = (t, val, mono) => h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, t)), h("div", { class: "val" + (mono ? " mono" : ""), style: "max-width:62%;overflow:hidden;text-overflow:ellipsis" }, val || "–"));
-  const loadRemote = async () => { try { remote = await api(`/api/drives?svc=${svc}${all ? "&all=1" : ""}`); } catch (e) { remote = { ok: false, error: netErr(e) ? "Couldn't reach your C4" : e.message, drives: [] }; } renderRemote(); };
+  const loadRemote = async () => { try { remote = await api(`/api/drives?svc=${svc}${svc === "konik" ? "&all=1" : ""}`); } catch (e) { remote = { ok: false, error: netErr(e) ? "Couldn't reach your C4" : e.message, drives: [] }; } renderRemote(); };
   async function pairNow() {
     try { const r = await api("/api/cloud", { action: "pair", service: svc }); window.open(r.url, "_blank"); }
     catch (e) { toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); }
@@ -1283,41 +1307,28 @@ function cloudView(svc) {
   }
   function renderRemote() {
     const c = cloud || {}; renderLogin(c);
-    const sig = JSON.stringify([remote, statsMode, month, day1, c.device, (c.konik || {}).dongle_id, (c.comma || {}).dongle_id, (c.drives || []).map((d) => [d.route, d.report && d.report.ring])]); if (sig === remoteSig) return; remoteSig = sig;
-    if (!remote) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "skeleton" }), h("div", { class: "skeleton" })); return; }
+    const sig = JSON.stringify([remote, statsMode, c.device, (c.konik || {}).dongle_id, (c.comma || {}).dongle_id, (c.drives || []).map((d) => [d.route, d.report && d.report.ring])]); if (sig === remoteSig) return; remoteSig = sig;
+    if (!remote) { sec.drives.desc.textContent = "Loading…"; drivesWrap.replaceChildren(h("div", { class: "skeleton" }), h("div", { class: "skeleton" })); return; }
     // stats
     const st = remote.stats && (remote.stats[statsMode] || remote.stats[statsMode === "all" ? "all" : "week"]);
     if (st) {
       const seg = h("div", { class: "seg", style: "margin:0 0 8px;width:160px;margin-left:auto" });
       for (const [k, l] of [["all", "All"], ["week", "Weekly"]]) { const bt = h("button", { class: k === statsMode ? "sel" : "", style: k === statsMode ? "background:var(--card);border-radius:7px" : "" }, l); bt.addEventListener("click", () => { statsMode = k; renderRemote(); }); seg.append(bt); }
       const mins = st.minutes || 0;
-      statsWrap.replaceChildren(h("div", { class: "group-title", style: "display:flex;align-items:center" }, "Statistics"), seg, h("div", { class: "card" },
+      sec.stats.desc.textContent = `${statsMode === "all" ? "All time" : "This week"} · ${Math.round(st.distance || 0)} mi`;
+      statsWrap.replaceChildren(seg, h("div", { class: "card" },
         infoRow("Distance", `${Math.round((st.distance || 0) * 10) / 10} mi`), infoRow("Time", `${Math.floor(mins / 60)} hr ${mins % 60} min`), infoRow("Drives", String(st.routes ?? "–"))));
-    } else statsWrap.replaceChildren();
+    }
+    sec.stats.el.hidden = !st;
     const latest = (remote.drives || [])[0];
     const did = svc === "konik" ? (c.konik || {}).dongle_id : (c.comma || {}).dongle_id;
-    vehWrap.replaceChildren(h("div", { class: "group-title" }, "Vehicle info"), h("div", { class: "card" },
+    sec.veh.desc.textContent = (c.device || {}).car || (latest && latest.platform) || "";
+    vehWrap.replaceChildren(h("div", { class: "card" },
       infoRow("Dongle ID", did, true), infoRow("Vehicle", (c.device || {}).car || (latest && latest.platform), true))); // branch and commit: Settings › Software
-    if (!remote.ok) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "empty" }, remote.error || "Couldn't load drives")); return; }
+    if (!remote.ok) { sec.drives.desc.textContent = remote.error || "Couldn't load drives"; drivesWrap.replaceChildren(h("div", { class: "empty" }, remote.error || "Couldn't load drives")); return; }
     const locals = new Map((c.drives || []).map((d) => [d.route, d])); // drives still on the C4: their report has the ring
-    const out = all ? [] : [h("div", { class: "group-title" }, "Drives")];
-    let shown = remote.drives;
-    if (all && shown.length) {
-      const dayOf = (d) => localDay(new Date(d.start * 1000)), count = new Map();
-      for (const d of shown) { const m = dayOf(d).slice(0, 7); count.set(m, (count.get(m) || 0) + 1); }
-      if (!day1 && !count.has(month)) { month = [...count.keys()][0]; return renderRemote(); } // the newest
-      kTitle.textContent = `Drives on Konik · ${shown.length}`;
-      kMonths.replaceChildren(...[...count].map(([m, n]) => { const t = new Date(m + "-01T12:00:00"), yr = t.getFullYear() !== new Date().getFullYear();
-        const b = h("button", { class: m === month ? "sel" : "", "aria-pressed": String(m === month), style: m === month ? "background:var(--card)" : "" }, `${t.toLocaleDateString(undefined, { month: "short", ...(yr ? { year: "numeric" } : {}) })} · ${n}`);
-        b.addEventListener("click", () => { month = m; day1 = kDay.value = ""; renderRemote(); }); return b; }));
-      kDay.min = dayOf(shown[shown.length - 1]); kDay.max = localDay(new Date()); kClear.hidden = !day1;
-      shown = shown.filter((d) => dayOf(d).startsWith(day1 || month));
-      if (!shown.length) out.push(h("div", { class: "empty" }, `No drives on ${new Date(day1 + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}.`));
-    }
-    let day = "", card = null;
     if (tlObs) tlObs.disconnect(); // old rows are about to be replaced
-    for (const d of shown) {
-      const dl = dayLabel(d.start); if (dl !== day) { day = dl; card = h("div", { class: "card", style: "margin-bottom:12px" }); out.push(h("div", { style: "font-size:20px;font-weight:700;margin:14px 4px 8px" }, dl), card); }
+    const driveRow = (d) => {
       const short = (d.fullname || "").split("|")[1] || d.fullname, loc = locals.get(short), onC4 = !!loc;
       const mins = Math.max(1, Math.round((d.end - d.start) / 60));
       const play = (loc && miniRing(loc)) || miniRing({ report: d }) || h("span", { style: "width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:20px;height:20px;display:flex;margin-left:3px" }));
@@ -1329,12 +1340,13 @@ function cloudView(svc) {
       const r = h("button", { class: "row tap", style: "padding:14px 16px" }, thumb, h("div", { class: "body" }, h("div", { class: "title", style: "font-weight:600" }, fmtRange(d.start, d.end), onC4 ? h("span", { class: "tag green" }, "on C4") : null), place,
         h("div", { style: "display:flex;gap:22px;margin-top:8px" }, ...[["Distance", d.distance_mi != null ? `${(Math.round(d.distance_mi * 10) / 10)} mi` : "–"], ["Duration", `${mins} min`]].map(([k, x]) => h("div", {}, h("div", { class: "desc", style: "margin:0" }, k), h("div", { class: "mono", style: "color:var(--text);font-size:14px" }, x)))), bar), play);
       r.addEventListener("click", () => { const loc = onC4 && ((cloud || {}).drives || []).find((x) => x.route === short); driveView(loc || { svc, fullname: d.fullname, route: short, start: d.start, segments: d.segments || mins }); });
-      card.append(r);
-    }
-    if (!remote.drives.length) out.push(h("div", { class: "empty" }, all ? "No drives on Konik yet." : "No drives in the last 60 days."));
-    if (!all || !remote.drives.length) { drivesWrap.replaceChildren(...out); return; }
-    kList.replaceChildren(...out);
-    if (kFilter.parentNode !== drivesWrap) drivesWrap.replaceChildren(kTitle, kFilter, kList);
+      return r;
+    };
+    sec.drives.desc.textContent = plural(remote.drives.length, "drive");
+    if (!remote.drives.length) { drivesWrap.replaceChildren(h("div", { class: "empty" }, "No drives here yet.")); return; }
+    kDay.min = dayOf(remote.drives[remote.drives.length - 1]); kDay.max = localDay(new Date());
+    kList.replaceChildren(...byMonth("", remote.drives, driveRow, (ds) => plural(ds.length, "drive")));
+    if (kDrives.parentNode !== drivesWrap) drivesWrap.replaceChildren(kDrives); // the day picker stays in place: the phone's calendar is open on it
   }
   const render = () => {
     const c = cloud; if (!c) { htitle.textContent = "Loading…"; return; }
@@ -1371,23 +1383,19 @@ function cloudView(svc) {
     info.replaceChildren(...rows);
     // drives still on the C4, with upload progress
     const ds = c.drives || [];
-    const lc = h("div", { class: "card" });
-    for (const d of ds) {
+    const localRow = (d) => {
       const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
       const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
       const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)),
         h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d), h("div", { class: "minibar" + (done ? " done" : "") }, h("i", { style: `width:${Math.round(p.pct * 100)}%` }))), chip);
       r.addEventListener("click", () => openDrive(d));
-      lc.append(r);
-    }
-    const up = ds.filter((d) => { const p = driveProgress(svc, d); return p.total && p.done >= p.total; }).length;
+      return r;
+    };
+    const upOf = (l) => l.filter((d) => { const p = driveProgress(svc, d); return p.total && p.done >= p.total; }).length, up = upOf(ds);
     const tapNote = h("div", { class: "group-desc" }, "Tap to play straight from the C4 (works on its hotspot without internet).");
-    if (all && ds.length) { // one line; the drives open below it
-      const head = h("button", { class: "row tap", "aria-expanded": String(localOpen) }, h("div", { class: "body" }, h("div", { class: "title" }, "On this C4"), h("div", { class: "desc" }, `${up} of ${ds.length} backed up`)), h("span", { class: "chev", html: CHEV }));
-      const fold = h("div", { class: "fold" + (localOpen ? " open" : "") }, head), more = h("div", { hidden: !localOpen, style: "margin-top:8px" }, lc, tapNote);
-      head.addEventListener("click", () => { localOpen = !localOpen; more.hidden = !localOpen; fold.classList.toggle("open", localOpen); head.setAttribute("aria-expanded", localOpen); });
-      localWrap.replaceChildren(h("div", { class: "card", style: "margin-top:22px" }, fold), more);
-    } else localWrap.replaceChildren(h("div", { class: "group-title" }, `On this C4 · ${up} of ${ds.length} ${svc === "konik" ? "backed up" : "uploaded"}`), ds.length ? lc : h("div", { class: "empty" }, "No drives on the C4."), tapNote);
+    sec.status.desc.textContent = x.upload_status || (svc === "konik" && !x.enabled ? "Backups off" : "");
+    sec.local.desc.textContent = ds.length ? `${up} of ${ds.length} uploaded` : "No drives";
+    localWrap.replaceChildren(...(ds.length ? byMonth("c4", ds, localRow, (l) => `${upOf(l)} of ${l.length} uploaded`) : [h("div", { class: "empty" }, "No drives on the C4.")]), tapNote);
     renderRemote();
   };
   cloudListeners.add(render); render();
