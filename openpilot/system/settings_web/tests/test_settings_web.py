@@ -949,6 +949,31 @@ class TestSettingsWeb(OpenpilotTestCase):
     self.params.put("LastGPSPositionFused", json.dumps({"latitude": 0, "longitude": 0}), block=True)
     assert sw.device_location() is None
 
+  def test_every_konik_drive(self, monkeypatch):
+    routes = [{"fullname": f"0123456789abcdef|{i:08x}--c56c36c84d", "start_time_utc_millis": 1000 * i, "end_time_utc_millis": 1000 * i + 500}
+              for i in range(1, 501)]
+    asked = []
+
+    def fake_api(svc, path, user=False):
+      if "stats" in path:
+        return {}
+      asked.append(int(path.rpartition("limit=")[2]))
+      return routes[-asked[-1]:]
+    monkeypatch.setattr(sw, "_api", fake_api)
+    old, new = routes[0]["fullname"], routes[-1]["fullname"]
+    monkeypatch.setattr(sw.drive_report, "rings", lambda: {old.split("|")[1]: {"both": 9}})
+    sw._remote_cache.clear()
+    d = sw.remote_drives("konik", every=True)["drives"]
+    assert len(d) == 500 and d[0]["fullname"] == new and d[0]["ring"] is None and d[-1]["ring"] == {"both": 9}
+    assert len(sw.remote_drives("konik")["drives"]) == 60 and asked == [sw.ALL_DRIVES, 60]  # the Drive tab's list stays short
+    for i in range(sw.CACHE_MAX + 5):  # scrolling through hundreds of drives
+      sw._remote_cache[("timeline", "konik", i)] = (sw.time.monotonic(), None)
+    with sw._remote_lock:
+      sw._prune_cache()
+    assert len(sw._remote_cache) <= sw.CACHE_MAX // 2 + 1
+    assert {r["fullname"] for r in sw._remote_cache[("routes", "konik")][1]} == {r["fullname"] for r in routes}  # an old drive still opens
+    sw._remote_cache.clear()
+
   def test_maps_token_and_drive_places(self, monkeypatch):
     assert not sw.maps_action({"token": "sk.eyJ1.secret"})[0]
     assert sw.mapbox_token() == "" and self.app.state()["maps"] is False

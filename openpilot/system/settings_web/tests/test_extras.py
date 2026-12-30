@@ -5,10 +5,12 @@ import os
 import tempfile
 import threading
 import time
+import unittest.mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import pytest
 import zstandard
 
 import openpilot.cereal.messaging as messaging
@@ -387,6 +389,49 @@ class TestExtras(OpenpilotTestCase):
     assert os.path.exists(storage.path(drive_report.report_file(bad)))
     shutil.rmtree(os.path.join(root, f"{bad}--0"))
     assert drive_report.prune(root) == 1 and not os.path.exists(storage.path(drive_report.report_file(bad)))
+    # the ring outlives the report (Konik still lists the drive); a failed write keeps the report
+    ring = {"both": 50, "steer": 10, "cruise": 0, "stop": 5, "help": 5, "you": 30}
+    gone, plain = "0000000c--1234567890", "0000000d--1234567890"
+    storage.save_json(drive_report.report_file(gone), {"route": gone, "ring": ring, "path": [[0, 1.0, 43.0, -88.0, 2, 20]]})
+    storage.save_json(drive_report.report_file(plain), {"route": plain, "ring": None})
+    with unittest.mock.patch.object(storage, "save_json", side_effect=OSError), pytest.raises(OSError):
+      drive_report.prune(root)
+    assert drive_report.full(gone) and drive_report.rings()[gone] == ring
+    assert drive_report.prune(root) == 2 and drive_report.full(gone) is None
+    assert drive_report.rings()[gone] == ring and plain not in drive_report.rings()
+    assert storage.load_json(drive_report.RINGS_FILE, {}) == {gone: ring}  # the ring only: no route map
+    assert drive_report.prune(root) == 0 and drive_report.rings()[gone] == ring
+    # a saved file that can't be read is never written over, and the reports stay
+    fp, later = storage.path(drive_report.RINGS_FILE), "0000000e--1234567890"
+    storage.save_json(drive_report.report_file(later), {"route": later, "ring": ring})
+    with open(fp) as f:
+      good = f.read()
+    with open(fp, "w") as f:
+      f.write(good[:-5])
+    with pytest.raises(ValueError):
+      drive_report.prune(root)
+    os.chmod(fp, 0)
+    if not os.access(fp, os.R_OK):  # root reads it anyway
+      with pytest.raises(PermissionError):
+        drive_report.prune(root)
+    os.chmod(fp, 0o600)
+    with open(fp) as f:
+      assert f.read() == good[:-5] and drive_report.full(later)
+    with open(fp, "w") as f:
+      f.write(good)
+    # nor is a report that can't be read deleted or made again
+    real_open, rep_fp = open, storage.path(drive_report.report_file(later))
+
+    def bad_open(p, *a, **k):
+      if p == rep_fp:
+        raise OSError(5, "EIO")
+      return real_open(p, *a, **k)
+    drive_report._summary_cache.clear()
+    with unittest.mock.patch("builtins.open", bad_open), unittest.mock.patch.object(drive_report, "build_report", side_effect=AssertionError):
+      assert drive_report.summary(later) is None and drive_report.prune(root) == 0
+      assert drive_report.make_next([{"route": later}], root, lambda: True) is None
+    assert drive_report.summary(later)["ring"] == ring and later not in drive_report._read_fails
+    assert drive_report.prune(root) == 1 and storage.load_json(drive_report.RINGS_FILE, {}) == {gone: ring, later: ring}
     # stopped part way through a segment when the car turns on
     calls = [0]
 

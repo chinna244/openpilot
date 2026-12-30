@@ -582,6 +582,7 @@ def scan_drives(limit: int = 60) -> list[dict]:
 API_TIMEOUT = 12
 PAIRED_TTL_S = 300.0
 LIST_TTL_S = 60.0
+ALL_DRIVES = 10000  # Konik had 498 on 2026-12-30, about 5 more a day
 FILES_TTL_S = 1500.0  # signed links last about an hour
 STATS_TTL_S = 300.0
 TIMELINE_TTL_S = 900.0  # a drive still uploading gains segments
@@ -597,7 +598,7 @@ CACHE_MAX = 400  # one entry per drive/segment viewed: bounded, oldest dropped f
 
 def _prune_cache():  # with _remote_lock held
   if len(_remote_cache) > CACHE_MAX:
-    for k in sorted(_remote_cache, key=lambda k: _remote_cache[k][0])[:len(_remote_cache) - CACHE_MAX // 2]:
+    for k in sorted((k for k in _remote_cache if k[0] != "routes"), key=lambda k: _remote_cache[k][0])[:len(_remote_cache) - CACHE_MAX // 2]:
       _remote_cache.pop(k, None)
   if len(_key_locks) > CACHE_MAX:
     for k in [k for k, lk in _key_locks.items() if not lk.locked()]:
@@ -745,20 +746,31 @@ def remote_timeline(svc: str, fullname: str) -> dict | None:
     return None
 
 
-def remote_drives(svc: str) -> dict:
+def remote_drives(svc: str, every: bool = False) -> dict:
+  """The newest 60 cloud drives, or every one with its ring (the Konik page)."""
+  key = ("drives", svc, every)
+
   def fetch():
-    q = "v1/devices/{dongle}/routes_segments?limit=60"
+    q = "v1/devices/{dongle}/routes_segments?limit=" + str(ALL_DRIVES if every else 60)
     routes = _api(svc, q, user=True)
+    got = [r for r in routes if isinstance(r, dict)]
     with _remote_lock:
-      _remote_cache[("routes", svc)] = (time.monotonic(), [r for r in routes if isinstance(r, dict)])
+      if not every:  # keep the older drives a full list brought: the page that shows them looks them up here
+        names, hit = {r.get("fullname") for r in got}, _remote_cache.get(("routes", svc))
+        got += [r for r in (hit[1] if hit else []) if r.get("fullname") not in names]
+      _remote_cache[("routes", svc)] = (time.monotonic(), got)
     out = [_segments_route(r) for r in routes if isinstance(r, dict) and r.get("fullname")]
     out.sort(key=lambda r: r["start"], reverse=True)
     return {"drives": out}
   try:
-    return {"ok": True, **_cached(("drives", svc), LIST_TTL_S, fetch), "stats": remote_stats(svc)}
+    drives = _cached(key, LIST_TTL_S, fetch)["drives"]
+    if every:
+      rings = drive_report.rings()
+      drives = [{**d, "ring": rings.get(d["fullname"].split("|")[-1])} for d in drives]
+    return {"ok": True, "drives": drives, "stats": remote_stats(svc)}
   except Exception as e:
     with _remote_lock:
-      _remote_cache.pop(("drives", svc), None)
+      _remote_cache.pop(key, None)
     return {"ok": False, "error": str(e) if isinstance(e, RuntimeError) else "Couldn't reach the server", "drives": [], "stats": remote_stats(svc)}
 
 
@@ -2779,10 +2791,11 @@ class Handler(BaseHTTPRequestHandler):
         info = drive_info(q.get("svc", [""])[0], q.get("route", [""])[0], timeline=q.get("only", [""])[0] != "places")
         return self._json(HTTPStatus.OK, info) if info else self._json(HTTPStatus.NOT_FOUND, {"error": "unknown drive"})
       if path == "/api/drives":
-        svc = parse_qs(urlsplit(self.path).query).get("svc", [""])[0]
+        q = parse_qs(urlsplit(self.path).query)
+        svc = q.get("svc", [""])[0]
         if svc not in ("comma", "konik"):
           return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
-        return self._json(HTTPStatus.OK, remote_drives(svc))
+        return self._json(HTTPStatus.OK, remote_drives(svc, every=q.get("all") == ["1"]))
       if path.startswith("/api/video/") and path.endswith(".m3u8"):
         parts = path.split("/", 4)
         try:

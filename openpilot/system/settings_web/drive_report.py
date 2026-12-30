@@ -3,6 +3,7 @@
 Made after the drive, only while parked with the ignition off, one route at a time at the lowest CPU priority.
 Saved as reports/<route>.json; a drive is never parsed twice.
 """
+import json
 import math
 import os
 import re
@@ -16,7 +17,7 @@ REPORT_VERSION = 1
 HARD_BRAKE = -3.0  # m/s^2, about 0.3 g
 HARD_BRAKE_GAP_S = 3.0
 REASON_WINDOW_S = 1.0
-NEWEST_ROUTES = 20
+NEWEST_ROUTES = 60  # every drive the app lists: each has its ring before the deleter takes its logs
 READ_TRIES = 3  # an unreadable drive is tried again (on a later pass) before its error report is saved
 LOOP_S = 60.0
 PATH_STEP_M = 30.0  # route map: a GPS point every 30 m, or where engagement changes
@@ -313,6 +314,8 @@ def summary(route: str) -> dict | None:
   if hit and hit[0] == mt:
     return hit[1]
   r = storage.load_json(report_file(route), None)
+  if r is None:
+    return None  # a failed read is not remembered
   s = None if not isinstance(r, dict) or r.get("error") else {k: r.get(k) for k in SUMMARY_KEYS}
   if s is not None:
     s["disengagements"] = len(r.get("disengagements") or [])
@@ -320,6 +323,42 @@ def summary(route: str) -> dict | None:
     s["strip"] = strip(r)
   _summary_cache[route] = (mt, s)
   return s
+
+
+RINGS_FILE = "rings.json"  # route -> ring of drives whose report was pruned: Konik still lists them
+
+
+def _saved_rings() -> dict[str, dict]:
+  """Raises when the file is there but can't be read: writing over it would lose the rings of drives whose logs are gone."""
+  try:
+    with open(storage.path(RINGS_FILE)) as f:
+      return dict(json.load(f))
+  except FileNotFoundError:
+    return {}
+
+
+def rings() -> dict[str, dict]:
+  """The ring of every drive that has one: still on the C4, or saved before its report was pruned."""
+  out = {}
+  try:
+    names = os.listdir(storage.path("reports"))
+  except OSError:
+    names = []
+  for name in names:
+    s = summary(name[:-5]) if name.endswith(".json") else None
+    if s and s["ring"]:
+      out[name[:-5]] = s["ring"]
+  return {**storage.load_json(RINGS_FILE, {}), **out}  # read last: a prune meanwhile moves rings from the reports to the file
+
+
+def _on_disk(route: str) -> dict | None:
+  """The saved report, None when there is none or it is damaged. Raises OSError when it can't be read: it must not be replaced or deleted."""
+  try:
+    with open(storage.path(report_file(route))) as f:
+      r = json.load(f)
+  except (FileNotFoundError, ValueError):
+    return None
+  return r if isinstance(r, dict) else None
 
 
 def full(route: str) -> dict | None:
@@ -338,7 +377,10 @@ def make_next(drives: list[dict], log_root: str, keep_going, fuel_fn=lambda rout
     have = os.path.exists(storage.path(report_file(route)))
     if d.get("recording") or (have and route in _complete):
       continue
-    old = full(route) if have else None
+    try:
+      old = _on_disk(route) if have else None
+    except OSError:
+      continue  # tried again on a later pass
     if old is not None and (("path" in old and "ring" in old) or old.get("error")):
       _complete.add(route)
       continue
@@ -366,7 +408,7 @@ def make_next(drives: list[dict], log_root: str, keep_going, fuel_fn=lambda rout
 
 
 def prune(log_root: str) -> int:
-  """Drops reports whose drive the deleter removed. Never deletes when the log folder can't be read or is empty."""
+  """Drops reports whose drive the deleter removed, keeping their ring. Never deletes when the log folder can't be read or is empty."""
   try:
     routes = {r for r, sep, s in (n.rpartition("--") for n in os.listdir(log_root)) if sep and s.isdecimal()}
     names = os.listdir(storage.path("reports"))
@@ -374,17 +416,28 @@ def prune(log_root: str) -> int:
     return 0
   if not routes:
     return 0
-  n = 0
+  gone, keep = [], {}
   for name in names:
     if name.endswith(".json") and name[:-5] not in routes:
       try:
-        os.unlink(storage.path("reports", name))
-        _summary_cache.pop(name[:-5], None)
-        _read_fails.pop(name[:-5], None)
-        _complete.discard(name[:-5])
-        n += 1
+        r = _on_disk(name[:-5]) or {}
       except OSError:
-        pass
+        continue  # its ring can't be saved now: the report stays for a later pass
+      gone.append(name)
+      if r.get("ring") and not r.get("error"):
+        keep[name[:-5]] = r["ring"]
+  if keep:  # before the reports go: a failed read or write deletes nothing
+    storage.save_json(RINGS_FILE, {**_saved_rings(), **keep})
+  n = 0
+  for name in gone:
+    try:
+      os.unlink(storage.path("reports", name))
+      _summary_cache.pop(name[:-5], None)
+      _read_fails.pop(name[:-5], None)
+      _complete.discard(name[:-5])
+      n += 1
+    except OSError:
+      pass
   return n
 
 
