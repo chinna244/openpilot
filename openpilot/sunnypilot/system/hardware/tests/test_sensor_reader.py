@@ -13,7 +13,7 @@ from openpilot.common.hardware.base import ThermalConfig, ThermalZone
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.realtime import DT_HW
 from openpilot.sunnypilot.system.hardware import sensor_reader, step_timer
-from openpilot.sunnypilot.system.hardware.sensor_reader import MAX_AGE_S, Reading, SensorReader
+from openpilot.sunnypilot.system.hardware.sensor_reader import FAN_AGE_S, MAX_AGE_S, Reading, SensorReader
 from openpilot.system.hardware import hardwared
 
 
@@ -91,6 +91,8 @@ def test_stale_only_past_the_age_limit(monkeypatch):
   monkeypatch.setattr(sensor_reader.time, "monotonic", lambda: 100.)
   assert not SensorReader.is_stale(Reading(100. - MAX_AGE_S, {}, 0., 0.))
   assert SensorReader.is_stale(Reading(100. - MAX_AGE_S - 0.1, {}, 0., 0.))
+  assert not SensorReader.needs_fan(Reading(100. - FAN_AGE_S, {}, 0., 0.))
+  assert SensorReader.needs_fan(Reading(100. - FAN_AGE_S - 0.1, {}, 0., 0.))
 
 
 FREEZE_T = 3.
@@ -137,7 +139,20 @@ def test_device_state_keeps_its_rate_through_a_freeze(rig, monkeypatch):
   assert max(b - a for (a, _), (b, _) in pairwise(out)) < 3 * DT_HW
 
 
+def test_a_long_freeze_runs_the_fan_and_keeps_device_state_valid(rig, monkeypatch):
+  """Route 00000092, t+504: 7.7 s in the power draw made deviceState invalid, and commIssue dropped cruise and MADS."""
+  out = drive_loop(rig, monkeypatch, freeze_s=7.7, run_s=13., ignition=True)
+  assert rig[1].waiting.is_set()
+  assert all(m.valid for _, m in out)
+  assert max(b - a for (a, _), (b, _) in pairwise(out)) < 3 * DT_HW
+  fan = [(t, m.deviceState.fanSpeedPercentDesired) for t, m in out]
+  assert all(f < 100 for t, f in fan if t < FREEZE_T + FAN_AGE_S - 2 * DT_HW)
+  assert all(f == 100 for t, f in fan if FREEZE_T + FAN_AGE_S + 2 * DT_HW < t < FREEZE_T + 7.7)
+  assert fan[-1][1] < 100
+
+
 def test_a_sensor_that_stays_frozen_invalidates_device_state_and_runs_the_fan(rig, monkeypatch):
+  monkeypatch.setattr(sensor_reader, "FAN_AGE_S", 1.)
   monkeypatch.setattr(sensor_reader, "MAX_AGE_S", 1.5)
   out = drive_loop(rig, monkeypatch, freeze_s=3., run_s=8., ignition=True)
   invalid = [m for _, m in out if not m.valid]
@@ -147,6 +162,7 @@ def test_a_sensor_that_stays_frozen_invalidates_device_state_and_runs_the_fan(ri
 
 
 def test_a_parked_device_does_not_run_the_fan_on_a_frozen_sensor(rig, monkeypatch):
+  monkeypatch.setattr(sensor_reader, "FAN_AGE_S", 0.5)
   monkeypatch.setattr(sensor_reader, "MAX_AGE_S", 1.)
   invalid = [m for _, m in drive_loop(rig, monkeypatch, freeze_s=3., run_s=6.) if not m.valid]
   assert invalid and all(m.deviceState.fanSpeedPercentDesired < 100 for m in invalid)

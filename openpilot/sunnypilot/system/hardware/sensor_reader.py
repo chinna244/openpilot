@@ -9,7 +9,8 @@ from openpilot.common.realtime import DT_HW
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.hardware.step_timer import StepTimer
 
-MAX_AGE_S = 5.   # as long as deviceState may stay away before commIssue (10 periods). The longest freeze seen was 2.6 s
+FAN_AGE_S = 5.    # without a reading for this long the fan runs at 100%
+MAX_AGE_S = 30.   # and for this long deviceState is invalid: commIssue, which drops cruise and MADS. A 7.7 s freeze did (route 00000092)
 
 
 class Reading(NamedTuple):
@@ -49,6 +50,10 @@ class SensorReader:
         if not failing:   # once per failure, not at 2 Hz for as long as it lasts
           cloudlog.exception("Error reading the hardware sensors")
         failing = True
+
+  @staticmethod
+  def needs_fan(reading: Reading) -> bool:
+    return time.monotonic() - reading.t > FAN_AGE_S
 
   @staticmethod
   def is_stale(reading: Reading) -> bool:

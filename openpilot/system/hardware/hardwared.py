@@ -308,8 +308,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       continue
 
     reading = sensors.latest
-    sensors_stale = sensors.is_stale(reading)
-    msg = messaging.new_message('deviceState', valid=not sensors_stale)
+    msg = messaging.new_message('deviceState', valid=not sensors.is_stale(reading))
     msg.deviceState = reading.temps
     msg.deviceState.deviceType = HARDWARE.get_device_type()
     steps.mark("temperatures")
@@ -422,7 +421,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
 
-    if show_alert or (sensors_stale and onroad_conditions["ignition"]):
+    if show_alert or (sensors.needs_fan(reading) and onroad_conditions["ignition"]):
       msg.deviceState.fanSpeedPercentDesired = 100
     steps.mark("temperature alert")
 
