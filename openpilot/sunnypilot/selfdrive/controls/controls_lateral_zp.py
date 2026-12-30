@@ -14,6 +14,7 @@ from opendbc.sunnypilot.car.lateral_tune import get_steer_slew_schedule
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.locationd.speed_bin_learner import LIVE_TORQUE_PARAMETERS_SP_SERVICE
+from openpilot.sunnypilot.selfdrive.controls.lib.guided_turn import GuidedTurn
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_change_smoothing import LaneChangeSmoothing, clip_curvature_rate
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import LatControlTorque as LatControlTorqueV2
@@ -36,6 +37,9 @@ class ControlsLateralZP:
 
   def __init__(self, CP: structs.CarParams):
     self.lane_change_smoothing = LaneChangeSmoothing()
+    # the Mazda angle EPS only: its driver torque scale and its slow release are what the numbers are for
+    angle = CP.steerControlType == structs.CarParams.SteerControlType.angle
+    self.guided_turn = GuidedTurn() if CP.brand == "mazda" and angle else None
 
     # steer-limit classifier (lib/steer_limit.py): None on brands without carcontroller rate
     # limits and on angle-steered cars, where controlsd's flag is left untouched
@@ -141,7 +145,11 @@ class ControlsLateralZP:
     if maneuver_plan_live(sm):
       # a lane-change unwind armed before maneuver mode must not resume stale after it
       self.lane_change_smoothing.reset()
+      if self.guided_turn is not None:
+        self.guided_turn.reset()
       return new_desired_curvature
+    if self.guided_turn is not None:
+      new_desired_curvature = self.guided_turn.update(sm['carState'], sm['modelV2'], lat_active, self.curvature, new_desired_curvature)
     jerk_factor = self.lane_change_smoothing.update(sm['carState'], sm['modelV2'], lat_active, new_desired_curvature, prev_desired_curvature)
     return clip_curvature_rate(v_ego, prev_desired_curvature, new_desired_curvature, jerk_factor)
 
