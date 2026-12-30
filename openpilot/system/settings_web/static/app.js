@@ -1228,7 +1228,7 @@ function cloudView(svc) {
   const ring = h("div", { class: "cring" }, h("span", { class: "wave" }), h("span", { class: "wave" }), h("span", { class: "core", html: CLOUD_ICON }));
   const htitle = h("div", { class: "htitle" }), hsub = h("div", { class: "hsub" }), hmeta = h("div", { class: "hmeta" });
   hero.append(ring, htitle, hsub, hmeta);
-  let remote = null, statsMode = "all", lastSig = "", remoteSig = "";
+  let remote = null, statsMode = "all", lastSig = "", remoteSig = "", localSig = "";
   // each part of the page, each month and each day opens with its arrow: Konik keeps every drive
   const opened = new Set();
   const arrow = (key, title, sub, box, fill) => { // fill: makes what is inside, the first time it opens
@@ -1242,7 +1242,7 @@ function cloudView(svc) {
   const kDay = h("input", { type: "date", class: "dinp", "aria-label": "Go to a day" }), kNote = h("div", { class: "group-desc", hidden: true }), kList = h("div", {});
   const kDrives = h("div", {}, h("div", { class: "drange", style: "margin:0 0 8px" }, h("span", {}, "Go to day"), kDay), kNote, kList);
   const sec = { stats: section("stats", "Statistics", statsWrap), veh: section("veh", "Vehicle info", vehWrap), status: section("status", "Status", info), drives: section("drives", `Drives on ${svc === "konik" ? "Konik" : "comma"}`, drivesWrap), local: section("local", "On this C4", localWrap) };
-  v.append(...Object.values(sec).map((x) => x.el));
+  v.append(...Object.values(sec).map((x) => x.el)); sec.stats.el.hidden = true; // until there are numbers
   const dayOf = (d) => localDay(new Date(d.start * 1000));
   const group = (ds, n) => { const m = new Map(); for (const d of ds) { const k = dayOf(d).slice(0, n); if (!m.has(k)) m.set(k, []); m.get(k).push(d); } return [...m]; };
   const byMonth = (id, drives, rowOf, sub) => group(drives, 7).flatMap(([m, ds]) => { // months, their days, a day's drives: each made when its arrow opens it
@@ -1255,7 +1255,7 @@ function cloudView(svc) {
   });
   kDay.addEventListener("change", () => { const k = kDay.value; if (!k) { kNote.hidden = true; return; }
     const found = ((remote || {}).drives || []).some((d) => dayOf(d) === k);
-    kNote.hidden = found; kNote.textContent = `No drives on ${new Date(k + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}.`;
+    kNote.hidden = found; kNote.textContent = svc !== "konik" && kDay.min && k < kDay.min ? "Older than the drives listed here." : `No drives on ${new Date(k + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}.`;
     if (!found) return;
     for (const o of [...opened]) if (/^[md]:/.test(o)) opened.delete(o);
     opened.add("m:" + k.slice(0, 7)); opened.add("d:" + k); remoteSig = ""; renderRemote();
@@ -1395,7 +1395,8 @@ function cloudView(svc) {
     const tapNote = h("div", { class: "group-desc" }, "Tap to play straight from the C4 (works on its hotspot without internet).");
     sec.status.desc.textContent = x.upload_status || (svc === "konik" && !x.enabled ? "Backups off" : "");
     sec.local.desc.textContent = ds.length ? `${up} of ${ds.length} uploaded` : "No drives";
-    localWrap.replaceChildren(...(ds.length ? byMonth("c4", ds, localRow, (l) => `${upOf(l)} of ${l.length} uploaded`) : [h("div", { class: "empty" }, "No drives on the C4.")]), tapNote);
+    const ls = JSON.stringify(ds); if (ls !== localSig) { localSig = ls; // only when a drive changed: a redraw on every poll could swallow a tap
+      localWrap.replaceChildren(...(ds.length ? byMonth("c4", ds, localRow, (l) => `${upOf(l)} of ${l.length} uploaded`) : [h("div", { class: "empty" }, "No drives on the C4.")]), tapNote); }
     renderRemote();
   };
   cloudListeners.add(render); render();
