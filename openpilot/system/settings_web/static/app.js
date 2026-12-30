@@ -2641,6 +2641,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
   const expB = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Export Segment");
   v.append(h("div", { class: "card dcard" }, h("div", { class: "drow dtabs" }, footB, uiB), h("div", { class: "drow" }, h("div", { class: "dtitle" }, "Segment"), h("div", { style: "flex:1" }), prevB, segSel, nextB), frame, tLbl, tline, scrub,
     h("div", { class: "dctl" }, back10, playB, fwd10, rateB, stopB), note, expB));
+  const ringWrap = h("div", { style: "margin-top:14px" }); v.append(ringWrap); // who drove, from the report
   // driving data grid + strip charts
   const cell = (k) => { const val = h("div", { class: "dv mono" }, "–"); return { el: h("div", { class: "dk" }, h("div", {}, k), val), val }; };
   const G = { v: cell("Speed"), vc: cell("Set speed"), st: cell("openpilot"), sa: cell("Steering angle"), ot: cell("openpilot torque"), dt: cell("Driver torque"),
@@ -2743,6 +2744,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
   const evText = (e) => [EV[e.k][0] + (e.text ? `: ${e.text}` : ""), e.dur ? `${e.dur} s` : "", `${e.mph} mph`, mmss(evT(e))].filter(Boolean).join(" · ");
   const loadLine = async () => {
     let r; try { r = await api(`/api/report?route=${encodeURIComponent(route)}`); } catch (e) { return; }
+    const ring = reportRing(r); if (ring) ringWrap.replaceChildren(ring);
     const bar = (r.bar || []).filter((b) => vsegs.includes(b[0])).map((b) => [startOf(b[0]) + Math.min(60, b[1]), b[2]]); if (!bar.length) return;
     events = r.events.filter((e) => EV[e.k] && vsegs.includes(e.seg));
     const lc = h("canvas", { class: "dline", role: "img", "aria-label": `Drive timeline, ${plural(events.length, "event")}` }), info = h("div", { class: "dlinfo" });
