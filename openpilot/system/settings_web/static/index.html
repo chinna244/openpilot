@@ -61,6 +61,7 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: .3px; margin: 2px 0 12px
 .status { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 16px; }
 .status .ring { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; transition: background .4s; }
 .status .ring svg { width: 24px; height: 24px; color: #fff; }
+.status .ring.cx5, .status .ring.cx5 svg { width: 60px; height: 60px; border-radius: 14px; } .status .ring.cx5 { margin: -8px 0 -8px -4px; } /* the card keeps its height */
 .status .st-main { font-weight: 600; font-size: 17px; }
 .status .st-sub { color: var(--sub); font-size: 13px; margin-top: 1px; }
 .live { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--sub); font-weight: 500; }
@@ -226,13 +227,13 @@ body.hasnote .view { padding-bottom: calc(176px + env(safe-area-inset-bottom)); 
 .dvid { width: 100%; aspect-ratio: 526/330; background: #000; display: block; }
 .dtime { font-size: 13px; color: var(--sub); margin: 8px 2px 2px; }
 .dscrub { width: 100%; accent-color: var(--accent); }
-.dline { display: block; width: 100%; height: 40px; margin-top: 6px; cursor: pointer; }
+.dline { display: block; width: 100%; height: 40px; margin-top: 6px; cursor: pointer; touch-action: pan-y; }
 .dlinfo { flex: 1; min-width: 0; font-size: 13px; color: var(--sub); text-align: center; }
 .dbtn:disabled { opacity: .35; }
 .dlegend i.tri, .dlegend i.dia, .dlegend i.sqr { width: 9px; height: 9px; border-radius: 0; vertical-align: -1px; }
 .dlegend i.tri { clip-path: polygon(50% 0, 100% 100%, 0 100%); } .dlegend i.dia { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .ringcard { display: flex; align-items: center; gap: 16px; padding: 14px 16px; margin-bottom: 10px; }
-.ring { position: relative; width: 116px; flex: none; } .ring svg { display: block; width: 100%; }
+.ringcard .ring { position: relative; width: 116px; flex: none; } .ringcard .ring svg { display: block; width: 100%; }
 .ringc { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; } .ringc b { font-size: 22px; } .ringc span { font-size: 10.5px; color: var(--sub); }
 .ringl { flex: 1; min-width: 0; font-size: 14px; } .ringl > div { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; } .ringl > div > div { flex: 1; min-width: 0; }
 .ringl i { width: 10px; height: 10px; border-radius: 50%; flex: none; margin-top: 4px; } .ringl b { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; } .ringl small { display: block; color: var(--sub); font-size: 12px; }

@@ -617,15 +617,16 @@ function statusCard() {
   const el = h("div", { class: "status" }, ring, h("div", {}, main, sub), h("div", { class: "live" }, h("span", { class: "dot" }), h("span", { class: "livetxt" }, "Live")));
   const upd = () => {
     if (fromCache) { // the last data, maybe saved while driving: engaged/parked is unknown until the C4 answers
-      ring.style.background = "#8e8e93"; ring.innerHTML = ICONS.vehicle;
+      ring.classList.remove("cx5"); ring.style.background = "#8e8e93"; ring.innerHTML = ICONS.vehicle;
       main.textContent = $("#banner").classList.contains("show") ? "C4 offline" : "Connecting…"; sub.textContent = CACHE_SUB; return;
     }
     const eng = !!state.values.IsEngaged, off = !!state.values.IsOffroad;
-    ring.style.background = eng ? "var(--green)" : off ? "#8e8e93" : "var(--accent)";
-    ring.innerHTML = eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
+    const cx5 = !!state.caps.mazda_cx5_2022, pic = cx5 && off && !eng; // parked: the car itself
+    ring.classList.toggle("cx5", pic); ring.style.background = pic ? "none" : eng ? "var(--green)" : off ? "#8e8e93" : "var(--accent)";
+    ring.innerHTML = pic ? CX5_FRONT : eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
     main.textContent = eng ? "Engaged" : off ? "Parked" : "Car on";
     const brand = state.caps.brand ? state.caps.brand[0].toUpperCase() + state.caps.brand.slice(1) : "";
-    sub.textContent = [brand, eng ? "restart settings locked" : "all settings available"].filter(Boolean).join(" · ");
+    sub.textContent = [cx5 ? "CX-5" : brand, eng ? "restart settings locked" : "all settings available"].filter(Boolean).join(" · ");
   };
   return { el, upd };
 }
@@ -2767,7 +2768,16 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
       }
       const x = Math.max(1, Math.min(W - 1, X(lastT))); c.fillStyle = css("--text"); c.fillRect(x - 1, 10, 2, 28); c.beginPath(); c.arc(x, 37, 3, 0, 7); c.fill();
     };
+    let x0 = null, dragged = false; // a sideways drag scrubs the video; up and down still scrolls the page (touch-action)
+    lc.addEventListener("pointerdown", (e) => { x0 = e.clientX; dragged = false; try { lc.setPointerCapture(e.pointerId); } catch (err) {} });
+    lc.addEventListener("pointermove", (e) => {
+      if (x0 === null || (!dragged && Math.abs(e.clientX - x0) < 6)) return;
+      dragged = true; cur = -1; lastT = Math.max(0, Math.min(vidTotal() - 0.5, ((e.clientX - lc.getBoundingClientRect().left) / W) * vidTotal()));
+      info.textContent = mmss(lastT); seek(lastT); draw();
+    });
+    for (const ev of ["pointerup", "pointercancel"]) lc.addEventListener(ev, () => { x0 = null; if (dragged) info.textContent = hint; });
     lc.addEventListener("click", (e) => {
+      if (dragged) return;
       const x = e.clientX - lc.getBoundingClientRect().left; let best = -1, bd = 12;
       events.forEach((v2, i) => { const a = X(evT(v2)), b = a + (v2.dur ? X(v2.dur) : 0), dd = x < a ? a - x : x > b ? x - b : 0; if (dd < bd) { bd = dd; best = i; } });
       if (best >= 0) pick(best); else { cur = -1; info.textContent = hint; seek((x / W) * vidTotal()); }
@@ -2777,11 +2787,11 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
       if (i >= 0 && i < events.length) pick(i);
     };
     pb.addEventListener("click", () => step(-1)); nb.addEventListener("click", () => step(1));
-    const n = (k) => events.filter((e) => k.includes(e.k)).length, hint = events.length ? "Tap the bar, or step through the events." : "Nothing happened on this drive."; info.textContent = hint; pb.disabled = nb.disabled = !events.length;
+    const n = (k) => events.filter((e) => k.includes(e.k)).length, hint = events.length ? "Tap or drag the bar, or step through the events." : "Tap or drag the bar."; info.textContent = hint; pb.disabled = nb.disabled = !events.length;
     const sw = (color, t, shape) => h("span", {}, h("i", { style: `background:${color}`, class: shape || "" }), t);
     tline.replaceChildren(lc, h("div", { class: "drow", style: "margin:4px 0 0" }, pb, info, nb), h("div", { class: "dlegend", style: "padding:8px 2px 4px" }, ...ST_NAMES.map((t, i) => sw(ST_COLORS[i], t)),
       ...[["steer gas", "You helped", "#ff9f0a", ""], ["warn", "Warning", EV.warn[1], "tri"], ["brake", "Hard brake", EV.brake[1], "dia"], ["off", "Disengaged", EV.off[1], "sqr"]].filter(([k]) => n(k)).map(([k, t, color, shape]) => sw(color, `${t} ${n(k)}`, shape))));
-    tline.hidden = false; draw();
+    tline.hidden = false; scrub.hidden = true; draw(); // the timeline does the slider's job
     lineMark = (T) => { if (Math.abs(T - lastT) < 0.2 && W === lc.clientWidth) return; lastT = T; if (cur >= 0 && (T < evAt(events[cur]) - 1 || T > evT(events[cur]) + (events[cur].dur || 0) + 10)) { cur = -1; info.textContent = hint; } draw(); };
   };
   // route map: the drive's GPS path from its report (made after the drive, while parked); the picture comes through the C4
