@@ -758,7 +758,7 @@ function driveTab() {
     const rows = ds.map((d) => {
       const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
       const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
-      const r = h("button", { class: "row tap" }, h("span", { style: "width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:16px;height:16px;display:flex;margin-left:2px" })),
+      const r = h("button", { class: "row tap" }, miniRing(d) || h("span", { style: "width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:18px;height:18px;display:flex;margin-left:2px" })),
         h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d), driveStrip(d)), chip);
       r.addEventListener("click", () => openDrive(d));
       return r;
@@ -1276,7 +1276,7 @@ function cloudView(svc) {
   }
   function renderRemote() {
     const c = cloud || {}; renderLogin(c);
-    const sig = JSON.stringify([remote, statsMode, c.device, (c.konik || {}).dongle_id, (c.comma || {}).dongle_id]); if (sig === remoteSig) return; remoteSig = sig;
+    const sig = JSON.stringify([remote, statsMode, c.device, (c.konik || {}).dongle_id, (c.comma || {}).dongle_id, (c.drives || []).map((d) => [d.route, d.report && d.report.ring])]); if (sig === remoteSig) return; remoteSig = sig;
     if (!remote) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "skeleton" }), h("div", { class: "skeleton" })); return; }
     // stats
     const st = remote.stats && (remote.stats[statsMode] || remote.stats[statsMode === "all" ? "all" : "week"]);
@@ -1292,15 +1292,15 @@ function cloudView(svc) {
     vehWrap.replaceChildren(h("div", { class: "group-title" }, "Vehicle info"), h("div", { class: "card" },
       infoRow("Dongle ID", did, true), infoRow("Vehicle", (c.device || {}).car || (latest && latest.platform), true))); // branch and commit: Settings › Software
     if (!remote.ok) { drivesWrap.replaceChildren(h("div", { class: "group-title" }, "Drives"), h("div", { class: "empty" }, remote.error || "Couldn't load drives")); return; }
-    const localNames = new Set(((cloud || {}).drives || []).map((d) => d.route));
+    const locals = new Map((c.drives || []).map((d) => [d.route, d])); // drives still on the C4: their report has the ring
     const out = [h("div", { class: "group-title" }, "Drives")];
     let day = "", card = null;
     if (tlObs) tlObs.disconnect(); // old rows are about to be replaced
     for (const d of remote.drives) {
       const dl = dayLabel(d.start); if (dl !== day) { day = dl; card = h("div", { class: "card", style: "margin-bottom:12px" }); out.push(h("div", { style: "font-size:20px;font-weight:700;margin:14px 4px 8px" }, dl), card); }
-      const short = (d.fullname || "").split("|")[1] || d.fullname, onC4 = localNames.has(short);
+      const short = (d.fullname || "").split("|")[1] || d.fullname, loc = locals.get(short), onC4 = !!loc;
       const mins = Math.max(1, Math.round((d.end - d.start) / 60));
-      const play = h("span", { style: "width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:20px;height:20px;display:flex;margin-left:3px" }));
+      const play = (loc && miniRing(loc)) || h("span", { style: "width:44px;height:44px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:20px;height:20px;display:flex;margin-left:3px" }));
       const thumb = d.thumb ? h("img", { src: d.thumb, loading: "lazy", alt: "", class: "dthumb", referrerpolicy: "no-referrer" }) : null;
       if (thumb) thumb.addEventListener("error", () => thumb.remove());
       const bar = h("div", { class: "ebar", "data-route": d.fullname, "aria-label": "Engaged parts of the drive" });
@@ -2561,7 +2561,7 @@ function historyView() {
 
 function reportLine(d) { // one line under a drive in the lists
   const r = d.report; if (!r) return null;
-  return h("div", { class: "desc", style: "-webkit-line-clamp:1" }, r.miles < 0.1 ? "Didn't move" : `${r.miles} mi · openpilot ${r.engaged_pct}%`);
+  return h("div", { class: "desc", style: "-webkit-line-clamp:1" }, r.miles < 0.1 ? "Didn't move" : `${r.miles} mi · openpilot ${r.ring ? ringShare(r.ring) : r.engaged_pct}%`); // the ring's number, so both say the same
 }
 function driveStrip(d) { // the drive's timeline in small (drive_report.strip)
   const s = d.report && d.report.strip; if (!s) return null;
@@ -2570,14 +2570,24 @@ function driveStrip(d) { // the drive's timeline in small (drive_report.strip)
 }
 function openDrive(d) { return driveView(d); }
 const EV = { steer: ["You steered", "#ff9f0a"], gas: ["You pressed the gas", "#ff9f0a"], off: ["Disengaged", "#8e8e93"], warn: ["Warning", "#ffd60a"], brake: ["Hard brake", "#ff453a"] }; // drive timeline
-function reportRing(r) { // who drove, as a share of the drive's time (null: a report made before the timeline)
-  const T = r.times, tot = T ? T.steer + T.on + T.help + T.you : 0; if (!tot) return null;
-  const o = r.overrides || { steer: 0, gas: 0 }, dur = (x) => (x < 60 ? `${x} s` : fmtDur(x));
-  const helped = [o.steer ? `wheel ${o.steer}×` : "", o.gas ? `gas ${o.gas}×` : ""].filter(Boolean).join(", ");
-  const parts = [[ST_NAMES[2], T.steer, ST_COLORS[2]], [ST_NAMES[1], T.on, ST_COLORS[1]], ["You helped", T.help, "#ff9f0a", helped], ["You drove", T.you, "#8e8e93"]]; // the timeline's colors;
+function ringShare(N) { const tot = Object.values(N).reduce((a, x) => a + x, 0); return tot ? Math.round(((tot - N.help - N.you) / tot) * 100) : 0; } // % of the drive with openpilot on
+function ringSvg(parts, tot) { // parts: [name, seconds, color]
   const R = 42, C = 2 * Math.PI * R, gap = parts.filter((p) => p[1] > 0).length > 1 ? 2 : 0; let at = 0;
   const arcs = parts.map(([, x, color]) => { if (x <= 0) return ""; const len = (x / tot) * C, a = `<circle cx="55" cy="55" r="${R}" fill="none" stroke="${color}" stroke-width="13" stroke-dasharray="${Math.max(1, len - gap)} ${C}" stroke-dashoffset="${-at}"/>`; at += len; return a; }).join("");
-  const ring = h("div", { class: "ring" }, h("div", { html: `<svg viewBox="0 0 110 110" aria-hidden="true"><g transform="rotate(-90 55 55)">${arcs}</g></svg>` }), h("div", { class: "ringc" }, h("b", {}, `${Math.round((T.steer / tot) * 100)}%`), h("span", {}, "steering")));
+  return `<svg viewBox="0 0 110 110" aria-hidden="true"><g transform="rotate(-90 55 55)">${arcs}</g></svg>`;
+}
+function ringOp(N) { return [["Cruise + steering", N.both, ST_COLORS[2]], ["Steering only (MADS)", N.steer, "#bf5af2"], ...(N.cruise ? [["Cruise only", N.cruise, "#64d2ff"]] : []), ["Stopped, openpilot on", N.stop, ST_COLORS[1]]]; }
+function miniRing(d) { // the drive page's ring in small, for the drive list (null: no report yet, or one from before the split)
+  const N = d.report && d.report.ring, tot = N ? Object.values(N).reduce((a, x) => a + x, 0) : 0; if (!tot) return null;
+  return h("div", { class: "ringm", role: "img", "aria-label": `openpilot on ${ringShare(N)}% of the drive` }, h("div", { html: ringSvg([...ringOp(N), ["", N.help, "#ff9f0a"], ["", N.you, "#8e8e93"]], tot) }), h("b", {}, String(ringShare(N))));
+}
+function reportRing(r) { // who drove, as a share of the drive's time (null: a report made before the timeline)
+  const N = r.ring, T = N || r.times, tot = T ? Object.values(T).reduce((a, x) => a + x, 0) : 0; if (!tot) return null; // no ring: a report made before cruise was split out
+  const o = r.overrides || { steer: 0, gas: 0 }, dur = (x) => (x < 60 ? `${x} s` : fmtDur(x));
+  const helped = [o.steer ? `wheel ${o.steer}×` : "", o.gas ? `gas ${o.gas}×` : ""].filter(Boolean).join(", ");
+  const op = N ? ringOp(N) : [[ST_NAMES[2], T.steer, ST_COLORS[2]], [ST_NAMES[1], T.on, ST_COLORS[1]]]; // the timeline's colors
+  const parts = [...op, ["You helped", T.help, "#ff9f0a", helped], ["You drove", T.you, "#8e8e93"]];
+  const ring = h("div", { class: "ring" }, h("div", { html: ringSvg(parts, tot) }), h("div", { class: "ringc" }, h("b", {}, `${N ? ringShare(N) : Math.round((T.steer / tot) * 100)}%`), h("span", {}, N ? "openpilot on" : "steering")));
   return h("div", { class: "card ringcard" }, ring, h("div", { class: "ringl" }, ...parts.map(([n, x, color, sub]) => h("div", {}, h("i", { style: `background:${color}` }), h("div", {}, n, sub ? h("small", {}, sub) : null), h("b", {}, dur(x))))));
 }
 async function reportSheet(route, title) {

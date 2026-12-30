@@ -436,6 +436,8 @@ class TestExtras(OpenpilotTestCase):
     assert [(e["k"], e["seg"], e["s"], e["dur"]) for e in rep["events"]] == [("steer", 1, 20.0, 4.9), ("steer", 1, 40.0, 1.9), ("gas", 1, 50.0, 2.9)]
     assert rep["overrides"] == {"steer": 2, "gas": 1} and rep["bar"] == [[0, 0.0, 2], [1, 0.0, 2]]
     assert rep["times"]["help"] == 10 and rep["times"]["you"] == 0 and abs(sum(rep["times"].values()) - rep["duration_s"]) <= 1
+    assert rep["ring"]["help"] == 10 and rep["ring"]["both"] == rep["times"]["steer"] and sum(rep["ring"].values()) == rep["ring"]["both"] + 10
+    assert drive_report.summary(route)["ring"] == rep["ring"]
     s = drive_report.summary(route)["strip"]  # 1.2 s a character: helped 80.0-84.9, 100.0-101.9 and 110.0-112.9 s
     assert len(s) == 100 and set(s) == {"2", "3"} and [i for i, c in enumerate(s) if c == "3"] == [*range(66, 71), 83, 84, *range(91, 95)]
     assert drive_report.strip({"duration_s": 60}) == "" and drive_report.strip({"bar": []}) == ""  # no timeline: no bar
@@ -451,7 +453,26 @@ class TestExtras(OpenpilotTestCase):
     drive_report._complete.discard(route)
     os.unlink(os.path.join(root, f"{route}--0", "qlog.zst"))
     assert drive_report.make_next(drives, root, lambda: True) is None
-    assert drive_report.full(route) == {**old, "bar": []}
+    assert drive_report.full(route) == {**old, "bar": [], "ring": None}
+    # the same for a report that has its timeline but not the ring's split: the timeline stays
+    old = {**{k: v for k, v in rep.items() if k != "ring"}, "miles": 99}
+    storage.save_json(fp, old)
+    drive_report._complete.discard(route)
+    assert drive_report.make_next(drives, root, lambda: True) is None
+    assert drive_report.full(route) == {**old, "ring": None}
+
+  def test_drive_report_ring(self):
+    # (steering, cruise, MADS, m/s) -> ring part
+    for lat, cruise, mads, v, part in ((True, True, True, 10, "both"), (True, True, False, 10, "both"), (True, False, True, 10, "steer"),
+                                       (False, True, True, 0, "stop"), (False, False, True, 0, "stop"), (False, True, False, 10, "cruise"),
+                                       (False, False, True, 10, "you"), (False, False, False, 10, "you"), (False, False, False, 0, "you")):
+      b = drive_report._Builder()
+      b.lat_active, b.enabled, b.mads = lat, cruise, mads
+      for i in range(101):
+        cs = messaging.new_message("carState").carState
+        cs.vEgo = float(v)
+        b.car_state(i / 10, cs)
+      assert {k: x for k, x in b.timeline()["ring"].items() if x} == {part: 10}, (lat, cruise, mads, v)
 
   def test_drive_report_route_map(self):
     root = tempfile.mkdtemp()
