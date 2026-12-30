@@ -758,7 +758,7 @@ function driveTab() {
       const p = driveProgress(svc, d), done = p.total && p.done >= p.total;
       const chip = d.recording ? h("span", { class: "chip part" }, "recording") : h("span", { class: "chip " + (done ? "done" : p.done ? "part" : "none") }, done ? "✓ uploaded" : `${Math.round(p.pct * 100)}%`);
       const r = h("button", { class: "row tap" }, h("span", { style: "width:36px;height:36px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none" }, h("span", { html: PLAY, style: "width:16px;height:16px;display:flex;margin-left:2px" })),
-        h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d)), chip);
+        h("div", { class: "body" }, h("div", { class: "title", style: "font-size:16px" }, fmtWhen(d.start)), places.get(d.route) ? h("div", { class: "desc", style: "-webkit-line-clamp:1;color:var(--text);opacity:.85" }, places.get(d.route)) : null, h("div", { class: "desc" }, `${d.segments} min · ${fmtBytes(d.bytes)}`), reportLine(d), driveStrip(d)), chip);
       r.addEventListener("click", () => openDrive(d));
       return r;
     });
@@ -2561,7 +2561,23 @@ function reportLine(d) { // one line under a drive in the lists
   const r = d.report; if (!r) return null;
   return h("div", { class: "desc", style: "-webkit-line-clamp:1" }, r.miles < 0.1 ? "Didn't move" : `${r.miles} mi · openpilot ${r.engaged_pct}%`);
 }
+function driveStrip(d) { // the drive's timeline in small (drive_report.strip)
+  const s = d.report && d.report.strip; if (!s) return null;
+  const runs = s.match(/(.)\1*/g); let at = 0;
+  return h("div", { class: "ebar", role: "img", "aria-label": "Who drove over the drive" }, ...runs.map((x) => { const i = h("i", { style: `left:${at}%;width:${x.length}%;border-radius:0;background:${[...ST_COLORS, "#ff9f0a"][x[0]]}` }); at += x.length; return i; }));
+}
 function openDrive(d) { return driveView(d); }
+const EV = { steer: ["You steered", "#ff9f0a"], gas: ["You pressed the gas", "#ff9f0a"], off: ["Disengaged", "#8e8e93"], warn: ["Warning", "#ffd60a"], brake: ["Hard brake", "#ff453a"] }; // drive timeline
+function reportRing(r) { // who drove, as a share of the drive's time (null: a report made before the timeline)
+  const T = r.times, tot = T ? T.steer + T.on + T.help + T.you : 0; if (!tot) return null;
+  const o = r.overrides || { steer: 0, gas: 0 }, dur = (x) => (x < 60 ? `${x} s` : fmtDur(x));
+  const helped = [o.steer ? `wheel ${o.steer}×` : "", o.gas ? `gas ${o.gas}×` : ""].filter(Boolean).join(", ");
+  const parts = [[ST_NAMES[2], T.steer, ST_COLORS[2]], [ST_NAMES[1], T.on, ST_COLORS[1]], ["You helped", T.help, "#ff9f0a", helped], ["You drove", T.you, "#8e8e93"]]; // the timeline's colors;
+  const R = 42, C = 2 * Math.PI * R, gap = parts.filter((p) => p[1] > 0).length > 1 ? 2 : 0; let at = 0;
+  const arcs = parts.map(([, x, color]) => { if (x <= 0) return ""; const len = (x / tot) * C, a = `<circle cx="55" cy="55" r="${R}" fill="none" stroke="${color}" stroke-width="13" stroke-dasharray="${Math.max(1, len - gap)} ${C}" stroke-dashoffset="${-at}"/>`; at += len; return a; }).join("");
+  const ring = h("div", { class: "ring" }, h("div", { html: `<svg viewBox="0 0 110 110" aria-hidden="true"><g transform="rotate(-90 55 55)">${arcs}</g></svg>` }), h("div", { class: "ringc" }, h("b", {}, `${Math.round((T.steer / tot) * 100)}%`), h("span", {}, "steering")));
+  return h("div", { class: "card ringcard" }, ring, h("div", { class: "ringl" }, ...parts.map(([n, x, color, sub]) => h("div", {}, h("i", { style: `background:${color}` }), h("div", {}, n, sub ? h("small", {}, sub) : null), h("b", {}, dur(x))))));
+}
 async function reportSheet(route, title) {
   let r; try { r = await api(`/api/report?route=${encodeURIComponent(route)}`); } catch (e) { return toast(ICONS.warn, errText(e), true); }
   const tile = (k, val) => h("div", { class: "tile" }, h("div", { class: "tk" }, k), h("div", { class: "tv" }, val));
@@ -2572,6 +2588,7 @@ async function reportSheet(route, title) {
   if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); $("#sheet").dataset.look = "1"; return; }
   const t0 = r.start_wall || r.start; // the log's own clock; the folder time is up to a minute late
   const at = (t) => (t0 ? new Date((t0 + t) * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : `${Math.floor(t / 60)} min in`);
+  const ring = reportRing(r); if (ring) kids.push(ring);
   kids.push(h("div", { class: "tiles", style: "margin-bottom:14px" },
     tile("Distance", `${r.miles} mi`), tile("Time", fmtDur(r.duration_s)),
     tile("openpilot", `${r.engaged_pct}%`), tile("Steering only", `${r.mads_pct}%`),
@@ -2618,10 +2635,11 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
   const prevB = h("button", { class: "dbtn sq", "aria-label": "Previous segment" }, "◀"), nextB = h("button", { class: "dbtn sq", "aria-label": "Next segment" }, "▶");
   const tLbl = h("div", { class: "dtime mono" }, "0:00 / 0:00");
   const scrub = h("input", { type: "range", min: 0, max: 1, step: 0.1, value: 0, class: "dscrub", "aria-label": "Position" });
+  const tline = h("div", { hidden: true }); // the whole drive in one bar, from its report
   const back10 = h("button", { class: "dbtn" }, "−10 s"), playB = h("button", { class: "dbtn" }, "Pause"), fwd10 = h("button", { class: "dbtn" }, "+10 s"), rateB = h("button", { class: "dbtn" }, "1×"), stopB = h("button", { class: "dbtn" }, "Stop");
   const note = h("div", { class: "group-desc", style: "margin:8px 2px 0" }, "Road camera preview");
   const expB = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Export Segment");
-  v.append(h("div", { class: "card dcard" }, h("div", { class: "drow dtabs" }, footB, uiB), h("div", { class: "drow" }, h("div", { class: "dtitle" }, "Segment"), h("div", { style: "flex:1" }), prevB, segSel, nextB), frame, tLbl, scrub,
+  v.append(h("div", { class: "card dcard" }, h("div", { class: "drow dtabs" }, footB, uiB), h("div", { class: "drow" }, h("div", { class: "dtitle" }, "Segment"), h("div", { style: "flex:1" }), prevB, segSel, nextB), frame, tLbl, tline, scrub,
     h("div", { class: "dctl" }, back10, playB, fwd10, rateB, stopB), note, expB));
   // driving data grid + strip charts
   const cell = (k) => { const val = h("div", { class: "dv mono" }, "–"); return { el: h("div", { class: "dk" }, h("div", {}, k), val), val }; };
@@ -2719,6 +2737,51 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     frame.style.borderColor = st ? ST_COLORS[st] : "transparent";
     drawCharts(seg, t);
   };
+  // timeline: who drove over the whole drive, with what happened on it; a tap jumps there, the arrows go from one event to the next
+  let events = [], lineMark = () => {};
+  const evT = (e) => startOf(e.seg) + Math.min(59.5, e.s), evAt = (e) => Math.max(0, evT(e) - 3); // the video starts a little before it
+  const evText = (e) => [EV[e.k][0] + (e.text ? `: ${e.text}` : ""), e.dur ? `${e.dur} s` : "", `${e.mph} mph`, mmss(evT(e))].filter(Boolean).join(" · ");
+  const loadLine = async () => {
+    let r; try { r = await api(`/api/report?route=${encodeURIComponent(route)}`); } catch (e) { return; }
+    const bar = (r.bar || []).filter((b) => vsegs.includes(b[0])).map((b) => [startOf(b[0]) + Math.min(60, b[1]), b[2]]); if (!bar.length) return;
+    events = r.events.filter((e) => EV[e.k] && vsegs.includes(e.seg));
+    const lc = h("canvas", { class: "dline", role: "img", "aria-label": `Drive timeline, ${plural(events.length, "event")}` }), info = h("div", { class: "dlinfo" });
+    const pb = h("button", { class: "dbtn sq", "aria-label": "Previous event" }, "◀"), nb = h("button", { class: "dbtn sq", "aria-label": "Next event" }, "▶");
+    let cur = -1, W = 0, lastT = 0;
+    const X = (T) => (T / vidTotal()) * W;
+    const pick = (i) => { cur = i; info.textContent = evText(events[i]); seek(evAt(events[i])); draw(); };
+    const draw = () => {
+      const dpr = window.devicePixelRatio || 1, H = 40; W = lc.clientWidth; if (!W) return;
+      if (lc.width !== Math.round(W * dpr)) { lc.width = Math.round(W * dpr); lc.height = Math.round(H * dpr); }
+      const c = lc.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+      c.save(); rrect(c, 0, 14, W, 20, 5); c.clip();
+      bar.forEach(([a, st], i) => { const b = i + 1 < bar.length ? bar[i + 1][0] : vidTotal(); c.fillStyle = ST_COLORS[st]; c.fillRect(X(a), 14, X(b) - X(a) + 0.5, 20); });
+      for (const e of events) if (e.dur) { c.fillStyle = EV[e.k][1]; c.fillRect(X(evT(e)), 14, Math.max(2, X(e.dur)), 20); }
+      c.restore();
+      for (const e of events) { // above the bar: triangle = warning, diamond = hard brake, square = disengaged
+        if (e.dur) continue; const x = Math.max(5, Math.min(W - 5, X(evT(e)))); c.fillStyle = EV[e.k][1]; c.beginPath();
+        if (e.k === "warn") { c.moveTo(x - 5, 11); c.lineTo(x, 2); c.lineTo(x + 5, 11); } else if (e.k === "brake") { c.moveTo(x, 1); c.lineTo(x + 5, 6.5); c.lineTo(x, 12); c.lineTo(x - 5, 6.5); } else c.rect(x - 4, 3, 8, 8);
+        c.closePath(); c.fill(); c.strokeStyle = css("--card"); c.lineWidth = 1; c.stroke();
+      }
+      const x = Math.max(1, Math.min(W - 1, X(lastT))); c.fillStyle = css("--text"); c.fillRect(x - 1, 10, 2, 28); c.beginPath(); c.arc(x, 37, 3, 0, 7); c.fill();
+    };
+    lc.addEventListener("click", (e) => {
+      const x = e.clientX - lc.getBoundingClientRect().left; let best = -1, bd = 12;
+      events.forEach((v2, i) => { const a = X(evT(v2)), b = a + (v2.dur ? X(v2.dur) : 0), dd = x < a ? a - x : x > b ? x - b : 0; if (dd < bd) { bd = dd; best = i; } });
+      if (best >= 0) pick(best); else { cur = -1; info.textContent = hint; seek((x / W) * vidTotal()); }
+    });
+    const step = (dir) => { // from the picked event, else from where the video is
+      let i = cur >= 0 ? cur + dir : dir > 0 ? events.findIndex((e) => evT(e) > lastT) : events.findLastIndex((e) => evT(e) < lastT);
+      if (i >= 0 && i < events.length) pick(i);
+    };
+    pb.addEventListener("click", () => step(-1)); nb.addEventListener("click", () => step(1));
+    const n = (k) => events.filter((e) => k.includes(e.k)).length, hint = events.length ? "Tap the bar, or step through the events." : "Nothing happened on this drive."; info.textContent = hint; pb.disabled = nb.disabled = !events.length;
+    const sw = (color, t, shape) => h("span", {}, h("i", { style: `background:${color}`, class: shape || "" }), t);
+    tline.replaceChildren(lc, h("div", { class: "drow", style: "margin:4px 0 0" }, pb, info, nb), h("div", { class: "dlegend", style: "padding:8px 2px 4px" }, ...ST_NAMES.map((t, i) => sw(ST_COLORS[i], t)),
+      ...[["steer gas", "You helped", "#ff9f0a", ""], ["warn", "Warning", EV.warn[1], "tri"], ["brake", "Hard brake", EV.brake[1], "dia"], ["off", "Disengaged", EV.off[1], "sqr"]].filter(([k]) => n(k)).map(([k, t, color, shape]) => sw(color, `${t} ${n(k)}`, shape))));
+    tline.hidden = false; draw();
+    lineMark = (T) => { if (Math.abs(T - lastT) < 0.2 && W === lc.clientWidth) return; lastT = T; if (cur >= 0 && (T < evAt(events[cur]) - 1 || T > evT(events[cur]) + (events[cur].dur || 0) + 10)) { cur = -1; info.textContent = hint; } draw(); };
+  };
   // route map: the drive's GPS path from its report (made after the drive, while parked); the picture comes through the C4
   let mapMark = () => {};
   const hms = (x) => { x = Math.max(0, Math.round(x)); return `${Math.floor(x / 3600)}:${String(Math.floor(x / 60) % 60).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
@@ -2735,6 +2798,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     const merc = (lat, lng) => { const sn = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180); return [(lng + 180) / 360, 0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)]; };
     const W0 = merc(V.lat, V.lng), wp = P.map((p) => merc(p[2], p[3])); // world position 0..1
     const vt = P.map((p) => startOf(p[0]) + p[1]); // video position of each point
+    const helpI = events.filter((e) => e.dur).map((e) => { const T = evT(e); let b = 0; vt.forEach((x, i) => { if (Math.abs(x - T) < Math.abs(vt[b] - T)) b = i; }); return b; }); // where you helped
     let cx = W0[0], cy = W0[1], z = V.zoom, mode = "eng", curI = -1;
     const fit = () => { cx = W0[0]; cy = W0[1]; z = V.zoom + Math.log2(Math.max(1, box.clientWidth) / V.w); };
     const S = () => 512 * 2 ** z; // world size in CSS px
@@ -2764,6 +2828,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
         if (vt[i] - vt[i - 1] > 30) continue; // a gap in the logs
         c.strokeStyle = mode === "eng" ? ST_COLORS[P[i][4]] : spdColor(P[i][5]); c.beginPath(); c.moveTo(...xy[i - 1]); c.lineTo(...xy[i]); c.stroke();
       }
+      for (const i of helpI) { c.fillStyle = "#ff9f0a"; c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath(); c.arc(xy[i][0], xy[i][1], 4.5, 0, 7); c.fill(); c.stroke(); }
       for (const [p, col] of [[xy[0], "#30d158"], [xy[xy.length - 1], "#ff453a"]]) { c.fillStyle = col; c.strokeStyle = "#fff"; c.lineWidth = 2; c.beginPath(); c.arc(p[0], p[1], 6, 0, 7); c.fill(); c.stroke(); }
       if (curI >= 0) dot.style.transform = `translate(${xy[curI][0]}px,${xy[curI][1]}px)`;
     };
@@ -2799,7 +2864,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     box.addEventListener("pointerup", up); box.addEventListener("pointercancel", (e) => { ptrs.delete(e.pointerId); pinch = null; });
     const engB = h("button", { class: "dbtn sel" }, "Engagement"), spdB = h("button", { class: "dbtn" }, "Speed");
     const legendKids = () => [...(mode === "eng" ? ST_NAMES.map((n, i) => h("span", {}, h("i", { style: `background:${ST_COLORS[i]}` }), n)) : [0, 35, 70].map((x) => h("span", {}, h("i", { style: `background:${spdColor(x)}` }), `${x}${x === 70 ? "+" : ""} mph`))),
-      h("span", {}, h("i", { class: "rnd", style: "background:#30d158" }), "Start"), h("span", {}, h("i", { class: "rnd", style: "background:#ff453a" }), "End"), h("span", {}, h("i", { class: "rnd", style: "background:#bf5af2" }), "Now")];
+      h("span", {}, h("i", { class: "rnd", style: "background:#30d158" }), "Start"), h("span", {}, h("i", { class: "rnd", style: "background:#ff453a" }), "End"), h("span", {}, h("i", { class: "rnd", style: "background:#bf5af2" }), "Now"), ...(helpI.length ? [h("span", {}, h("i", { class: "rnd", style: "background:#ff9f0a" }), "You helped")] : [])];
     const legend = h("div", { class: "dlegend" }, ...legendKids());
     const setMode = (md) => { mode = md; engB.classList.toggle("sel", md === "eng"); spdB.classList.toggle("sel", md === "spd"); legend.replaceChildren(...legendKids()); redraw(); };
     engB.addEventListener("click", () => setMode("eng")); spdB.addEventListener("click", () => setMode("spd"));
@@ -2915,7 +2980,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     const T = vid.currentTime || 0, [seg, t] = segAt(T), total = vidTotal();
     if (seg !== curSeg) { curSeg = seg; segSel.value = String(seg); }
     load(seg); if (t > 45) load(vsegs[vsegs.indexOf(seg) + 1]); if (t < 10) load(vsegs[vsegs.indexOf(seg) - 1]);
-    tLbl.textContent = `${mmss(T)} / ${mmss(total)} · segment ${seg}`; mapMark(T);
+    tLbl.textContent = `${mmss(T)} / ${mmss(total)} · segment ${seg}`; mapMark(T); lineMark(T);
     if (document.activeElement !== scrub) { scrub.max = total; scrub.value = T; }
     playB.textContent = vid.paused ? "Play" : "Pause";
     render(seg, t);
@@ -2934,7 +2999,7 @@ function driveView(d) { // d: a drive on the C4, or a cloud drive ({svc, fullnam
     vsegs = r.vsegs || [];
     if (!vsegs.length) { note.textContent = r.error || "No video on the C4 for this drive."; note.style.color = "var(--red)"; return; }
     segSel.replaceChildren(...vsegs.map((s, i) => h("option", { value: String(s) }, `Segment ${s} · ${mmss(i * 60)}`)));
-    if (!d.svc) loadMap(); // the map comes from the C4's drive report
+    if (!d.svc) loadLine().finally(loadMap); // both come from the C4's drive report; the map shows the timeline's overrides
     stop = attachHls(vid, d.svc ? `/api/video/${d.svc}/${qr}.m3u8` : `/api/local/${encodeURIComponent(route)}.m3u8`, () => { note.textContent = "Couldn't play this video."; note.style.color = "var(--red)"; });
     requestAnimationFrame(tick);
   };

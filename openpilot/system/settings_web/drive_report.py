@@ -21,6 +21,15 @@ READ_TRIES = 3  # an unreadable drive is tried again (on a later pass) before it
 LOOP_S = 60.0
 PATH_STEP_M = 30.0  # route map: a GPS point every 30 m, or where engagement changes
 PATH_MAX = 20000
+# An override is a firm push on the wheel while openpilot steers, or the gas while it drives. The car's own steeringPressed (15) also
+# trips on a resting hand: 71 per 30 min on 188 drives. 30 held for 1 s: 23, 91% of them in turns, the car off the asked path in 79%
+STEER_FIRM = 30  # Mazda steeringTorque units
+STEER_HOLD_S = 1.0
+GAS_HOLD_S = 0.5
+DIP_S = 0.25  # a shorter dip doesn't end a push
+MERGE_S = 2.0  # pushes closer than this are one override
+EVENTS_MAX = 400
+TIMELINE_KEYS = ("bar", "events", "times", "overrides")  # added to reports made before the drive timeline
 PRUNE_S = 3600.0  # reports of drives the deleter removed
 
 
@@ -37,6 +46,26 @@ def _read_qlog(fp: str):
     with zstandard.ZstdDecompressor().stream_reader(raw) as r:
       raw = r.read()
   return capnp_log.Event.read_multiple_bytes(raw)
+
+
+def _pushes(samples: list, on, hold: float) -> list[list[int]]:
+  """[first, last] sample of each stretch where on(sample) held for `hold` s."""
+  runs: list[list[int]] = []
+  for i, s in enumerate(samples):
+    if on(s):
+      if runs and s[0] - samples[runs[-1][1]][0] <= DIP_S:
+        runs[-1][1] = i
+      else:
+        runs.append([i, i])
+  out: list[list[int]] = []
+  for a, b in runs:
+    if samples[b][0] - samples[a][0] < hold - 0.05:  # 10 Hz samples
+      continue
+    if out and samples[a][0] - samples[out[-1][1]][0] <= MERGE_S:
+      out[-1][1] = b
+    else:
+      out.append([a, b])
+  return out
 
 
 class _Builder:
@@ -64,13 +93,24 @@ class _Builder:
     self.seg = 0  # segment being read, and its first carState time: map points carry the video position
     self.seg_t0 = None
     self.path: list[list] = []  # [segment, s into it, lat, lng, state 0 driver / 1 engaged, not steering / 2 openpilot steering, mph]
+    self.bar: list[list] = []  # [segment, s into it, state]: where the state changes, and the start of each segment
+    self.marks: list[dict] = []  # timeline events other than overrides
+    self.samples: list[tuple] = []  # per carState: (t, segment, s into it, m/s, |wheel torque| while openpilot steers, gas while it drives, state)
+
   def rel(self, t):
     return round(t - self.t0, 1)
+
+  def state(self) -> int:
+    return 2 if self.lat_active else 1 if (self.enabled or self.mads) else 0
+
+  def mark(self, t, kind: str, text: str = "") -> None:
+    if self.seg_t0 is not None:
+      self.marks.append({"k": kind, "seg": self.seg, "s": round(max(0.0, t - self.seg_t0), 1), "mph": round(self.v * 2.237), "text": text})
 
   def gps(self, t, g):
     if not g.hasFix or abs(g.latitude) < 0.1 or self.seg_t0 is None or len(self.path) >= PATH_MAX:
       return
-    st = 2 if self.lat_active else 1 if (self.enabled or self.mads) else 0
+    st = self.state()
     if self.path:
       p = self.path[-1]
       dy, dx = (g.latitude - p[2]) * 111320, (g.longitude - p[3]) * 111320 * math.cos(math.radians(p[2]))
@@ -89,12 +129,17 @@ class _Builder:
         self.mads_s += dt if self.mads and not self.enabled else 0
     self.cs_t, self.v = t, max(0.0, cs.vEgo)
     self.max_v = max(self.max_v, self.v)
+    s, st = round(t - self.seg_t0, 1), self.state()
+    if not self.bar or self.bar[-1][0] != self.seg or self.bar[-1][2] != st:
+      self.bar.append([self.seg, s, st])
+    self.samples.append((t, self.seg, s, self.v, abs(cs.steeringTorque) if self.lat_active and self.v > 0.5 else 0, cs.gasPressed and self.enabled, st))
     if cs.brakePressed:
       self.brake_t = t
     if cs.gasPressed:
       self.gas_t = t
     if cs.aEgo < HARD_BRAKE and self.v > 2.0 and t - self.last_hard > HARD_BRAKE_GAP_S:
       self.hard.append({"t": self.rel(t), "accel": round(cs.aEgo, 1), "mph": round(self.v * 2.237), "engaged": self.enabled})
+      self.mark(t, "brake")
       self.last_hard = t
 
   def reason(self, t) -> str:
@@ -114,11 +159,13 @@ class _Builder:
   def selfdrive_state(self, t, ss):
     if self.enabled and not ss.enabled:
       self.disengagements.append({"t": self.rel(t), "mph": round(self.v * 2.237), "reason": self.reason(t)})
+      self.mark(t, "off", self.disengagements[-1]["reason"])
     self.enabled = ss.enabled
     text = ss.alertText1
     if text and text != self.alert and str(ss.alertStatus) != "normal":  # info banners (lane change, turn) are noise
       a = self.alerts.setdefault(text, {"text": text, "count": 0, "status": str(ss.alertStatus), "first": self.rel(t)})
       a["count"] += 1
+      self.mark(t, "warn", text)
       self.alert_t = t
     self.alert = text
 
@@ -143,6 +190,21 @@ class _Builder:
     elif w == "onroadEvents":
       self.events = [(et, n) for et, n in self.events if t - et <= REASON_WINDOW_S] + [(t, str(e.name)) for e in evt.onroadEvents]
 
+  def timeline(self) -> dict:
+    S, over, helped = self.samples, [], set()
+    for kind, on, hold in (("steer", lambda x: x[4] >= STEER_FIRM, STEER_HOLD_S), ("gas", lambda x: x[5], GAS_HOLD_S)):
+      for a, b in _pushes(S, on, hold):
+        helped.update(range(a, b + 1))
+        over.append({"k": kind, "seg": S[a][1], "s": S[a][2], "dur": round(S[b][0] - S[a][0], 1), "mph": round(S[a][3] * 2.237)})
+    times = {"steer": 0.0, "on": 0.0, "help": 0.0, "you": 0.0}  # openpilot steering, engaged but not steering, overriding, driver
+    for i in range(1, len(S)):
+      dt = S[i][0] - S[i - 1][0]
+      if 0 < dt < 2.0:
+        times["help" if i in helped else ("you", "on", "steer")[S[i][6]]] += dt
+    events = sorted(over + self.marks, key=lambda e: (e["seg"], e["s"]))
+    return {"bar": self.bar, "events": events[:EVENTS_MAX], "times": {k: round(v) for k, v in times.items()},
+            "overrides": {k: sum(e["k"] == k for e in over) for k in ("steer", "gas")}}
+
   def result(self, route: str, segments: int, missing: int) -> dict:
     dur = (self.last_t - self.t0) if self.t0 is not None else 0.0
     reasons: dict[str, int] = {}
@@ -153,7 +215,7 @@ class _Builder:
             "avg_mph": round(self.dist / dur * 2.237) if dur > 0 else 0,
             "engaged_pct": round(100 * self.engaged_s / dur) if dur > 0 else 0, "mads_pct": round(100 * self.mads_s / dur) if dur > 0 else 0,
             "disengagements": self.disengagements[-50:], "disengage_reasons": dict(sorted(reasons.items(), key=lambda x: -x[1])),
-            "alerts": sorted(self.alerts.values(), key=lambda a: -a["count"])[:8], "hard_brakes": self.hard[-30:], "path": self.path}
+            "alerts": sorted(self.alerts.values(), key=lambda a: -a["count"])[:8], "hard_brakes": self.hard[-30:], "path": self.path, **self.timeline()}
 
 
 def build_report(route: str, seg_dirs: list[str], keep_going=lambda: True) -> dict | None:
@@ -193,7 +255,30 @@ def report_file(route: str) -> str:
 
 
 SUMMARY_KEYS = ("miles", "duration_s", "engaged_pct", "mads_pct", "avg_mph", "max_mph", "fuel")
+STRIP_N = 100
 _summary_cache: dict[str, tuple[float, dict | None]] = {}
+
+
+def strip(r: dict) -> str:
+  """The timeline's bar for a drive list, one character per 1/100 of the drive: 0-2 the state there, 3 you helped. "" without a timeline."""
+  bar = r.get("bar")
+  if not bar:
+    return ""
+  first = bar[0][0]
+  pts = [((seg - first) * 60 + s, st) for seg, s, st in bar]
+  total = max(r.get("duration_s") or 0, pts[-1][0], 1)
+  out, j = [], 0
+  for i in range(STRIP_N):
+    while j + 1 < len(pts) and pts[j + 1][0] <= (i + 0.5) * total / STRIP_N:
+      j += 1
+    out.append(str(pts[j][1]))
+  for e in r.get("events") or []:
+    if e.get("dur"):
+      a = (e["seg"] - first) * 60 + e["s"]
+      for i in range(int(a / total * STRIP_N), int((a + e["dur"]) / total * STRIP_N) + 1):
+        if 0 <= i < STRIP_N:
+          out[i] = "3"
+  return "".join(out)
 
 
 def summary(route: str) -> dict | None:
@@ -211,6 +296,7 @@ def summary(route: str) -> dict | None:
   if s is not None:
     s["disengagements"] = len(r.get("disengagements") or [])
     s["hard_brakes"] = len(r.get("hard_brakes") or [])
+    s["strip"] = strip(r)
   _summary_cache[route] = (mt, s)
   return s
 
@@ -232,7 +318,7 @@ def make_next(drives: list[dict], log_root: str, keep_going, fuel_fn=lambda rout
     if d.get("recording") or (have and route in _complete):
       continue
     old = full(route) if have else None
-    if old is not None and ("path" in old or old.get("error")):
+    if old is not None and (("path" in old and "bar" in old) or old.get("error")):
       _complete.add(route)
       continue
     try:
@@ -246,8 +332,10 @@ def make_next(drives: list[dict], log_root: str, keep_going, fuel_fn=lambda rout
       _read_fails[route] = _read_fails.get(route, 0) + 1
       if _read_fails[route] < READ_TRIES:
         continue  # maybe a passing read error: the next drive now, this one again on a later pass
-    if old is not None:  # made before the route map: only the path is new
-      storage.save_json(report_file(route), {**old, "path": rep.get("path") or []})
+    if old is not None:  # made before the route map or the timeline: only those are new
+      whole = not rep.get("error") and rep["segments"] >= old.get("segments", 0) and rep["missing"] <= old.get("missing", 0)  # else logs were deleted since
+      new = {k: rep[k] for k in TIMELINE_KEYS} if whole else {"bar": []}
+      storage.save_json(report_file(route), {**old, "path": old.get("path") or rep.get("path") or [], **new})
       return None
     rep["start"], rep["end"] = d.get("start"), d.get("end")
     rep["fuel"] = fuel_fn(route)

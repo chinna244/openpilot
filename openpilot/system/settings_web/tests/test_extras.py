@@ -397,6 +397,62 @@ class TestExtras(OpenpilotTestCase):
     # a drive still recording waits
     assert drive_report.make_next([{**drives[0], "recording": True}], root, lambda: True) is None
 
+  def _push_qlog(self, path, t0, torque, gas=lambda x: False, secs=60):
+    """60 s at 10 Hz with openpilot on: torque(x) and gas(x) x s into the segment."""
+    msgs = []
+    for w in ("selfdriveState", "carControl"):
+      m = messaging.new_message(w)
+      m.logMonoTime = int(t0 * 1e9)
+      if w == "carControl":
+        m.carControl.latActive = True
+      else:
+        m.selfdriveState.enabled = True
+      msgs.append(m.to_bytes())
+    for i in range(secs * 10):
+      cs = messaging.new_message("carState")
+      cs.logMonoTime = int((t0 + i / 10) * 1e9) + 1
+      cs.carState.vEgo, cs.carState.steeringTorque, cs.carState.gasPressed = 10.0, float(torque(i / 10)), gas(i / 10)
+      cs.carState.steeringPressed = abs(cs.carState.steeringTorque) > 15
+      msgs.append(cs.to_bytes())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+      f.write(zstandard.ZstdCompressor().compress(b"".join(msgs)))
+
+  def test_drive_report_overrides(self):
+    root, route = tempfile.mkdtemp(), "0000000d--1234567890"
+
+    def torque(x):
+      if x < 8:
+        return 22  # a resting hand: pressed for the car, not a push
+      if 10 <= x < 10.6:
+        return 45  # a bump
+      if 20 <= x < 22 or 23 <= x < 25:
+        return -40  # one override: the pause is short
+      return 35 if 40 <= x < 42 and abs(x - 41) > 0.05 else 0  # one sample lets go
+    self._push_qlog(os.path.join(root, f"{route}--0", "qlog.zst"), 100, lambda x: 0)
+    self._push_qlog(os.path.join(root, f"{route}--1", "qlog.zst"), 160, torque, lambda x: 50 <= x < 53)
+    drives = [{"route": route, "recording": False}]
+    rep = drive_report.make_next(drives, root, lambda: True)
+    assert [(e["k"], e["seg"], e["s"], e["dur"]) for e in rep["events"]] == [("steer", 1, 20.0, 4.9), ("steer", 1, 40.0, 1.9), ("gas", 1, 50.0, 2.9)]
+    assert rep["overrides"] == {"steer": 2, "gas": 1} and rep["bar"] == [[0, 0.0, 2], [1, 0.0, 2]]
+    assert rep["times"]["help"] == 10 and rep["times"]["you"] == 0 and abs(sum(rep["times"].values()) - rep["duration_s"]) <= 1
+    s = drive_report.summary(route)["strip"]  # 1.2 s a character: helped 80.0-84.9, 100.0-101.9 and 110.0-112.9 s
+    assert len(s) == 100 and set(s) == {"2", "3"} and [i for i, c in enumerate(s) if c == "3"] == [*range(66, 71), 83, 84, *range(91, 95)]
+    assert drive_report.strip({"duration_s": 60}) == "" and drive_report.strip({"bar": []}) == ""  # no timeline: no bar
+    # a report from before the timeline: only the new parts are added, the rest and the route map stay, and nothing is announced again
+    fp = drive_report.report_file(route)
+    old = {**{k: v for k, v in rep.items() if k not in drive_report.TIMELINE_KEYS}, "miles": 99, "path": [[0, 1.0, 43.0, -88.0, 2, 20]]}
+    storage.save_json(fp, old)
+    drive_report._complete.discard(route)
+    assert drive_report.make_next(drives, root, lambda: True) is None
+    assert drive_report.full(route) == {**old, **{k: rep[k] for k in drive_report.TIMELINE_KEYS}}
+    # its first minute was deleted since: no half timeline, the old report stays as it was
+    storage.save_json(fp, old)
+    drive_report._complete.discard(route)
+    os.unlink(os.path.join(root, f"{route}--0", "qlog.zst"))
+    assert drive_report.make_next(drives, root, lambda: True) is None
+    assert drive_report.full(route) == {**old, "bar": []}
+
   def test_drive_report_route_map(self):
     root = tempfile.mkdtemp()
     route = "0000000c--1234567890"
