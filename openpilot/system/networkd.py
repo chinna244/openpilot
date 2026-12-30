@@ -64,6 +64,19 @@ AP_RETRY = 2
 CLIENT_GONE = 15  # without a client network for this long, the hotspot may take wlan0
 NON_RADAR_5G_MHZ = ((5180, 5240), (5745, 5825))  # US channels 36-48 and 149-165
 
+# fork: parked on a metered network, change to a saved unmetered one. By itself wpa_supplicant stays on the one it's on
+PARAMS = Path("/data/params/d")
+LOOK_AGAIN = 60  # it has to be there twice, this far apart
+LOOK_PERIOD = 300  # while there's none
+AVOID = 1800  # after it didn't work
+UNSTABLE = 300  # it didn't work either if it drops this soon
+GOOD_LEVEL = -70  # dBm
+BONUS_5G = 15  # dB. A guess at which is faster, nobody measures it
+IPHONE = ipaddress.ip_network("172.20.10.0/28")  # what every iPhone's hotspot uses
+CHECK_URL = "http://connectivitycheck.gstatic.com/generate_204"  # not https: the clock may be behind
+CHECK_TRIES = 3
+CHECK_RETRY = 3
+
 SO_ATTACH_FILTER = 26
 DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
 
@@ -107,6 +120,17 @@ class WpaCtrl:
     for tens in (ids[i:i + 10] for i in range(0, len(ids), 10)):
       found += re.findall(r"^id=(\d+)\nlevel=(.*)\nflags=(.*)\nssid=(.*)$", self.request(f"BSS RANGE={tens[0]}-{tens[-1]} MASK=0x1881"), flags=re.M)
     return [(*ap, decode_ssid(ssid)) for *ap, ssid in found]
+
+  def in_range(self) -> list[tuple[str, int, str]]:
+    """fork: (ssid, score, flags) of the access points with a good signal in the last scan, the probably fastest first"""
+    ids = re.findall(r"\d+", self.request("BSS RANGE=ALL MASK=0x1"))
+    found = []
+    for tens in (ids[i:i + 10] for i in range(0, len(ids), 10)):
+      reply = self.request(f"BSS RANGE={tens[0]}-{tens[-1]} MASK=0x1a85")
+      for freq, level, age, flags, ssid in re.findall(r"^freq=(\d+)\nlevel=(-?\d+)\nage=(\d+)\nflags=(.*)\nssid=(.*)$", reply, flags=re.M):
+        if int(level) >= GOOD_LEVEL and int(age) <= 15:  # it lists them for minutes after they're gone
+          found.append((decode_ssid(ssid), int(level) + (BONUS_5G if int(freq) > 4000 else 0), flags))
+    return sorted(found, key=lambda ap: -ap[1])
 
   def add_network(self, settings: dict[str, str]) -> int:
     nid = int(self.request("ADD_NETWORK"))
@@ -255,6 +279,15 @@ def wpa_psk(ssid: str, password: str) -> str:
 
 
 # *** the daemon ***
+
+def parked() -> bool:  # fork
+  def on(name: str) -> bool:
+    try:
+      return (PARAMS / name).read_text() == "1"
+    except OSError:
+      return False
+  return on("IsOffroad") and not on("OffroadMode")  # with that one it's also offroad while driving
+
 
 def run(*cmd: str, may_fail: bool = False) -> bool:
   p = subprocess.run(cmd, capture_output=True, text=True)
@@ -460,6 +493,10 @@ class Saved:
   cp: configparser.ConfigParser
   address: str = ""
 
+  def is_metered(self) -> bool:  # fork
+    metered = self.cp.get("connection", "metered", fallback="")
+    return metered == "1" or (metered != "2" and bool(self.address) and ipaddress.ip_address(self.address) in IPHONE)
+
 
 @dataclass
 class Attempt:
@@ -468,6 +505,18 @@ class Attempt:
   nid: int
   deadline: float
   cp: configparser.ConfigParser | None = None  # to save it with, if it's new
+  auto: bool = False  # fork: not the user, prefer_unmetered()
+  back: str = ""  # fork: the network it left
+
+
+@dataclass
+class Check:
+  """fork: does the network we changed to have internet?"""
+  ssid: str
+  back: str
+  next: float
+  tries: int = CHECK_TRIES
+  process: subprocess.Popen | None = None
 
 
 @dataclass
@@ -496,6 +545,7 @@ class Networkd:
     self.networks: list[tuple[str, ...]] = []
     self.next_start = 0.
     self.last_scan = 0.
+    self.avoid: dict[str, float] = {}  # fork: networks that didn't work, until when
 
     SOCKET.unlink(missing_ok=True)
     self.server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -531,6 +581,12 @@ class Networkd:
       self.wrong_password = ""
       self.only_looked = False
       self.enable_at = float("inf")
+      self.picked = False  # fork: the user chose the network we're on. True until it drops
+      self.check: Check | None = None
+      self.changed = ("", 0.)  # the network we changed to by ourselves, and when
+      self.looking = False
+      self.look_at = 0.
+      self.better: list[str] = []  # what the last look found
       stop_hotspot()
       self.stop_ap()  # start_supplicant() kills them all. ap_step() brings it back
     self.drop(iface)
@@ -584,6 +640,9 @@ class Networkd:
       log.info("%s %s %s", state, network, status.get("ssid"))
       self.drop(IFACE)
       self.network, self.no_address_since, self.last_scan = network, now, now
+      if self.changed[0] and now < self.changed[1] + UNSTABLE and parked():
+        self.avoid[self.changed[0]] = now + AVOID
+      self.picked, self.check, self.changed = False, None, ("", 0.)
       if up and not ap:
         self.leases[IFACE] = Dhcp(IFACE, saved.address if saved else "")
     elif IFACE in self.leases and any(e.startswith("CTRL-EVENT-CONNECTED") for e in events):
@@ -603,12 +662,15 @@ class Networkd:
     attempt = self.attempt
     if attempt is not None:
       wrong = any(re.match(rf"CTRL-EVENT-SSID-TEMP-DISABLED id={attempt.nid} .*reason=WRONG_KEY", e) for e in events)
-      if self.ip and network == str(attempt.nid):
+      if attempt.back and not parked():
+        self.go_back(attempt.ssid, attempt.back, failed=False)
+      elif self.ip and network == str(attempt.nid):
         self.joined(attempt)
       elif wrong or now > attempt.deadline:
         log.warning("%s: %s", attempt.ssid, "wrong password" if wrong else "timeout")
-        self.cancel()
-        self.wrong_password = attempt.ssid if wrong else ""
+        if not self.go_back(attempt.ssid, attempt.back):
+          self.cancel()
+          self.wrong_password = attempt.ssid if wrong and not attempt.auto else ""
         self.ssid, self.ip, self.no_address_since = None, "", float("-inf")  # if it's a saved one without an address, leave it now
       else:
         self.ssid, self.ip = attempt.ssid, ""
@@ -630,12 +692,92 @@ class Networkd:
       self.scans += 1
     if not up and any(e.startswith("CTRL-EVENT-SCAN-FAILED") for e in events):  # at a start: the last wpa_supplicant's still runs
       self.only_looked, self.last_scan = True, now - SCAN_PERIOD + 1
+    self.check_internet(now)
+    self.prefer_unmetered(events, now)
     if now > self.last_scan + SCAN_PERIOD and self.hotspot is None and (not up or self.ip) and (active or (self.only_looked and not up)):
       self.last_scan = now  # not with the hotspot on or during DHCP: a scan leaves the channel, and packets get lost
       # once connected, only look: a plain SCAN may also switch to another access point. If the connection drops during that,
       # wpa_supplicant doesn't scan by itself anymore
       reply = ctrl.request("SCAN TYPE=ONLY" if up else "SCAN")
       self.only_looked = up or (self.only_looked and reply != "OK")
+
+  # *** fork: unmetered networks first ***
+
+  def prefer_unmetered(self, events: list[str], now: float):
+    """Parked on a metered network the user didn't pick: change to a saved unmetered one that's there for a minute. No scans otherwise"""
+    saved = self.saved.get(self.ssid or "")
+    if (self.attempt is not None or self.hotspot is not None or self.check is not None or self.picked or not self.ip or
+        saved is None or not saved.is_metered() or not parked()):
+      self.looking, self.look_at, self.better = False, now, []
+      return
+    if self.looking and any(e.startswith("CTRL-EVENT-SCAN-RESULTS") for e in events):
+      self.looking = False
+      found = self.unmetered_in_range(now)
+      again = [ssid for ssid in found if ssid in self.better]
+      if again:
+        log.info("%s is metered, changing to %s", self.ssid, again[0])
+        self.change(again[0], back=self.ssid or "")
+        return
+      self.better, self.look_at = found, now + (LOOK_AGAIN if found else LOOK_PERIOD)
+    elif now >= self.look_at:
+      self.looking = self.ctrl.request("SCAN TYPE=ONLY") == "OK"
+      self.look_at = now + (LOOK_AGAIN if self.looking else SCAN_PERIOD)  # busy, or if no results come
+      if self.looking:
+        self.only_looked, self.last_scan = True, now
+
+  def unmetered_in_range(self, now: float) -> list[str]:
+    found = []
+    for ssid, _, flags in self.ctrl.in_range():
+      saved = self.saved.get(ssid)
+      if saved is None or saved.is_metered() or now < self.avoid.get(ssid, 0.):
+        continue
+      if "PSK" in flags if get_password(saved.cp) else not re.search("WPA|RSN|WEP", flags):  # not someone else's of that name
+        found.append(ssid)
+    return list(dict.fromkeys(found))
+
+  def change(self, ssid: str, back: str = ""):
+    """Like the user's pick, but it isn't remembered as the last used one"""
+    self.select(ssid, self.saved[ssid].nid)
+    self.ssid, self.ip = ssid, ""
+    if self.attempt is not None:
+      self.attempt.auto, self.attempt.back = True, back
+
+  def go_back(self, ssid: str, back: str, failed: bool = True) -> bool:
+    if back and failed:
+      self.avoid[ssid] = time.monotonic() + AVOID
+    if back not in self.saved:
+      return False
+    log.warning("%s %s, back to %s", ssid, "doesn't work" if failed else "isn't checked and we're driving", back)
+    self.change(back)
+    return True
+
+  def check_internet(self, now: float):
+    check = self.check
+    if check is not None and not parked():
+      self.check = None
+      self.go_back(check.ssid, check.back, failed=False)
+      return
+    if check is None or not self.ip:
+      return
+    if check.process is None:
+      if now < check.next:
+        return
+      try:
+        check.process = subprocess.Popen(["curl", "-s", "-m", "10", "--interface", IFACE, "-o", "/dev/null", "-w", "%{http_code}", CHECK_URL],
+                                         stdout=subprocess.PIPE)
+        return
+      except OSError as e:  # not wpa_supplicant's
+        log.warning("curl: %r", e)
+    elif check.process.poll() is None:
+      return
+    elif check.process.communicate()[0] == b"204":
+      log.info("%s has internet", check.ssid)
+      self.check = None
+      return
+    check.process, check.next, check.tries = None, now + CHECK_RETRY, check.tries - 1
+    if check.tries <= 0:
+      self.check = None
+      self.go_back(check.ssid, check.back)
 
   # *** fork: the hotspot on ap0 ***
 
@@ -727,7 +869,7 @@ class Networkd:
     if self.temporary is not None:
       self.ctrl.request(f"REMOVE_NETWORK {self.temporary}")
       self.network = "?"  # the next one may get the same id, and be up at once
-    self.attempt = self.hotspot = self.temporary = None
+    self.attempt = self.hotspot = self.temporary = self.check = None
     self.enable_at = float("inf")
     if enable:
       self.ctrl.ok("ENABLE_NETWORK all")
@@ -745,6 +887,16 @@ class Networkd:
       return
     self.temporary = None
     self.ctrl.ok("ENABLE_NETWORK all")
+    if attempt.auto:
+      # now that we have an address: it's an iPhone, or ap_step() would turn the hotspot off
+      clash = self.ap_request is not None and ipaddress.ip_address(self.ip) in ipaddress.ip_network(f"{HOTSPOT_IP}/24", strict=False)
+      if attempt.back and (clash or self.saved[attempt.ssid].is_metered()):
+        self.go_back(attempt.ssid, attempt.back)
+      elif attempt.back:
+        self.check = Check(attempt.ssid, attempt.back, time.monotonic())
+        self.changed = (attempt.ssid, time.monotonic())
+      return
+    self.picked = True
     # the last used first, also when the clock is behind, as it is until we're online
     self.used = max(int(time.time()), self.used + 1)  # noqa: TID251
     self.ctrl.ok(f"SET_NETWORK {attempt.nid} priority {self.used - 2**31}")

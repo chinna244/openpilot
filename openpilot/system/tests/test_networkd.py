@@ -111,6 +111,12 @@ class Supplicant(threading.Thread):
     elif name == "SCAN":
       self.world.scans.append(self.iface)
       self.scanned = True
+      self.world.scan_times.append((self.world.now, cmd))
+      if self.world.scan_events:
+        self.event("CTRL-EVENT-SCAN-RESULTS ")
+    elif name == "BSS" and "0x1a85" in cmd:
+      return "".join(f"id={i}\nfreq={freq}\nlevel={level}\nage={age}\nflags={flags}\nssid={ssid}\n"
+                     for i, (ssid, freq, level, age, flags) in enumerate(self.world.air))
     elif name == "BSS":
       return "id=1\n" if "0x1" in cmd.split("MASK=")[1] and "0x1881" not in cmd else "".join(
         f"id={i}\nlevel={level}\nflags={flags}\nssid={ssid}\n" for i, (ssid, level, flags) in enumerate(self.world.visible))
@@ -131,6 +137,13 @@ class World:
   def __init__(self, tmp_path: Path, monkeypatch):
     self.aps = {"home": (LAN, "homepassword")}
     self.visible: list[tuple[str, int, str]] = []
+    self.air: list[tuple[str, int, int, int, str]] = []  # (ssid, MHz, dBm, seconds ago, flags)
+    self.scan_times: list[tuple[float, str]] = []
+    self.scan_events = False
+    self.ips: dict[str, str] = {}  # another address than lan_ip
+    self.internet = "204"
+    self.curls = 0
+    self.offroad = tmp_path / "IsOffroad"
     self.refuse: set[str] = set()  # interfaces on which the driver refuses a hotspot
     self.no_ap0 = False
     self.ap0 = False
@@ -155,6 +168,7 @@ class World:
     monkeypatch.setattr(networkd, "KEYFILE_DIR", str(self.keyfiles))
     monkeypatch.setattr(networkd, "RUN", tmp_path)
     monkeypatch.setattr(networkd, "SOCKET", tmp_path / "socket")
+    monkeypatch.setattr(networkd, "PARAMS", tmp_path)
     monkeypatch.setattr(networkd, "Path", lambda p: self.flags if str(p) == "/sys/class/net/wlan0/flags" else real_path(p))
     monkeypatch.setattr(networkd.os.path, "exists", lambda p: self.ap0 if str(p) == "/sys/class/net/ap0" else real_exists(p))
     monkeypatch.setattr(networkd.shutil, "chown", lambda *a: None)
@@ -162,14 +176,14 @@ class World:
     monkeypatch.setattr(networkd, "run", self.run)
     monkeypatch.setattr(networkd, "flush", lambda iface: None)
     monkeypatch.setattr(networkd, "subprocess", SimpleNamespace(
-      Popen=self.popen, TimeoutExpired=subprocess.TimeoutExpired, SubprocessError=subprocess.SubprocessError))
+      Popen=self.popen, TimeoutExpired=subprocess.TimeoutExpired, SubprocessError=subprocess.SubprocessError, PIPE=subprocess.PIPE))
     monkeypatch.setattr(networkd, "time", SimpleNamespace(monotonic=lambda: self.now, time=time.time, sleep=time.sleep))  # noqa: TID251
     monkeypatch.setattr(networkd, "select", SimpleNamespace(select=lambda r, w, x, timeout: select.select(r, w, x, 0)))
 
     class Dhcp:
       def __init__(self, iface, ip):
         assert iface == "wlan0"
-        self.bound, self.expires, self.next_send = world.lan_ip, float("inf"), float("inf")
+        self.bound, self.expires, self.next_send = world.ips.get(world.client or "", world.lan_ip), float("inf"), float("inf")
         self.sock, self.other = socket.socketpair()
       def start(self, ip): pass
       def step(self): pass
@@ -204,7 +218,12 @@ class World:
       self.forward = cmd[1] == "net.ipv4.ip_forward=1"
     return True
 
-  def popen(self, cmd):
+  def popen(self, cmd, **kwargs):
+    if cmd[0] == "curl":
+      self.curls += 1
+      if self.internet == "no curl":
+        raise FileNotFoundError("curl")
+      return SimpleNamespace(poll=lambda: 0, communicate=lambda: (self.internet.encode(), None))
     if cmd[0] == "wpa_supplicant":
       assert self.ap0 and cmd[cmd.index("-i") + 1] == "ap0"
       self.supplicants["ap0"] = Supplicant(self, "ap0")
@@ -634,3 +653,203 @@ class TestSavedNetworks:
     assert hotspot["wifi-security"]["psk"] == "another\\spassword" and hotspot["ipv4"]["method"] == "shared"
     assert saved["home"]["connection"]["metered"] == "1"
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in home.keyfiles.iterdir())
+
+
+PSK = "[WPA2-PSK-CCMP][ESS]"
+
+
+class TestUnmeteredFirst:
+  """Parked on a metered network, change to a saved unmetered one in range"""
+  @pytest.fixture
+  def phone(self, world):
+    world.save("home", "homepassword", mtime=1000)
+    world.save("phone", "phonepassword", mtime=2000, connection={"metered": "1"})
+    world.aps["phone"] = (2412, "phonepassword")
+    world.air = [("phone", 2412, -34, 0, PSK), ("home", LAN, -45, 0, PSK)]
+    world.scan_events = True
+    world.wm = WifiManager()
+    world.wm._tethering_ssid = OWN
+    self.park(world)
+    return world
+
+  def park(self, world):
+    """networkd starts with the saved networks, then the car is off"""
+    world.offroad.write_text("0")
+    world.daemon.reset("wlan0")
+    world.step(2)
+    world.supplicants["wlan0"].peer = world.daemon.ctrl.sock.getsockname()  # the fake one sends no events before this
+    assert world.client == "phone" and not world.scan_times
+    world.offroad.write_text("1")
+
+  def test_changes_after_a_minute(self, phone):
+    phone.step(50)
+    assert phone.client == "phone"
+    phone.step(20)
+    assert phone.client == "home" and phone.curls == 1 and len(phone.scan_times) == 2
+    assert all(cmd == "SCAN TYPE=ONLY" for _, cmd in phone.scan_times)
+    phone.step(3000)
+    assert phone.client == "home" and len(phone.scan_times) == 2 and phone.curls == 1  # no scans on an unmetered one
+    assert int(os.path.getmtime(f"{phone.keyfiles}/home.nmconnection")) == 1000  # the user's last choice stays
+
+  @pytest.mark.parametrize("state", ["0", None])
+  def test_not_while_driving(self, phone, state):
+    phone.offroad.write_text(state) if state else phone.offroad.unlink()
+    phone.scan_times.clear()
+    phone.step(1000)
+    assert phone.client == "phone" and not phone.scan_times
+    phone.offroad.write_text("1")
+    phone.step(70)
+    assert phone.client == "home"
+
+  def test_drive_between_looks_starts_over(self, phone):
+    phone.step(30)
+    phone.offroad.write_text("0")
+    phone.step(100)
+    phone.offroad.write_text("1")
+    phone.step(50)
+    assert phone.client == "phone"
+    phone.step(20)
+    assert phone.client == "home"
+
+  @pytest.mark.parametrize("ap", [("home", LAN, -75, 0, PSK), ("home", LAN, -45, 100, PSK), ("home", LAN, -45, 0, "[ESS]"), ("other", LAN, -45, 0, PSK)],
+                           ids=["weak", "gone", "open one of that name", "not saved"])
+  def test_not_one(self, phone, ap):
+    phone.air = [ap]
+    phone.step(60)
+    phone.scan_times.clear()
+    phone.step(3000)
+    assert phone.client == "phone" and len(phone.scan_times) == 10  # every 5 minutes
+
+  def test_the_users_pick_stays_until_it_drops(self, phone):
+    phone.step(70)
+    assert phone.client == "home"
+    phone.wm.activate_connection("phone")
+    phone.step(3, (phone.wm,))
+    assert phone.client == "phone"
+    phone.step(3000)
+    assert phone.client == "phone"
+    phone.supplicants["wlan0"].current = ""
+    phone.step(1)
+    phone.supplicants["wlan0"].join_best()
+    assert phone.client == "phone"
+    phone.step(70)
+    assert phone.client == "home"
+
+  @pytest.mark.parametrize("why", ["000", "302", "no curl"])
+  def test_no_internet_goes_back(self, phone, why):
+    phone.internet = why
+    phone.step(64)
+    assert phone.client == "home"
+    phone.step(20)
+    assert phone.client == "phone" and phone.curls == 3
+    phone.internet = "204"
+    phone.step(1600)
+    assert phone.client == "phone"
+    phone.step(700)
+    assert phone.client == "home"
+
+  @pytest.mark.parametrize("why", ["refuses", "new password"])
+  def test_cannot_join_goes_back(self, phone, why):
+    asked = []
+    phone.wm.add_callbacks(need_auth=asked.append)
+    if why == "refuses":
+      del phone.aps["home"]
+    else:
+      phone.aps["home"] = (LAN, "another one")
+    phone.step(110, (phone.wm,))
+    assert phone.client == "phone" and phone.daemon.ip and "home" in phone.daemon.avoid and not asked
+
+  def test_iphone(self, phone):
+    """Not marked metered, but its address says it"""
+    phone.save("iphone", "iphonepassword")
+    phone.aps["iphone"] = (LAN, "iphonepassword")
+    phone.ips["iphone"] = "172.20.10.3"
+    phone.air = [("iphone", LAN, -30, 0, PSK)]
+    self.park(phone)
+    phone.step(80)
+    assert phone.client == "phone" and "iphone" in phone.daemon.avoid
+    phone.step(5000)
+    assert phone.client == "phone" and len([r for r in phone.supplicants["wlan0"].requests if r.startswith("SELECT")]) == 2  # there and back, once
+    phone.air = [("home", LAN, -45, 0, PSK)]
+    phone.step(400)
+    assert phone.client == "home"
+
+  def test_the_faster_one(self, phone):
+    phone.save("work", "workpassword")
+    phone.aps["work"] = (2437, "workpassword")
+    phone.air = [("work", 2437, -40, 0, PSK), ("home", LAN, -50, 0, PSK)]
+    self.park(phone)
+    phone.step(70)
+    assert phone.client == "home"
+
+  def test_keeps_the_hotspot(self, phone):
+    phone.wm.set_tethering_active(True)
+    phone.step(3, (phone.wm,))
+    assert phone.hotspot_on("ap0")
+    phone.step(75, (phone.wm,))
+    assert phone.client == "home" and phone.hotspot_on("ap0") and phone.wm.is_tethering_active()
+
+  def test_pick_during_the_change_wins(self, phone):
+    phone.internet = "000"
+    phone.step(63)
+    assert phone.client == "home" and phone.daemon.check is not None
+    phone.wm.activate_connection("home")
+    phone.step(200, (phone.wm,))
+    assert phone.client == "home" and phone.daemon.picked
+
+  def test_never_asks_for_a_password(self, phone):
+    """Only for a network the user picked"""
+    asked = []
+    phone.wm.add_callbacks(need_auth=asked.append)
+    phone.internet = "000"
+    phone.step(63, (phone.wm,))
+    assert phone.client == "home"
+    phone.aps["phone"] = (2412, "another one")
+    phone.step(60, (phone.wm,))
+    assert phone.client == "home" and phone.daemon.ip and not asked  # better than none
+
+  def test_drive_starts_while_joining(self, phone):
+    home = phone.aps.pop("home")
+    phone.step(63)
+    assert phone.daemon.attempt is not None and phone.client is None
+    phone.offroad.write_text("0")
+    phone.step(2)
+    assert phone.client == "phone" and phone.daemon.ip and not phone.daemon.avoid  # at once
+    phone.aps["home"] = home
+    phone.step(500)
+    assert phone.client == "phone"
+
+  def test_drive_starts_during_the_check(self, phone):
+    phone.internet = "000"
+    phone.step(63)
+    assert phone.client == "home" and phone.daemon.check is not None
+    phone.offroad.write_text("0")
+    phone.step(2)
+    curls = phone.curls
+    assert phone.client == "phone" and phone.daemon.ip and not phone.daemon.avoid
+    phone.step(100)
+    assert phone.client == "phone" and phone.curls == curls
+
+  def test_offroad_mode_is_not_parked(self, phone):
+    (phone.offroad.parent / "OffroadMode").write_text("1")
+    phone.step(1000)
+    assert phone.client == "phone" and not phone.scan_times
+
+  def test_network_with_the_hotspots_addresses(self, phone):
+    phone.ips["home"] = "192.168.43.17"
+    phone.ips["phone"] = "10.0.0.2"
+    self.park(phone)
+    phone.wm.set_tethering_active(True)
+    phone.step(200, (phone.wm,))
+    assert phone.client == "phone" and "home" in phone.daemon.avoid and phone.hotspot_on("ap0") and phone.wm.is_tethering_active()
+
+  def test_unstable_one_is_avoided(self, phone):
+    phone.step(100)
+    assert phone.client == "home" and phone.daemon.check is None
+    phone.supplicants["wlan0"].current = ""
+    phone.step(1)
+    phone.supplicants["wlan0"].join_best()
+    phone.step(1000)
+    assert phone.client == "phone"
+    phone.step(1300)
+    assert phone.client == "home"
