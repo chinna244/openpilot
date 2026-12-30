@@ -623,7 +623,7 @@ function statusCard() {
     const eng = !!state.values.IsEngaged, off = !!state.values.IsOffroad;
     const cx5 = !!state.caps.mazda_cx5_2022, pic = cx5 && off && !eng; // parked: the car itself
     ring.classList.toggle("cx5", pic); ring.style.background = pic ? "none" : eng ? "var(--green)" : off ? "#8e8e93" : "var(--accent)";
-    ring.innerHTML = pic ? CX5_FRONT : eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
+    ring.innerHTML = pic ? cx5Front("card") : eng ? ICONS.steering : off ? ICONS.park : ICONS.vehicle;
     main.textContent = eng ? "Engaged" : off ? "Parked" : "Car on";
     const brand = state.caps.brand ? state.caps.brand[0].toUpperCase() + state.caps.brand.slice(1) : "";
     sub.textContent = [cx5 ? "CX-5" : brand, eng ? "restart settings locked" : "all settings available"].filter(Boolean).join(" · ");
@@ -780,7 +780,7 @@ function settingsTab() {
   const fns = [];
   const card = h("div", { class: "card" });
   { const vi = h("span", { class: "ico" }); let was = null;
-    fns.push(() => { const cx5 = !!state.caps.mazda_cx5_2022; if (cx5 === was) return; was = cx5; vi.classList.toggle("cx5", cx5); vi.style.background = cx5 ? "none" : PANEL_COLORS.vehicle; vi.innerHTML = cx5 ? CX5_FRONT : ICONS.vehicle; }); // same icon as the Vehicle page
+    fns.push(() => { const cx5 = !!state.caps.mazda_cx5_2022; if (cx5 === was) return; was = cx5; vi.classList.toggle("cx5", cx5); vi.style.background = cx5 ? "none" : PANEL_COLORS.vehicle; vi.innerHTML = cx5 ? cx5Front("row") : ICONS.vehicle; }); // same icon as the Vehicle page
     const vr = h("button", { class: "row tap withicon" }, vi,
       h("div", { class: "body" }, h("div", { class: "title" }, "Vehicle")), h("span", { class: "chev", html: CHEV }));
     vr.addEventListener("click", vehicleView); card.append(vr); }
@@ -2152,6 +2152,7 @@ function tiresCard(t, act) {
 }
 // ---------- vehicle ----------
 const CX5_FRONT = `<svg aria-hidden="true" viewBox="0 0 180 180"><defs><linearGradient id="cxf-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f1f1f"/><stop offset="1" stop-color="#0f0f0f"/></linearGradient><linearGradient id="cxf-m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c3c9d0"/><stop offset=".3" stop-color="#8f969e"/><stop offset=".42" stop-color="#a7aeb6"/><stop offset=".7" stop-color="#6d747c"/><stop offset="1" stop-color="#4a5057"/></linearGradient><linearGradient id="cxf-w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d3b4c"/><stop offset="1" stop-color="#0b1119"/></linearGradient><linearGradient id="cxf-c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfd6de"/></linearGradient><pattern id="cxf-n" width="5" height="4" patternUnits="userSpaceOnUse"><rect width="5" height="4" fill="#07090c"/><path d="M.8 1.300H2.300M3.300 3.300H4.800" stroke="#39414b" stroke-width=".9"/></pattern></defs><rect width="180" height="180" rx="40" fill="url(#cxf-g)"/><g transform="translate(90 90) scale(1.330) translate(-90 -95)"><rect x="35" y="122" width="20" height="21" rx="5" fill="#30353b"/><path d="M47 70 36 68Q30 67 29.500 72 29.500 77 35 77L46 77Z" fill="#8a9199"/><g transform="translate(180 0) scale(-1 1)"><rect x="35" y="122" width="20" height="21" rx="5" fill="#30353b"/><path d="M47 70 36 68Q30 67 29.500 72 29.500 77 35 77L46 77Z" fill="#8a9199"/></g><path d="M90 44L66 44Q59 44 56 50L45 73Q35 78 33 88Q31 96 31 106L31 126Q31 133 38 133L90 133L142 133Q149 133 149 126L149 106Q149 96 147 88Q145 78 135 73L124 50Q121 44 114 44L90 44Z" fill="url(#cxf-m)"/><path d="M90 50L68 50Q64 50 62 54L53.5 73Q72 70.5 90 70.5Q108 70.5 126.5 73L118 54Q116 50 112 50L90 50Z" fill="url(#cxf-w)"/><path d="M69 51.500H82L70 70.800 56 72.200Z" fill="#fff" opacity=".09"/><path d="M58 76Q66 81 67 87" fill="none" stroke="#565d65" stroke-width="1.600" stroke-linecap="round"/><path d="M45.500 74.500Q68 72.200 90 72.200" fill="none" stroke="#dfe4e9" stroke-width="1.200"/><g transform="translate(180 0) scale(-1 1)"><path d="M58 76Q66 81 67 87" fill="none" stroke="#565d65" stroke-width="1.600" stroke-linecap="round"/><path d="M45.500 74.500Q68 72.200 90 72.200" fill="none" stroke="#dfe4e9" stroke-width="1.200"/></g><path d="M90 89L64 89Q61 89 62 93L65 107Q67 115 75 117L90 119L105 117Q113 115 115 107L118 93Q119 89 116 89L90 89Z" fill="url(#cxf-n)"/><path d="M35.500 86.500Q48 87.500 60 91.500L61.500 98.500Q48 99.500 38 95.500 34.500 91.500 35.500 86.500Z" fill="#0a0e13"/><path d="M39 89.300V93.600H46.500M49.500 91V96H57.500" fill="none" stroke="#fff" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(180 0) scale(-1 1)"><path d="M35.500 86.500Q48 87.500 60 91.500L61.500 98.500Q48 99.500 38 95.500 34.500 91.500 35.500 86.500Z" fill="#0a0e13"/><path d="M39 89.300V93.600H46.500M49.500 91V96H57.500" fill="none" stroke="#fff" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M39 99.500Q52 103.500 62 101L65 109Q67.500 118 76 119.500L90 121.300 104 119.500Q112.500 118 115 109L118 101Q128 103.500 141 99.500" fill="none" stroke="url(#cxf-c)" stroke-width="2.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M36 113.500Q46 112.500 56 115.500L55.500 118Q45 116.500 36 117.500Z" fill="#14181d"/><g transform="translate(180 0) scale(-1 1)"><path d="M36 113.500Q46 112.500 56 115.500L55.500 118Q45 116.500 36 117.500Z" fill="#14181d"/></g><path d="M50 128.500H130" stroke="#1b1f24" stroke-width="4.500" stroke-linecap="round"/><g transform="translate(90 101.5) scale(1.2)" fill="none" stroke="#fff" stroke-width="1.5"><ellipse rx="8" ry="6.3"/><path d="M-7.4-2.2C-3.5-2.6-1.6-.6 0 2.2 1.6-.6 3.5-2.6 7.4-2.2" stroke-linejoin="round"/></g></g></svg>`; // the CarPhone app's icon
+const cx5Front = (where) => CX5_FRONT.replaceAll("cxf-", `cxf-${where}-`); // ids of its own: a copy on a hidden tab takes the grille from the others
 function foldRow(title, key) { // a row that opens its values below it; the row stays while they are updated, so a tap always lands
   const desc = h("div", { class: "desc", style: "-webkit-line-clamp:1" }), vals = h("div", { class: "foldvals" });
   const row = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, title), desc), h("span", { class: "chev", html: CHEV }));
@@ -2304,7 +2305,7 @@ function vehicleView() {
     drawTires();
     const name = x.selected || x.detected || "No car detected yet";
     const cx5 = (x.selected ? x.selected_platform : x.detected) === "MAZDA_CX5_2022";
-    hero.replaceChildren(cx5 ? h("div", { class: "appicon cx5", html: CX5_FRONT }) : h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff6b22,#ff9f0a)", html: ICONS.vehicle }),
+    hero.replaceChildren(cx5 ? h("div", { class: "appicon cx5", html: cx5Front("page") }) : h("div", { class: "appicon", style: "background:linear-gradient(135deg,#ff6b22,#ff9f0a)", html: ICONS.vehicle }),
       h("div", { class: "htitle" }, name), h("div", { class: "hsub" }, x.selected ? `Selected manually · ${x.selected_platform}` : x.detected ? "Detected automatically" : "Drive once to detect the car"));
     const pick = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, x.selected ? "Change car" : "Select car manually")), h("div", { class: "val" }, x.selected ? "" : "Auto"), h("span", { class: "chev", html: CHEV }));
     pick.addEventListener("click", picker);
@@ -2612,9 +2613,10 @@ function mmss(s) { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}
 function attachHls(vid, src, onErr) { // iPhone Safari plays HLS itself; elsewhere hls.js, served by the C4 (no CDN, works on the hotspot)
   let hls = null;
   vid.addEventListener("error", onErr);
-  if (vid.canPlayType("application/vnd.apple.mpegurl")) vid.src = src;
+  const native = !!vid.canPlayType("application/vnd.apple.mpegurl"); // Edge and Chrome say so too, but theirs stops with an error on a jump
+  if (native && (/Apple/.test(navigator.vendor) || src.startsWith("/api/video/konik/"))) vid.src = src; // Konik's server lets no script load its video (no CORS)
   else {
-    const go = () => { hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid); hls.on(window.Hls.Events.ERROR, (_, x) => { if (x.fatal) onErr(); }); };
+    const go = () => { if (!window.Hls.isSupported() && native) { vid.src = src; return; } hls = new window.Hls(); hls.loadSource(src); hls.attachMedia(vid); hls.on(window.Hls.Events.ERROR, (_, x) => { if (x.fatal) onErr(); }); };
     if (window.Hls) go(); else { const sc = document.createElement("script"); sc.src = "/hls.min.js"; sc.onload = go; sc.onerror = onErr; document.head.append(sc); }
   }
   return () => { if (hls) { hls.destroy(); hls = null; } vid.pause(); vid.removeAttribute("src"); vid.load(); };
