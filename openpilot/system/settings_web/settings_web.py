@@ -1307,7 +1307,8 @@ def last_drive(on: bool) -> dict | None:
     fuel = trip_fuel.view(saved, route) or rep.get("fuel") or {}
     miles = rep.get("miles", fuel.get("miles"))
     if miles is not None and miles >= LAST_DRIVE_MIN_MILES:
-      return {"route": route, "t": d["end"], "miles": miles, **{k: rep.get(k) for k in ("duration_s", "avg_mph", "max_mph", "engaged_pct")},
+      return {"route": route, "t": d["end"], "miles": miles, **{k: rep.get(k) for k in ("duration_s", "avg_mph", "max_mph")},
+              "engaged_pct": drive_report.openpilot_pct(rep),
               **{k: fuel.get(k) for k in ("gallons", "mpg", "end")}}
   return None
 

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.car import tire_pressure
-from openpilot.system.settings_web import storage
+from openpilot.system.settings_web import drive_report, storage
 
 FILE = "push.json"
 EVENTS = ("update", "problem", "report")
@@ -377,7 +377,7 @@ class Notifier:
       parts.append(f"{fuel['mpg']} mpg")
     if fuel.get("end") is not None:
       parts.append(f"fuel {fuel['end']}%")
-    body = " · ".join([*parts, f"openpilot {rep.get('engaged_pct', 0)}%", f"{n} disengagement{'s' if n != 1 else ''}"])
+    body = " · ".join([*parts, f"openpilot {drive_report.openpilot_pct(rep) or 0}%", f"{n} disengagement{'s' if n != 1 else ''}"])
     hb = len(rep.get("hard_brakes") or [])
     if hb:
       body += f" · {hb} hard brake{'s' if hb != 1 else ''}"

@@ -693,6 +693,8 @@ class TestExtras(OpenpilotTestCase):
     for fuel in ({"gallons": 1.05, "mpg": 24, "start": 48, "end": 40}, {"gallons": 0.01, "mpg": None, "start": 48, "end": 40}, None):
       sw.NOTIFIER.report_ready({**rep, "fuel": fuel})
     sw.NOTIFIER.report_ready({**rep, "duration_s": 3900})  # a report from before the fuel numbers
+    sw.NOTIFIER.report_ready({**rep, "ring": {"both": 916, "steer": 91, "cruise": 3, "stop": 467, "help": 42, "you": 79}})
+    assert "openpilot 92%" in bodies.pop()  # the ring's number
     assert bodies == ["25.4 mi · 33 min · 24 mpg · fuel 40% · openpilot 80% · 1 disengagement",
                       "25.4 mi · 33 min · fuel 40% · openpilot 80% · 1 disengagement",
                       "25.4 mi · 33 min · openpilot 80% · 1 disengagement",

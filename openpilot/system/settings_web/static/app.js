@@ -2570,7 +2570,8 @@ function driveStrip(d) { // the drive's timeline in small (drive_report.strip)
 }
 function openDrive(d) { return driveView(d); }
 const EV = { steer: ["You steered", "#ff9f0a"], gas: ["You pressed the gas", "#ff9f0a"], off: ["Disengaged", "#8e8e93"], warn: ["Warning", "#ffd60a"], brake: ["Hard brake", "#ff453a"] }; // drive timeline
-function ringShare(N) { const tot = Object.values(N).reduce((a, x) => a + x, 0); return tot ? Math.round(((tot - N.help - N.you) / tot) * 100) : 0; } // % of the drive with openpilot on
+function ringPct(N, x) { const tot = Object.values(N).reduce((a, y) => a + y, 0); return tot ? Math.round((100 * x) / tot) : 0; }
+function ringShare(N) { return ringPct(N, N.both + N.steer + N.cruise + N.stop); } // % of the drive with openpilot on
 function ringSvg(parts, tot) { // parts: [name, seconds, color]
   const R = 42, C = 2 * Math.PI * R, gap = parts.filter((p) => p[1] > 0).length > 1 ? 2 : 0; let at = 0;
   const arcs = parts.map(([, x, color]) => { if (x <= 0) return ""; const len = (x / tot) * C, a = `<circle cx="55" cy="55" r="${R}" fill="none" stroke="${color}" stroke-width="13" stroke-dasharray="${Math.max(1, len - gap)} ${C}" stroke-dashoffset="${-at}"/>`; at += len; return a; }).join("");
@@ -2603,7 +2604,7 @@ async function reportSheet(route, title) {
   const ring = reportRing(r); if (ring) kids.push(ring);
   kids.push(h("div", { class: "tiles", style: "margin-bottom:14px" },
     tile("Distance", `${r.miles} mi`), tile("Time", fmtDur(r.duration_s)),
-    tile("openpilot", `${r.engaged_pct}%`), tile("Steering only", `${r.mads_pct}%`),
+    tile("openpilot", `${r.ring ? ringShare(r.ring) : r.engaged_pct}%`), tile("Steering only", `${r.ring ? ringPct(r.ring, r.ring.steer) : r.mads_pct}%`),
     tile("Average", `${r.avg_mph} mph`), tile("Top speed", `${r.max_mph} mph`),
     ...(r.fuel ? [tile(`Fuel used${r.fuel.mpg != null ? ` · ${r.fuel.mpg} mpg` : ""}`, `${r.fuel.gallons.toFixed(2)} gal`), tile("Fuel level", `${r.fuel.start}% → ${r.fuel.end}%`)] : [])), play);
   const list = (titleTxt, rows) => rows.length ? [h("div", { class: "group-title" }, titleTxt), h("div", { class: "card" }, ...rows)] : [];

@@ -178,6 +178,12 @@ def test_key_on_while_current_route_still_names_the_last_drive(drives):
   assert drives(["b", "a"], {"b": REPORT, "a": REPORT}, current="b", on=True)["last"]["route"] == "b"
 
 
+def test_openpilot_share_is_the_rings(drives):
+  ring = {"both": 40, "steer": 10, "cruise": 0, "stop": 10, "help": 10, "you": 30}
+  assert drives(["a"], {"a": {**REPORT, "ring": ring}})["last"]["engaged_pct"] == 60
+  assert drives(["a"], {"a": {**REPORT, "ring": None}})["last"]["engaged_pct"] == 80
+
+
 def test_old_fuel_numbers_come_from_the_report(drives):
   assert drives(["a"], {"a": {**REPORT, "fuel": {"gallons": 0.5, "mpg": 30, "start": 50, "end": 45}}})["last"]["mpg"] == 30
 

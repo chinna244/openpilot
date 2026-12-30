@@ -262,6 +262,15 @@ def _seg_dirs(root: str, route: str) -> list[str]:
   return [p for _, p in sorted(segs)]
 
 
+def openpilot_pct(r: dict):
+  """The number in the ring (app.js ringShare): % of the drive with openpilot on. A report without the split: cruise only, None when missing."""
+  ring = r.get("ring")
+  if not ring:
+    return r.get("engaged_pct")
+  total = sum(ring.values())
+  return int(100 * (total - ring["help"] - ring["you"]) / total + 0.5) if total else 0
+
+
 def report_file(route: str) -> str:
   return os.path.join("reports", f"{route}.json")
 
