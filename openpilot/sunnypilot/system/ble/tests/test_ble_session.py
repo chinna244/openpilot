@@ -249,7 +249,7 @@ class TestCeremony(OpenpilotTestCase):
     h.open_window()
     phone = h.new_phone()
     phone.ceremony(h.code(), 0.0)
-    assert h.engine.has_links() and h.engine.connected() == 0
+    assert h.engine.has_links() and h.engine.connected() == 0 and h.engine.connected_phones() == []
     assert h.engine.prompt() == {"step": "allow", "check": phone.check[:3] + " " + phone.check[3:], "until": 30.0}
     h.allow(0.0)
     assert phone.pop_record(s.DECISION) == bytes([s.ALLOW])
@@ -257,6 +257,7 @@ class TestCeremony(OpenpilotTestCase):
     assert phone.pop_record(s.GRANT_RESULT) == bytes([s.GRANT_ADDED])
     assert [(g["name"], g["added"]) for g in h.grant_list()] == [("test phone", WALL)]
     assert not h.window.active and h.engine.connected() == 1
+    assert h.engine.connected_phones() == [g["spki"] for g in grants.load(h.params)]
 
   def test_deny_or_no_answer_adds_no_grant(self, mocker):
     for answer in (s.DENY, s.NO_ANSWER):

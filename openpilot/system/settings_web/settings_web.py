@@ -34,6 +34,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.sunnypilot.selfdrive.car import tire_pressure, trip_fuel
+from openpilot.sunnypilot.system.ble import connect_phone, grants
 from openpilot.sunnypilot.system.eps_flash.page import newer_heartbeat, stamp
 from openpilot.system.settings_web import backup, drive_data, drive_report, fuel_log, jetlink_web, storage
 from openpilot.system.settings_web.history import SettingsHistory
@@ -1216,7 +1217,7 @@ def network_state(today_only: bool = False) -> dict:
     "wifi": {"connected": bool(ssid), "ssid": ssid, "tx": wtx, "rx": wrx},
     "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0,
                 "auto": params.get_bool("SettingsWebHotspotAuto")},
-    "bluetooth": params.get_bool("BluetoothAllowed"),
+    "bluetooth": bluetooth_state(),
     "usage": _usage_days(USAGE, today_only),
     "wifi_usage": _usage_days(WIFI_USAGE, today_only),
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
@@ -1237,6 +1238,53 @@ def _scrub_joins(req_id: int | None = None) -> None:
       params.put("SettingsWebNetRequest", keep, block=True)
 
 
+_bt_seq = 0  # the connect phone window this app asked for last
+
+
+def bluetooth_state() -> dict:
+  """The Bluetooth switch, the phones with access and the connect phone window (sunnypilot/system/ble, as on the C4 screen)."""
+  on, status, window = params.get_bool("BluetoothAllowed"), connect_phone.read_status(params), connect_phone.read_window(params) or {}
+  live = status.get("connected_phones", []) if on and status.get("enabled") else []
+  state = {"on": on, "window": None,
+           "phones": [{"id": g["spki"], "name": g["name"], "last_seen": g.get("last_seen"), "connected": g["spki"] in live}
+                      for g in grants.load(params)]}
+  if _bt_seq and window.get("seq") == _bt_seq:  # a window opened on the C4 screen stays there
+    prompt = window.get("prompt") or {}
+    state["window"] = {"state": window.get("state"), "reason": window.get("reason", ""), "held": bool(window.get("held")),
+                       "code": window.get("code", ""),
+                       "left": max(0, round(window.get("deadline", 0) - time.monotonic())),
+                       "check": prompt.get("check", "") if prompt.get("step") == "allow" else ""}
+  return state
+
+
+def bluetooth_action(op: str, v) -> tuple[bool, str]:
+  global _bt_seq
+  if op == "bt_remove":
+    if not any(g["spki"] == v for g in grants.load(params)):
+      return False, "That phone is already removed"
+    connect_phone.remove_phone(params, v)
+    return True, "Phone removed"
+  window = connect_phone.read_window(params) or {}
+  if op == "bt_connect":
+    if not params.get_bool("BluetoothAllowed"):
+      return False, "Turn Bluetooth on first"
+    if window.get("state", "closed") != "closed" and window.get("seq") != _bt_seq:
+      return False, "The C4 screen is already connecting a phone"
+    _bt_seq = connect_phone.write_request(params, "open")
+    return True, "Starting Bluetooth…"
+  mine = bool(_bt_seq) and window.get("seq") == _bt_seq and window.get("state") != "closed"
+  if op == "bt_cancel":
+    if mine or (_bt_seq and (params.get(connect_phone.REQUEST_KEY) or {}).get("seq") == _bt_seq):
+      connect_phone.write_request(params, "cancel")
+    return True, "Cancelled"
+  # the answer is for the code that was on the phone app's screen, not for another phone's
+  prompt = window.get("prompt") or {}
+  if not mine or prompt.get("step") != "allow" or not isinstance(v, str) or v != prompt.get("check"):
+    return False, "That phone is no longer waiting"
+  connect_phone.write_request(params, "allow" if op == "bt_allow" else "deny")
+  return True, "Connecting phone…" if op == "bt_allow" else "Phone not connected"
+
+
 def network_action(body: dict) -> tuple[bool, str]:
   """Hotspot / metered changes go to the C4 UI's WifiManager (selfdrive/ui/mici/.../phone_bridge.py)."""
   op, v = body.get("op"), body.get("value")
@@ -1250,6 +1298,8 @@ def network_action(body: dict) -> tuple[bool, str]:
       HISTORY.mark(["BluetoothAllowed"], "phone")
     params.put_bool("BluetoothAllowed", v, block=True)
     return True, f"Bluetooth turned {'on' if v else 'off'}"
+  if op in ("bt_connect", "bt_cancel", "bt_allow", "bt_deny", "bt_remove"):
+    return bluetooth_action(op, v)
   ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
         or (op == "password" and isinstance(v, str) and 8 <= len(v) <= 63 and v.isascii() and v.isprintable())
         or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)) or (op == "scan" and v is None))

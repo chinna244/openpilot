@@ -1510,6 +1510,42 @@ function wifiSheet() {
   const tick = () => { if (!content.isConnected || !$("#sheet").classList.contains("show")) { netListeners.delete(render); return; } render(); setTimeout(tick, 1000); };
   netListeners.add(render); scan(); tick();
 }
+// connect a phone over Bluetooth, the same steps as on the C4 screen: code, then allow. Closing the sheet cancels it
+const BT_CLOSED = { granted: "Phone connected", denied: "Phone not connected", no_answer: "Allow wasn't tapped in time", phone_left: "The phone disconnected", wrong_codes: "Too many wrong codes",
+  limit: "8 phones are already added. Remove one first.", timeout: "The code expired", bluetooth_off: "Bluetooth was turned off", no_key: "The C4's device key is unavailable" };
+let btSheet = 0; // a newer sheet replaced the code itself: the one before must not cancel it
+async function connectPhoneSheet() {
+  const me = ++btSheet, drop = () => { if (me === btSheet) api("/api/network", { op: "bt_cancel" }).catch(() => {}); };
+  const body = h("div", { style: "text-align:center" }), t0 = Date.now(); let sig = "", seen = false, failed = false;
+  const content = h("div", {}, h("div", { class: "stitle" }, "Connect Phone"), body);
+  const send = (op, value) => api("/api/network", { op, value });
+  const say = (title, sub, ...rest) => body.replaceChildren(h("div", { class: "sdesc" }, title), ...(sub ? [sub] : []), ...rest);
+  const again = () => { const b = h("button", { class: "btn secondary" }, "Try Again"); b.addEventListener("click", connectPhoneSheet); return b; };
+  const big = (t) => h("div", { style: "font:600 34px ui-monospace,Menlo,monospace;letter-spacing:2px;margin:14px 0" }, t);
+  say("Starting Bluetooth…", h("div", { class: "spinner" })); openSheet(content);
+  try { await send("bt_connect"); } catch (e) { say(netErr(e) ? "Couldn't reach your C4" : e.message, null, again()); return; }
+  const open = () => content.isConnected && $("#sheet").classList.contains("show");
+  const tick = async () => {
+    if (!open()) { drop(); return; }
+    await refreshNet(); if (!open()) { drop(); return; }
+    const w = net && net.bluetooth.window;
+    if (w && w.state === "closed") { say(BT_CLOSED[w.reason] || "Connecting stopped", null, ...(w.reason === "granted" ? [] : [again()])); return; }
+    if (w && w.state === "open") seen = true;
+    if (!seen && Date.now() - t0 > 45000) { drop(); say("Bluetooth did not start", null, again()); return; }
+    if (seen && !w) { if (failed) { say("Connecting stopped", null, again()); return; } failed = true; } else failed = false;
+    if (w && w.check) {
+      if (sig !== w.check) { sig = w.check;
+        const yes = h("button", { class: "btn" }, "Allow This Phone"), no = h("button", { class: "btn secondary", style: "margin-top:10px" }, "Don't Allow");
+        for (const [b, op] of [[yes, "bt_allow"], [no, "bt_deny"]]) b.addEventListener("click", async () => { yes.disabled = no.disabled = true;
+          try { await send(op, w.check); } catch (e) { yes.disabled = no.disabled = false; toast(ICONS.warn, netErr(e) ? "Couldn't reach your C4" : e.message, true); } });
+        say("Does the phone show the same code?", big(w.check), yes, no); }
+    } else if (w && w.state === "open" && !w.held) { sig = "";
+      say("In the sunnylink app, connect to this C4 over Bluetooth and type this code:", big(`${w.code.slice(0, 4)} ${w.code.slice(4)}`), h("div", { class: "desc" }, `Expires in ${Math.floor(w.left / 60)}:${String(w.left % 60).padStart(2, "0")}`));
+    } else if (w && w.held && sig !== "held") { sig = "held"; say("Connecting phone…", h("div", { class: "spinner" })); }
+    setTimeout(tick, 1000);
+  };
+  tick();
+}
 function networkView() {
   const v = makeView("Network", "Settings"); v.append(h("h1", {}, "Network"));
   const hero = h("div", { class: "hero" }); v.append(hero);
@@ -1518,8 +1554,10 @@ function networkView() {
   // Cellular Metered / Roaming switches from the schema
   const fns = [];
   for (const p of schema.panels) for (const sec of p.sections || []) if (sec.id === "network") { const b = sectionBlock({ ...sec, title: "Cellular Settings" }, [], p.label, false); v.append(b.el); fns.push(...b.fns); }
-  const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi, Hotspot & Bluetooth"), wifiCard);
+  const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi & Hotspot"), wifiCard);
   v.append(h("div", { class: "group-desc" }, "SIM counts everything over the C4's cellular link, including phones on its hotspot. Wi-Fi counts the C4's own Wi-Fi traffic (not while it is the hotspot), counted from this update on. Totals are kept on the C4."));
+  const btCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Bluetooth"), btCard);
+  v.append(h("div", { class: "group-desc" }, "For phones with the sunnylink app only, not for headphones or car audio."));
   let picked = null, lastSig = "";
   // usage range (7D / 30D / 12M / Custom): controls built once so the 3 s refresh never closes the date picker
   let rg = (() => { try { const r = JSON.parse(localStorage.getItem("c4usageRange")); const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || ""); return r && ["7d", "30d", "12m"].includes(r.k) ? r : r && r.k === "custom" && ok(r.from) && ok(r.to) ? r : { k: "7d" }; } catch (e) { return { k: "7d" }; } })();
@@ -1627,9 +1665,20 @@ function networkView() {
         kids.push(h("div", { class: "row vertical" }, h("div", { class: "body" }, h("div", { class: "title" }, `Usage on ${x.wifi.ssid}`), h("div", { class: "desc" }, "Metered Wi-Fi skips big uploads, like cellular")), ms));
       }
     } else kids.push(row("Hotspot", x.hotspot.on ? `On · ${x.hotspot.clients} connected` : "Off"));
-    const bsw = h("button", { class: "sw ctrl" + (x.bluetooth ? " on" : ""), role: "switch", "aria-label": "Bluetooth", "aria-checked": !!x.bluetooth });
-    bsw.addEventListener("click", () => netAction("bluetooth", !x.bluetooth));
-    kids.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Bluetooth"), h("div", { class: "desc" }, "For phones with the sunnylink app. Connect a phone on the C4 screen: Settings, Bluetooth.")), bsw));
+    const bt = x.bluetooth, live = bt.phones.filter((p) => p.connected);
+    const bsw = h("button", { class: "sw ctrl" + (bt.on ? " on" : ""), role: "switch", "aria-label": "Bluetooth", "aria-checked": bt.on });
+    bsw.addEventListener("click", () => netAction("bluetooth", !bt.on));
+    const bkids = [h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Bluetooth"),
+      h("div", { class: "desc" }, !bt.on ? "Off" : live.length ? `Connected: ${live.map((p) => p.name).join(", ")}` : bt.phones.length ? "On, no phone connected" : "On, no phones added")), bsw)];
+    for (const p of bt.phones) {
+      const r = h("button", { class: "row tap" }, h("div", { class: "body" }, h("div", { class: "title" }, p.name),
+        h("div", { class: "desc", style: p.connected ? "color:var(--green)" : null }, p.connected ? "Connected" : p.last_seen ? `Not connected · last seen ${ago(new Date(p.last_seen * 1000).toISOString())}` : "Not connected")), h("span", { class: "chev", html: CHEV }));
+      r.addEventListener("click", () => confirmSheet(`Remove ${p.name}?`, "This phone can't connect to the C4 over Bluetooth until you add it again.", "Remove", () => netAction("bt_remove", p.id)));
+      bkids.push(r);
+    }
+    const add = h("button", { class: "row tap", disabled: !bt.on }, h("div", { class: "body" }, h("div", { class: "title", style: "color:var(--accent)" }, "Connect Phone")));
+    add.addEventListener("click", connectPhoneSheet); bkids.push(add);
+    btCard.replaceChildren(...bkids);
     wifiCard.replaceChildren(...kids);
   };
   netListeners.add(render); render();

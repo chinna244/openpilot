@@ -451,11 +451,67 @@ class TestSettingsWeb(OpenpilotTestCase):
     from openpilot.sunnypilot.sunnylink.athena.params_guard import remote_write_refusal
     for on in (False, True):
       assert sw.network_action({"op": "bluetooth", "value": on})[0]  # needs no C4 screen
-      assert self.params.get_bool("BluetoothAllowed") is on and sw.network_state(True)["bluetooth"] is on
+      assert self.params.get_bool("BluetoothAllowed") is on and sw.network_state(True)["bluetooth"]["on"] is on
     for bad in (0, 1, "false", None):
       assert not sw.network_action({"op": "bluetooth", "value": bad})[0]
     assert self.params.get_bool("BluetoothAllowed")
     assert remote_write_refusal(self.params, "BluetoothAllowed")  # still not for sunnylink
+
+  def test_bluetooth_connect_phone(self):
+    from openpilot.sunnypilot.system.ble import connect_phone as cp
+    def wait_for(f):
+      end = time.monotonic() + 3
+      while not f():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+    def act(op, v=None):
+      return sw.network_action({"op": op, "value": v})[0]
+
+    def req():
+      return self.params.get(cp.REQUEST_KEY)
+
+    def win(seq, **k):
+      window = {"seq": seq, "state": "open", "code": "12344321", "deadline": time.monotonic() + 60, "held": False}
+      self.params.put(cp.WINDOW_KEY, window | k, block=True)
+
+    self.params.put_bool("BluetoothAllowed", False, block=True)
+    assert not act("bt_connect") and req() is None
+    self.params.put_bool("BluetoothAllowed", True, block=True)
+    win(5)  # opened on the C4 screen: not shown, not taken over, not cancelled
+    assert not act("bt_connect") and sw.bluetooth_state()["window"] is None
+    assert act("bt_cancel") and req() is None
+    self.params.remove(cp.WINDOW_KEY)
+    assert act("bt_connect")
+    wait_for(lambda: req() and req()["action"] == "open")
+    seq = req()["seq"]
+    self.params.remove(cp.REQUEST_KEY)
+    win(seq)
+    w = sw.bluetooth_state()["window"]
+    assert w["code"] == "12344321" and 55 <= w["left"] <= 60 and w["check"] == ""
+    assert not act("bt_allow", "") and req() is None  # nobody waits yet
+    win(seq, held=True, prompt={"step": "allow", "check": "123 456"})
+    assert not act("bt_allow", "999 999") and req() is None  # another phone's code
+    assert act("bt_allow", "123 456")
+    wait_for(lambda: req() and req()["action"] == "allow")
+    self.params.remove(cp.REQUEST_KEY)
+    assert act("bt_cancel")
+    wait_for(lambda: req() and req()["action"] == "cancel")
+
+  def test_bluetooth_phones(self):
+    from openpilot.sunnypilot.system.ble import connect_phone as cp, grants
+    grants.save(self.params, [{"spki": k, "static": "s", "name": n, "added": 1, "last_seen": 2} for k, n in (("a", "Phone A"), ("b", "Phone B"))])
+    self.params.put(cp.STATUS_KEY, {"enabled": True, "connected": 1, "phones": 2, "connected_phones": ["b"]}, block=True)
+    self.params.put_bool("BluetoothAllowed", True, block=True)
+
+    def names():
+      return [(p["name"], p["connected"]) for p in sw.bluetooth_state()["phones"]]
+
+    assert names() == [("Phone A", False), ("Phone B", True)]
+    self.params.put_bool("BluetoothAllowed", False, block=True)
+    assert names() == [("Phone A", False), ("Phone B", False)]  # a status left from before it was turned off
+    assert not sw.network_action({"op": "bt_remove", "value": "zz"})[0]
+    assert sw.network_action({"op": "bt_remove", "value": "a"})[0] and [n for n, _ in names()] == ["Phone B"]
 
   def test_wifi_scan_list(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge

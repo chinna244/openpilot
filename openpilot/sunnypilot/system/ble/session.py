@@ -147,6 +147,9 @@ class Engine:
   def connected(self) -> int:
     return sum(1 for lk in self._links.values() if lk.phase == "session")
 
+  def connected_phones(self) -> list[str]:
+    return sorted({lk.grant for lk in self._links.values() if lk.phase == "session" and lk.grant})
+
   def has_links(self) -> bool:
     return bool(self._links)
 

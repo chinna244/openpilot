@@ -501,7 +501,8 @@ class Daemon:
     if request is not None and params.get(REQUEST_KEY) == request:
       params.remove(REQUEST_KEY)
 
-    status = {"enabled": enabled, "connected": self._engine.connected(), "phones": phones}
+    status = {"enabled": enabled, "connected": self._engine.connected(), "phones": phones,
+              "connected_phones": self._engine.connected_phones()}
     if status != self._status:
       params.put(STATUS_KEY, status)
       self._status = status
