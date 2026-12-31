@@ -524,6 +524,8 @@ class TestMadsLimitedCallSignature:
     # State-only tests do not cover widget overrides that depend on upstream drawing internals.
 
 LAYOUT_TARGETS = [
+  ("bluetooth", "BluetoothLayoutMici"),
+  ("bluetooth", "ConnectedPhonesMici"),
   ("cruise", "CruiseLayoutMici"),
   ("developer", "DeveloperLayoutMiciSP"),
   ("display", "DisplayLayoutMici"),
@@ -769,6 +771,26 @@ class TestLayoutsSurviveRender:
       assert home._speed_assist_icon.is_visible == assist_shown
     render(home)
 
+  @pytest.mark.parametrize("status, shown", [(None, False), ({"enabled": True, "connected": 0}, True), ({"enabled": True, "connected": 1}, True)])
+  def test_home_bluetooth_icon(self, params, status, shown):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
+
+    if status is not None:
+      params.put("SunnylinkLocalBluetoothStatus", status, block=True)
+    try:
+      home = MiciHomeLayoutSP()
+      render(home)
+      render(home)
+      assert home._bluetooth_icon.is_visible == shown
+    finally:
+      params.remove("SunnylinkLocalBluetoothStatus")
+
+  def test_bluetooth_follows_network_in_settings(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
+
+    labels = [getattr(w, "text", "") for w in SettingsLayoutSP()._scroller.items]
+    assert labels[labels.index("network") + 1] == "bluetooth"
+
   def test_home_long_press_does_nothing(self):
     # user 2026-11-18: an accidental hold on home switched Set Speed Assist off, the next one back on
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
@@ -827,8 +849,8 @@ class TestLayoutsSurviveRender:
 class TestRowDescriptions:
   """A long press opens a row's description; a row without one only shakes."""
 
-  # toggles, developer and software keep upstream's rows; trips rows are read-only stats
-  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("developer", "software", "toggles", "trips", "vehicle")])
+  # bluetooth, toggles, developer and software keep upstream's rows; trips rows are read-only stats
+  @pytest.mark.parametrize(("module", "cls"), [t for t in LAYOUT_TARGETS if t[0] not in ("bluetooth", "developer", "software", "toggles", "trips", "vehicle")])
   def test_every_setting_has_a_description(self, params, module, cls):
     import importlib
     from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigButton
@@ -1140,16 +1162,40 @@ class TestAlphaLongitudinalPanelMici:
   def test_settings_opens_the_sp_panels(self, params, monkeypatch):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.developer import DeveloperLayoutMiciSP
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
-    from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.driving import DrivingLayoutMiciSP
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.software import SoftwareLayoutSP
     from openpilot.system.ui.lib.application import gui_app
 
     buttons = {btn.text: btn for btn in SettingsLayoutSP()._scroller.items if hasattr(btn, "text")}
     pushed = []
     monkeypatch.setattr(gui_app, "push_widget", lambda w: pushed.append(w))
-    for label, cls in (("driving", DrivingLayoutMici), ("developer", DeveloperLayoutMiciSP), ("software", SoftwareLayoutSP)):
+    for label, cls in (("driving", DrivingLayoutMiciSP), ("developer", DeveloperLayoutMiciSP), ("software", SoftwareLayoutSP)):
       buttons[label]._click_callback()
       assert type(pushed[-1]) is cls
+
+  @pytest.mark.parametrize("has_long", [True, False])
+  def test_driving_personality_is_in_cruise(self, params, monkeypatch, has_long):
+    from opendbc.car.structs import car
+    from openpilot.cereal import custom
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.cruise import CruiseLayoutMici
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.driving import DrivingLayoutMiciSP
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    driving = DrivingLayoutMiciSP()
+    driving.show_event()   # upstream still refreshes its own toggle
+    assert driving._personality_toggle not in driving._scroller.items
+    assert driving._initial_cruise_speed in driving._scroller.items
+
+    monkeypatch.setattr(ui_state, "CP", car.CarParams.new_message(openpilotLongitudinalControl=has_long))
+    monkeypatch.setattr(ui_state, "CP_SP", custom.CarParamsSP.new_message())
+    monkeypatch.setattr(ui_state, "has_longitudinal_control", has_long)
+    cruise = CruiseLayoutMici()
+    assert cruise._scroller.items.index(cruise._personality) == len(cruise._alpha_long.items)
+    assert cruise._personality.is_visible == has_long
+    for value, label in enumerate(("aggressive", "standard", "relaxed")):   # as the wheel's distance button writes it
+      params.put("LongitudinalPersonality", value, block=True)
+      render(cruise)
+      assert cruise._personality.value == label
 
   @pytest.mark.parametrize(("alpha", "has_long", "alpha_visible", "assist_visible"), [
     (True, False, True, True),  # alpha off: assist locked

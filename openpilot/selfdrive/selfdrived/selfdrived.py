@@ -162,7 +162,12 @@ class SelfdriveD:
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     # speed_limit_vision and stop_lined are optional: its crash must not disengage (the resolver falls back to car and map)
-    self.ignored_processes = {'mapd', 'speed_limit_vision', 'stop_lined', 'storage_log', *ModelEventsSP.OPTIONAL_PROCESSES}
+    self.ignored_processes = {'mapd', 'speed_limit_vision', 'stop_lined', 'storage_log', 'bluetooth_manager', *ModelEventsSP.OPTIONAL_PROCESSES}
+    # some comma three with NVMe experience NVMe dropouts mid-drive that
+    # cause loggerd to crash on write, so ignore it only on that platform
+    nvme_expected = os.path.exists('/dev/nvme0n1') or (not os.path.isfile("/persist/comma/living-in-the-moment"))
+    if HARDWARE.get_device_type() == 'tici' and nvme_expected:
+      self.ignored_processes.add('loggerd')
     self.model_events = ModelEventsSP()
 
     # Determine startup event
@@ -634,6 +639,7 @@ class SelfdriveD:
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+    self.selfdrived_zp.end_covered_alert(self.AM)
 
   def publish_selfdriveState(self, CS):
     # selfdriveState

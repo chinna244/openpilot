@@ -33,7 +33,7 @@ from openpilot.sunnypilot.system.hardware.step_timer import StepTimer
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
-from openpilot.common.version import terms_version, training_version, get_build_metadata, terms_version_sp, training_version_sp
+from openpilot.common.version import terms_version, training_version, terms_version_sp, training_version_sp
 
 ThermalStatus = log.DeviceState.ThermalStatus
 NetworkType = log.DeviceState.NetworkType
@@ -266,11 +266,8 @@ def hardware_thread(end_event, hw_queue) -> None:
   chestnut_status = ChestnutStatus()
   branch = get_short_branch()
 
-  build_metadata = get_build_metadata()
-  is_unsupported_combo = COMMA_HARDWARE and HARDWARE.get_device_type() == "tici" and build_metadata.channel_type != "tici"
-  startup_conditions["not_tici"] = not is_unsupported_combo
-  onroad_conditions["not_tici"] = not is_unsupported_combo
-  set_offroad_alert_if_changed("Offroad_TiciSupport", is_unsupported_combo, extra_text=build_metadata.channel)
+  if COMMA_HARDWARE and HARDWARE.get_device_type() == "tici" and not os.path.isfile("/persist/comma/living-in-the-moment"):
+    set_offroad_alert_if_changed("Offroad_StorageMissing", not os.path.ismount("/data/media"))
 
   steps = StepTimer()
   while not end_event.is_set():
@@ -325,8 +322,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     msg.deviceState.freeSpacePercent = get_available_percent(default=100.0)
     steps.mark("free space")
     msg.deviceState.memoryUsagePercent = int(round(memory_usage))
-    msg.deviceState.gpuUsagePercent = int(round(HARDWARE.get_gpu_usage_percent()))
-    steps.mark("gpu")
     online_cpu_usage = [int(round(n)) for n in cpu_usage]
     offline_cpu_usage = [0., ] * (len(msg.deviceState.cpuTempC) - len(online_cpu_usage))
     msg.deviceState.cpuUsagePercent = online_cpu_usage + offline_cpu_usage
@@ -519,7 +514,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     steps.mark("send")
 
     statlog.gauge("free_space_percent", msg.deviceState.freeSpacePercent)
-    statlog.gauge("gpu_usage_percent", msg.deviceState.gpuUsagePercent)
     statlog.gauge("memory_usage_percent", msg.deviceState.memoryUsagePercent)
     for i, usage in enumerate(msg.deviceState.cpuUsagePercent):
       statlog.gauge(f"cpu{i}_usage_percent", usage)

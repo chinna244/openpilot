@@ -106,6 +106,11 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       for k in ("IsEngaged", "IsOffroad", "AlphaLongitudinalEnabled", "OnroadCycleRequested"):
         p.remove(k)
 
+  def test_onroad_cycle_params_come_from_the_settings_schema(self):
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import onroad_cycle_params
+    assert {"AlphaLongitudinalEnabled", "MazdaStockCruise", "ToyotaEnhancedBsm"} <= onroad_cycle_params()
+    assert "IsMetric" not in onroad_cycle_params()
+
   def test_saveParams_blocked_eps_flash_and_test_modes(self):
     on = base64.b64encode(b"1").decode()
     keys = ("EpsFlashCommand", "EpsFlashListen", "EpsFlashLock", "EpsFlashPage", "EpsFlashSession", "EpsFlashStatus",
@@ -214,6 +219,28 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
            mock.patch.object(jetlink_adapter, 'status', return_value=jetlink):
         schema = json.loads(gzip.decompress(base64.b64decode(sunnylinkd.getParamsMetadata())))
       assert schema["default_big_model"] == expected
+
+  def test_saveParams_refuses_local_and_bluetooth_params(self):
+    sunnylinkd.saveParams({
+      "SunnylinkLocalBleGrants": "e30=",
+      "SunnylinkLocalConnectPhoneRequest": "e30=",
+      "AthenadUploadQueue": "W10=",
+      "BluetoothAllowed": "MQ==",
+      "BluetoothEnabled": "MQ==",
+      "SpeedLimitOffset": "5",
+    })
+
+    assert [p[0] for p in self.saved_params] == ["SpeedLimitOffset"]
+
+  def test_local_params_are_hidden(self, mocker):
+    params = mocker.patch.object(sunnylinkd, "Params").return_value
+    params.all_keys.return_value = [b"SunnylinkEnabled", b"SunnylinkLocalBleGrants", b"SunnylinkLocalConnectPhoneWindow"]
+    mocker.patch.object(sunnylinkd, "get_param_as_byte", return_value=b"1")
+
+    assert sunnylinkd.getParamsAllKeys() == ["SunnylinkEnabled"]
+    response = sunnylinkd.getParams(["SunnylinkEnabled", "SunnylinkLocalBleGrants", "SunnylinkLocalConnectPhoneWindow"])
+    assert set(response) == {"SunnylinkEnabled", "params"}
+    assert "SunnylinkLocal" not in response["params"]
 
   def test_toggleLogUpload_survives_session_process(self):
     sunnylinkd.DISALLOW_LOG_UPLOAD.clear()

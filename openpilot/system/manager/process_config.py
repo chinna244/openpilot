@@ -108,6 +108,15 @@ def is_stock_model(started, params, CP: car.CarParams) -> bool:
 def mapd_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return bool(os.path.exists(Paths.mapd_root()))
 
+def bluetooth_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
+  if not params.get_bool("BluetoothAllowed"):
+    # once more after Bluetooth is turned off, to release the adapter it keeps attached between uses
+    return params.get_bool("BluetoothEnabled")
+  # bluetooth_manager moves on in this order, writing the next one before it clears the last: read them in the same order
+  return (params.get("SunnylinkLocalConnectPhoneRequest") is not None or
+          (params.get("SunnylinkLocalConnectPhoneWindow") or {}).get("state", "closed") != "closed" or
+          bool(params.get("SunnylinkLocalBleGrants")))
+
 def konik_connect_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("KonikUploadsEnabled") and valid_id(params.get("KonikDongleId"))
 
@@ -215,6 +224,8 @@ procs += [
   PythonProcess("stop_lined", "openpilot.sunnypilot.selfdrive.controls.lib.vision_force_stop.stop_lined", stop_lined),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
+
+  PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
 ]
 procs = extend_procs(procs)
 

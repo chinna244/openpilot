@@ -460,5 +460,5 @@ def test_summary_for_sunnylink_never_has_the_login_url():
 
 
 def test_sunnylink_cannot_write_tailscale_params():
-  from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import BLOCKED_PARAMS
+  from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS
   assert {"TailscaleEnabled", "TailscaleLogout", "TailscaleState", "TailscaleSummary"} <= BLOCKED_PARAMS

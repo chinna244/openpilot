@@ -26,6 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import openpilot.cereal.messaging as messaging
@@ -298,6 +299,15 @@ def read_value(key: str):
   return v
 
 
+def gpu_usage_percent() -> int:
+  """hardwared's reading until upstream dropped it (2026-12-30); 0 where the GPU driver doesn't give one"""
+  try:
+    used, total = Path("/sys/class/kgsl/kgsl-3d0/gpubusy").read_text().split()
+    return round(100 * int(used) / int(total))
+  except (OSError, ValueError, ZeroDivisionError):
+    return 0
+
+
 # ---------- server state ----------
 
 class App:
@@ -321,7 +331,7 @@ class App:
     """Live health for the app header: from deviceState (hardwared) and pandaStates (car battery voltage)."""
     cpu = list(ds.cpuUsagePercent)
     volt = next((p.voltage for p in pandas if p.voltage > 0), 0) if len(pandas) else 0
-    return {"t": ds_t, "cpu": round(sum(cpu) / len(cpu)) if cpu else None, "gpu": ds.gpuUsagePercent, "mem": ds.memoryUsagePercent,
+    return {"t": ds_t, "cpu": round(sum(cpu) / len(cpu)) if cpu else None, "gpu": gpu_usage_percent(), "mem": ds.memoryUsagePercent,
             "storage_free": round(ds.freeSpacePercent), "temp": round(ds.maxTempC), "fan": ds.fanSpeedPercentDesired,
             # the comma four has no INA231, so powerDrawW is always 0 there: use the SOM's battery-side draw
             "power_w": round(ds.powerDrawW or ds.somPowerDrawW, 2), "thermal": str(ds.thermalStatus), "voltage": round(volt / 1000, 1) if volt else None,
@@ -390,9 +400,10 @@ class App:
     return self._ctl_engaged
 
   def metadata(self) -> dict:
-    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import getParamsMetadata, ONROAD_CYCLE_PARAMS
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import onroad_cycle_params
+    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import getParamsMetadata
     meta = json.loads(gzip.decompress(base64.b64decode(getParamsMetadata())))
-    tighten(meta, PHONE_NOT_ENGAGED | ONROAD_CYCLE_PARAMS)
+    tighten(meta, PHONE_NOT_ENGAGED | onroad_cycle_params())
     with self._lock:
       self._schema = meta
       self._index = index_items(meta)
@@ -426,7 +437,8 @@ class App:
             "note": PUSH.notes.newest() if PUSH else None}
 
   def set_value(self, key: str, value, source: str = "phone") -> tuple[bool, str]:
-    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams, BLOCKED_PARAMS, ONROAD_CYCLE_PARAMS
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS, onroad_cycle_params
+    from openpilot.sunnypilot.sunnylink.athena.sunnylinkd import saveParams
     from openpilot.sunnypilot.sunnylink.utils import save_param_from_base64_encoded_string
     caps = self.caps()
     entry = self._index.get(key)
@@ -446,7 +458,7 @@ class App:
       busy = "Disengage first" if not ctx["values"].get("IsOffroad") else "Turn the car off first"
       if not all(rules_ok(g, ctx) for g in entry["gates"]):
         return False, busy if engaged else "Not available right now"
-      if (key in ONROAD_CYCLE_PARAMS or key in PHONE_NOT_ENGAGED) and engaged:
+      if (key in onroad_cycle_params() or key in PHONE_NOT_ENGAGED) and engaged:
         return False, busy
       ok, norm = validate_value(entry["item"], value, ctx)
       if not ok:

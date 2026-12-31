@@ -21,6 +21,7 @@ from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import DEFINI
 
 # param -> why the app has no row for it
 C4_ONLY: dict[str, str] = {
+  "BluetoothAllowed": "a phone is paired and Bluetooth switched on the device only (params_guard BLOCKED_PARAMS)",
   "JetlinkLink": "the link mode turns ADB off and switches only parked; the app's Jetlink page shows the Jetson instead",
   "SettingsWebHotspotAuto": "on the app's own Network page (settings_web hotspot API), not the settings list",
 }
