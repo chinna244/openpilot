@@ -491,6 +491,7 @@ HISTORY: SettingsHistory | None = None
 HISTORY_EXTRA = {
   "SettingsWebHotspotAuto": ("Auto hotspot", None),  # AutoHotspot reads it every 2 s
   "SettingsWebHotspotOn": ("Hotspot (last switch by hand)", "the Network page"),
+  "BluetoothAllowed": ("Bluetooth", None),
   "KonikUploadsEnabled": ("Konik backups", None),
   "DisablePowerDown": ("Never power down", None),
   "SunnylinkEnabled": ("sunnylink", "the C4 screen"),
@@ -1215,6 +1216,7 @@ def network_state(today_only: bool = False) -> dict:
     "wifi": {"connected": bool(ssid), "ssid": ssid, "tx": wtx, "rx": wrx},
     "hotspot": {"on": hotspot, "clients": _hotspot_clients(("ap0",) if not hotspot_on_wlan else ("wlan0",)) if hotspot else 0,
                 "auto": params.get_bool("SettingsWebHotspotAuto")},
+    "bluetooth": params.get_bool("BluetoothAllowed"),
     "usage": _usage_days(USAGE, today_only),
     "wifi_usage": _usage_days(WIFI_USAGE, today_only),
     "tether": params.get("SettingsWebNetStatus"),  # published by the C4 UI's WifiManager (phone_bridge)
@@ -1243,6 +1245,11 @@ def network_action(body: dict) -> tuple[bool, str]:
       HISTORY.mark(["SettingsWebHotspotAuto"], "phone")
     params.put_bool("SettingsWebHotspotAuto", v, block=True)
     return True, "Hotspot turns on by itself while driving" if v else "Hotspot stays as you set it"
+  if op == "bluetooth" and isinstance(v, bool):  # what the C4's own Bluetooth switch writes; the manager starts or stops it
+    if HISTORY:
+      HISTORY.mark(["BluetoothAllowed"], "phone")
+    params.put_bool("BluetoothAllowed", v, block=True)
+    return True, f"Bluetooth turned {'on' if v else 'off'}"
   ok = ((op == "tethering" and isinstance(v, bool)) or (op == "band" and v in ("bg", "a"))
         or (op == "password" and isinstance(v, str) and 8 <= len(v) <= 63 and v.isascii() and v.isprintable())
         or (op == "metered" and v in (0, 1, 2) and not isinstance(v, bool)) or (op == "scan" and v is None))

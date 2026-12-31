@@ -937,6 +937,7 @@ function searchView() {
     ["Auto hotspot", "Network", "auto hotspot automatic tethering driving jetson", () => { networkView(); jumpTo("Auto hotspot"); }],
     ["Hotspot band", "Network", "hotspot band 2.4 5 ghz wifi wi fi", () => { networkView(); jumpTo("Hotspot band"); }],
     ["Hotspot password", "Network", "hotspot password key wifi wi fi", () => { networkView(); jumpTo("Hotspot password"); }],
+    ["Bluetooth", "Network", "bluetooth phone sunnylink pair connect", () => { networkView(); jumpTo("Bluetooth"); }],
     ["SIM data usage", "Network", "sim cellular data usage lte mobile", networkView],
     ["Cellular", "Network", "sim cellular lte signal operator modem carrier mobile", () => { networkView(); jumpTo("Signal"); }],
     ["Konik", "Cloud drives", "cloud drives upload backup pair login video", () => cloudView("konik")],
@@ -1065,7 +1066,7 @@ function softwareView(panel) {
     const rs = swRestarting();
     if (rs) { hero.replaceChildren(h("div", { class: "spinner" }), h("div", { class: "htitle" }, rs.label), h("div", { class: "hsub" }, "Your C4 is restarting…"),
       h("div", { class: "hmeta" }, "Takes a few minutes. This page comes back by itself. Don't drive until it's back.")); return; }
-    const icon = h("div", { class: "appicon", html: ICONS.steering });
+    const icon = h("div", { class: "appicon", html: ICONS.software });
     const nd = desc4(x.UpdaterNewDescription), cd = desc4(x.UpdaterCurrentDescription);
     const off = !!x.IsOffroad;
     const kids = [];
@@ -1517,7 +1518,7 @@ function networkView() {
   // Cellular Metered / Roaming switches from the schema
   const fns = [];
   for (const p of schema.panels) for (const sec of p.sections || []) if (sec.id === "network") { const b = sectionBlock({ ...sec, title: "Cellular Settings" }, [], p.label, false); v.append(b.el); fns.push(...b.fns); }
-  const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi & Hotspot"), wifiCard);
+  const wifiCard = h("div", { class: "card" }); v.append(h("div", { class: "group-title" }, "Wi-Fi, Hotspot & Bluetooth"), wifiCard);
   v.append(h("div", { class: "group-desc" }, "SIM counts everything over the C4's cellular link, including phones on its hotspot. Wi-Fi counts the C4's own Wi-Fi traffic (not while it is the hotspot), counted from this update on. Totals are kept on the C4."));
   let picked = null, lastSig = "";
   // usage range (7D / 30D / 12M / Custom): controls built once so the 3 s refresh never closes the date picker
@@ -1626,6 +1627,9 @@ function networkView() {
         kids.push(h("div", { class: "row vertical" }, h("div", { class: "body" }, h("div", { class: "title" }, `Usage on ${x.wifi.ssid}`), h("div", { class: "desc" }, "Metered Wi-Fi skips big uploads, like cellular")), ms));
       }
     } else kids.push(row("Hotspot", x.hotspot.on ? `On · ${x.hotspot.clients} connected` : "Off"));
+    const bsw = h("button", { class: "sw ctrl" + (x.bluetooth ? " on" : ""), role: "switch", "aria-label": "Bluetooth", "aria-checked": !!x.bluetooth });
+    bsw.addEventListener("click", () => netAction("bluetooth", !x.bluetooth));
+    kids.push(h("div", { class: "row" }, h("div", { class: "body" }, h("div", { class: "title" }, "Bluetooth"), h("div", { class: "desc" }, "For phones with the sunnylink app. Connect a phone on the C4 screen: Settings, Bluetooth.")), bsw));
     wifiCard.replaceChildren(...kids);
   };
   netListeners.add(render); render();

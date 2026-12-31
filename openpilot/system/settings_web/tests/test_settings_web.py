@@ -447,6 +447,16 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert calls[0][0] == "f" and calls[1] == ("t", True)  # forwarding set before the hotspot starts
     assert phone_bridge.apply_request(wm, {"op": "metered", "value": 1}) and calls[-1] == ("m", 1)
 
+  def test_bluetooth_switch(self):
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import remote_write_refusal
+    for on in (False, True):
+      assert sw.network_action({"op": "bluetooth", "value": on})[0]  # needs no C4 screen
+      assert self.params.get_bool("BluetoothAllowed") is on and sw.network_state(True)["bluetooth"] is on
+    for bad in (0, 1, "false", None):
+      assert not sw.network_action({"op": "bluetooth", "value": bad})[0]
+    assert self.params.get_bool("BluetoothAllowed")
+    assert remote_write_refusal(self.params, "BluetoothAllowed")  # still not for sunnylink
+
   def test_wifi_scan_list(self):
     from openpilot.selfdrive.ui.mici.layouts.settings.network import phone_bridge
     from openpilot.system.ui.lib.wifi_manager import Network, SecurityType
