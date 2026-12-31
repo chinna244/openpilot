@@ -149,7 +149,7 @@ class ControlsLateralZP:
         self.guided_turn.reset()
       return new_desired_curvature
     if self.guided_turn is not None:
-      new_desired_curvature = self.guided_turn.update(sm['carState'], sm['modelV2'], lat_active, self.curvature, new_desired_curvature)
+      new_desired_curvature = self.guided_turn.update(sm['carState'], sm['modelV2'], lat_active and sm.alive['modelV2'], self.curvature, new_desired_curvature)
     jerk_factor = self.lane_change_smoothing.update(sm['carState'], sm['modelV2'], lat_active, new_desired_curvature, prev_desired_curvature)
     if self.guided_turn is not None:
       # a turn that began in lane change mode: the driver turning the wheel toward the signal ends the slowdown
