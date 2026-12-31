@@ -6,14 +6,18 @@ See the LICENSE.md file in the root directory for more details.
 """
 from openpilot.cereal import custom, log
 from opendbc.car import structs
+from opendbc.car.mazda.eps_model import UNITS_TO_COUNTS
+from opendbc.car.mazda.values import CarControllerParams
 from opendbc.sunnypilot.car.stock_ecu import OWNED
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import update_manual_button_timers
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeMode, read_road_edge_mode
 
 ButtonType = structs.CarState.ButtonEvent.Type
 EventName = log.OnroadEvent.EventName
 EventNameZP = custom.OnroadEventZP.EventName
+AngleEpsCause = custom.CarStateZP.AngleEps.Cause
 StockEcuState = custom.CarStateZP.StockEcuState
 
 # selfdrived runs at 100 Hz
@@ -26,6 +30,12 @@ STOCK_GAP_PERSONALITY = (0, 1, 1, 2)
 # Alerts raised for a moment that end once another alert covers them. AlertManager keeps such an alert for its whole
 # duration and shows it again after, chime included: "Big Model Active" chimed twice on 10 of 35 starts (12-30)
 SHOWN_ONCE = frozenset({"bigModelReady/permanent", "speedLimitActive/warning", "speedLimitChanged/warning"})
+
+# steer_at_limit, for the angle EPS's "turn exceeds limit" alert
+AT_LIMIT_SHARE = 0.97  # of the ceiling the EPS applies at this speed, as 0x241 reports it
+AT_LIMIT_FRAMES = round(0.1 / DT_CTRL)
+AT_LIMIT_BEHIND = 2.5  # deg the wheel is short of the request, as STEER_ANGLE_SATURATION_THRESHOLD
+AT_LIMIT_MIN_SPEED = 4.  # m/s
 
 
 class SelfdrivedZP:
@@ -63,6 +73,7 @@ class SelfdrivedZP:
     self.stock_gap = False
     self.gap_bars_prev = 0
     self.alert_shown = ""
+    self.at_limit_frames = 0
 
   def end_covered_alert(self, AM) -> None:
     """Run just after AlertManager.process_alerts."""
@@ -70,6 +81,23 @@ class SelfdrivedZP:
     if self.alert_shown in SHOWN_ONCE and shown != self.alert_shown:
       AM.alerts[self.alert_shown].end_frame = -1
     self.alert_shown = shown
+
+  def steer_at_limit(self, CS, sm, saturated: bool) -> bool:
+    """For the steerSaturated alert, run every frame. LatControlAngle's saturated means the wheel is behind the request,
+    which it also is while the EPS is still building torque. An angle EPS that tells its ceiling (angleEps.appliedLimit,
+    it falls with speed) is at its limit when its torque is. Any other car, or a ceiling not known: saturated as it is."""
+    eps = sm['carStateSP'].zoompilot.angleEps
+    if self.CP.steerControlType != structs.CarParams.SteerControlType.angle or eps.appliedLimit == 0:
+      self.at_limit_frames = 0
+      return saturated
+    CC = sm['carControl']
+    torque = abs(sm['carOutput'].actuatorsOutput.torque) * CarControllerParams.STEER_MAX / UNITS_TO_COUNTS
+    request = CC.actuators.steeringAngleDeg
+    behind = request - CS.steeringAngleDeg if request > 0 else CS.steeringAngleDeg - request
+    at_limit = CC.latActive and eps.cause == AngleEpsCause.none and CS.vEgo >= AT_LIMIT_MIN_SPEED and \
+      behind > AT_LIMIT_BEHIND and torque >= AT_LIMIT_SHARE * eps.appliedLimit
+    self.at_limit_frames = self.at_limit_frames + 1 if at_limit else 0
+    return self.at_limit_frames > AT_LIMIT_FRAMES
 
   @staticmethod
   def drop_events_after_key_off(CS_SP, events, events_sp) -> None:

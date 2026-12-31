@@ -899,6 +899,7 @@ struct CarStateZP @0xc879af11c43cb400 {
     flagPagesHandsOff @35 :UInt32;
     # The ceiling (u, the EPS table's unit) and slew (0x241 counts/s) a V6 image applies at the SPEED page's speed, from its
     # CAL_ID's D03 rows and RAISED (angle_v6.applied_limit, applied_slew); 0 while unknown (no SPEED page, not a V6 image).
+    # appliedLimit is stock's while the driver has overruled the EPS (HAND_LIMIT); the torque bar and steerSaturated read it.
     appliedLimit @36 :UInt16;
     appliedSlew @37 :UInt16;
     # The EPS's speed (SPEED page SPD_USED) minus carState vEgoRaw, km/h, at the latest SPEED page, and the largest |value| this

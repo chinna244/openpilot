@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.mazda.values import CAR, MazdaFlags
+from opendbc.car.mazda.eps_model import UNITS_TO_COUNTS
+from opendbc.car.mazda.values import CAR, CarControllerParams, MazdaFlags
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -28,12 +29,13 @@ def _rail(v_ego):
   return float(np.interp(v_ego, *get_steer_rail_schedule(MAZDA)))
 
 
-def _utilization(monkeypatch, CP, torque, v_ego, lateral_state='torqueState'):
+def _utilization(monkeypatch, CP, torque, v_ego, lateral_state='torqueState', limit=0):
   monkeypatch.setattr(ui_state, '_steer_rail_schedule', get_steer_rail_schedule(CP))
   monkeypatch.setattr(ui_state, 'sm', {
     'controlsState': SimpleNamespace(lateralControlState=SimpleNamespace(which=lambda: lateral_state)),
     'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(torque=torque)),
     'carState': SimpleNamespace(vEgo=v_ego),
+    'carStateSP': SimpleNamespace(zoompilot=SimpleNamespace(angleEps=SimpleNamespace(appliedLimit=limit))),
   })
   ui_state._update_torque_utilization()
   return ui_state.torque_utilization
@@ -67,6 +69,13 @@ class TestTorqueUtilization:
     for _ in range(200):
       bar._update_state()
     assert bar._torque_filter.x == pytest.approx(-share, abs=1e-3)
+
+  @pytest.mark.parametrize("v_ego, limit", [(6.0, 2208), (10.0, 1795), (25.0, 961)])
+  @pytest.mark.parametrize("share", [1.0, 0.7, -0.5])
+  def test_angle_eps_with_a_raised_ceiling(self, monkeypatch, v_ego, limit, share):
+    """The share of what the EPS applies now, not of the stock ceiling: the bar was full at 0.7 of it."""
+    torque = share * limit * UNITS_TO_COUNTS / CarControllerParams.STEER_MAX
+    assert _utilization(monkeypatch, MAZDA_ANGLE, torque, v_ego, 'angleState', limit) == pytest.approx(share, abs=1e-3)
 
   def test_angle_car_without_rail_keeps_the_lateral_accel_estimate(self, monkeypatch):
     # upstream's angle cars report no torque: the bar stays on its lateral accel estimate (here latActive off: 0)

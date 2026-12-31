@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 
+from opendbc.car.mazda.eps_model import UNITS_TO_COUNTS
+from opendbc.car.mazda.values import CarControllerParams
 from opendbc.sunnypilot.car.lateral_tune import get_steer_rail_schedule
 from opendbc.sunnypilot.car.interfaces import long_offer
 from opendbc.sunnypilot.car.mazda.long_mode import STOCK_CRUISE_PARAM, LongOffer
@@ -192,6 +194,9 @@ class UIStateZP:
     torque = self.sm['carOutput'].actuatorsOutput.torque
     if self._steer_rail_schedule is not None:
       rail = float(np.interp(self.sm['carState'].vEgo, self._steer_rail_schedule[0], self._steer_rail_schedule[1]))
+      # the schedule is the stock EPS's ceiling; an angle EPS with a raised one tells what it applies at this speed
+      if limit := self.sm['carStateSP'].zoompilot.angleEps.appliedLimit:
+        rail = limit * UNITS_TO_COUNTS / CarControllerParams.STEER_MAX
       torque = min(1.0, max(-1.0, torque / rail))
     self.torque_utilization = torque
 
