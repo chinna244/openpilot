@@ -148,6 +148,11 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
+    # worked out once per message, not at 100 Hz. by the frame it came in: update_events returns early while initializing
+    self.not_running: set[str] = set()
+    self.not_running_frame = -1
+    self.radar_fault = False
+    self.radar_fault_frame = -1
     self.personality = self._personality_param = get_sanitize_int_param(
       "LongitudinalPersonality",
       min(log.LongitudinalPersonality.schema.enumerants.values()),
@@ -442,7 +447,10 @@ class SelfdriveD:
     if self.big_model_active and big_failed:
       self.events.add(EventName.bigModelFailed)
 
-    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
+    if self.not_running_frame != self.sm.recv_frame['managerState']:
+      self.not_running_frame = self.sm.recv_frame['managerState']
+      self.not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
+    not_running = self.not_running
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
@@ -458,6 +466,9 @@ class SelfdriveD:
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
     if self.CP.openpilotLongitudinalControl:
+      if self.radar_fault_frame != self.sm.recv_frame['radarState']:
+        self.radar_fault_frame = self.sm.recv_frame['radarState']
+        self.radar_fault = any(self.sm['radarState'].radarErrors.to_dict().values())
       if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
       elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
@@ -467,7 +478,7 @@ class SelfdriveD:
             self.events_sp.zp.add(EventNameZP.radarLostCameraOnly)
         elif not self.radar_race_fallback:
           self.events.add(EventName.radarTempUnavailable)
-      elif any(self.sm['radarState'].radarErrors.to_dict().values()):
+      elif self.radar_fault:
         self.events.add(EventName.radarFault)
     if CS.canTimeout:
       self.events.add(EventName.canBusMissing)

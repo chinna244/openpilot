@@ -202,6 +202,10 @@ class SubMaster:
     self.ignore_alive = [] if ignore_alive is None else ignore_alive
     self.ignore_valid = [] if ignore_valid is None else ignore_valid
 
+    # the services each check covers, worked out again only when an ignore list changes (selfdrived adds to its own)
+    self.checked_for: tuple | None = None
+    self.checked: dict[str, list[str]] = {}
+
     self.simulation = bool(int(os.getenv("SIMULATION", "0")))
 
     # if freq and poll aren't specified, assume the max to be conservative
@@ -259,14 +263,29 @@ class SubMaster:
       self.alive[s] = (cur_time - self.recv_time[s]) < (10. / SERVICE_LIST[s].frequency) or (self.seen[s] and self.simulation)
       self.freq_ok[s] = self.freq_tracker[s].valid or self.simulation
 
+  def _checked(self, check: str) -> list[str]:
+    checked_for = (tuple(self.services), tuple(self.ignore_alive), tuple(self.ignore_average_freq), tuple(self.ignore_valid))
+    if checked_for != self.checked_for:
+      self.checked = {'alive': [s for s in self.services if s not in self.ignore_alive],
+                      'freq_ok': [s for s in self.services if self._check_avg_freq(s)],
+                      'valid': [s for s in self.services if s not in self.ignore_valid]}
+      self.checked_for = checked_for  # last: another thread may be checking too
+    return self.checked[check]
+
   def all_alive(self, service_list: list[str] | None = None) -> bool:
-    return all(self.alive[s] for s in (service_list or self.services) if s not in self.ignore_alive)
+    if not service_list:
+      return all(self.alive[s] for s in self._checked('alive'))
+    return all(self.alive[s] for s in service_list if s not in self.ignore_alive)
 
   def all_freq_ok(self, service_list: list[str] | None = None) -> bool:
-    return all(self.freq_ok[s] for s in (service_list or self.services) if self._check_avg_freq(s))
+    if not service_list:
+      return all(self.freq_ok[s] for s in self._checked('freq_ok'))
+    return all(self.freq_ok[s] for s in service_list if self._check_avg_freq(s))
 
   def all_valid(self, service_list: list[str] | None = None) -> bool:
-    return all(self.valid[s] for s in (service_list or self.services) if s not in self.ignore_valid)
+    if not service_list:
+      return all(self.valid[s] for s in self._checked('valid'))
+    return all(self.valid[s] for s in service_list if s not in self.ignore_valid)
 
   def all_checks(self, service_list: list[str] | None = None) -> bool:
     return self.all_alive(service_list) and self.all_freq_ok(service_list) and self.all_valid(service_list)

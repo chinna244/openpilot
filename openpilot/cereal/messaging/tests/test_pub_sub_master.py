@@ -110,6 +110,37 @@ class TestSubMaster(OpenpilotTestCase):
     assert sm[sock].vEgo == n
 
 
+class TestSubMasterChecks(OpenpilotTestCase):
+  def test_checks_follow_the_ignore_lists(self):
+    """Every check against its own rule, service by service, while the lists and the states change."""
+    services = ["carState", "modelV2", "deviceState", "managerState", "userBookmark", "pandaStates"]  # one of them on demand
+    r = random.Random(0)
+    lists: list[list[str]] = [[], [], []]
+    sm = messaging.SubMaster(services, ignore_alive=lists[0], ignore_avg_freq=lists[1], ignore_valid=lists[2])
+    seen = set()
+    for _ in range(3000):
+      changed = r.choice(lists)
+      if r.random() < 0.3:
+        if changed and r.random() < 0.5:
+          changed.remove(r.choice(changed))
+        else:
+          changed.append(r.choice(services))
+      if changed and r.random() < 0.2:
+        changed[r.randrange(len(changed))] = r.choice(services)  # the same length
+      for state in (sm.alive, sm.freq_ok, sm.valid):
+        state.update({s: r.random() < 0.85 for s in services})
+
+      for given in (None, r.sample(services, 2)):
+        names = given or services
+        alive = all(sm.alive[s] or s in lists[0] for s in names)
+        freq_ok = all(sm.freq_ok[s] or SERVICE_LIST[s].frequency <= 0.99 or s in lists[0] or s in lists[1] for s in names)
+        valid = all(sm.valid[s] or s in lists[2] for s in names)
+        assert (sm.all_alive(given), sm.all_freq_ok(given), sm.all_valid(given)) == (alive, freq_ok, valid)
+        assert sm.all_checks(given) == (alive and freq_ok and valid)
+        seen.add((alive, freq_ok, valid))
+    assert len(seen) == 8
+
+
 class TestPubMaster(OpenpilotTestCase):
 
   def test_init(self):
