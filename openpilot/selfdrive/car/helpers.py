@@ -1,6 +1,5 @@
 import capnp
 import dataclasses
-import functools
 from typing import Any
 
 from openpilot.cereal import custom
@@ -60,19 +59,32 @@ CAR_CONTROL_SP_SUBSTRUCTS = {
 }
 
 
-@functools.cache
-def _field_names(cls) -> frozenset[str]:
-  return frozenset(f.name for f in dataclasses.fields(cls))
+_FIELD_KINDS: dict[type, tuple[tuple[str, str], ...]] = {}
 
 
-def _build(cls, s: dict):
+def _field_kinds(cls, schema) -> tuple[tuple[str, str], ...]:
   # only the dataclass's own fields: a capnp-only field (deprecated, or one opendbc does not
   # carry, like zoompilot.laneChangeSmoothing) would otherwise be an unexpected kwarg and crash card
-  names = _field_names(cls)
-  return cls(**{k: v for k, v in s.items() if k in names})
+  if cls not in _FIELD_KINDS:
+    _FIELD_KINDS[cls] = tuple((f.name, schema.fields[f.name].proto.slot.type.which()) for f in dataclasses.fields(cls) if f.name in schema.fields)
+  return _FIELD_KINDS[cls]
+
+
+def _build(cls, reader):
+  # read field by field: to_dict also converts every field the dataclass does not have, at 100 Hz
+  kwargs = {}
+  for name, kind in _field_kinds(cls, reader.schema):
+    if kind == 'enum':
+      kwargs[name] = str(getattr(reader, name))
+    elif kind == 'struct':
+      kwargs[name] = _build(CAR_CONTROL_SP_SUBSTRUCTS[name], getattr(reader, name)) if reader._has(name) else CAR_CONTROL_SP_SUBSTRUCTS[name]()
+    elif kind == 'list':
+      if reader._has(name):
+        kwargs[name] = [v.to_dict() for v in getattr(reader, name)]
+    else:
+      kwargs[name] = getattr(reader, name)
+  return cls(**kwargs)
 
 
 def convert_carControlSP(struct: capnp.lib.capnp._DynamicStructReader) -> structs.CarControlSP:
-  struct_dict = struct.to_dict()
-  substructs = {k: _build(cls, struct_dict.get(k, {})) for k, cls in CAR_CONTROL_SP_SUBSTRUCTS.items()}
-  return _build(structs.CarControlSP, {**struct_dict, **substructs})
+  return _build(structs.CarControlSP, struct)

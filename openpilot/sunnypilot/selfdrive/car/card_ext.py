@@ -4,6 +4,8 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import functools
+
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
 from opendbc.sunnypilot.car.stock_ecu import ENGAGES_NORMALLY, StockEcuState
@@ -21,6 +23,7 @@ FIRST_READ_FRAME = int(30 / DT_CTRL)
 ANGLE_EPS_CAUSES = set(custom.CarStateZP.AngleEps.Cause.schema.enumerants)
 
 
+@functools.lru_cache(typed=True)  # typed: an IntEnum member equals its int
 def angle_eps_cause_name(cause) -> str:
   """opendbc's angle.Cause (an IntEnum, SNAKE_CASE) as the schema's enumerant: mapped by name, so
   a cause added on the car side before the schema names it is logged as other, never as a
@@ -172,41 +175,42 @@ class CardExt:
     helper.reconcile_setpoint_with_dash(CS)
     # publish the arbiter's session (plannerd mirrors it; the ICBM servo freezes on a prompt)
     helper.cruise_arbiter.fill_msg(CS_SP)
+    zp = CS_SP.zoompilot  # once: each access builds another view of it
     # whether ICBM drives the set speed: card's call, read by every other process
-    CS_SP.zoompilot.icbmActivation = helper.icbm_latch.activation
+    zp.icbmActivation = helper.icbm_latch.activation
     # the driver's view of the stock ECU, for the engage-press alert (stockEcuNotReady)
-    CS_SP.zoompilot.stockEcu = str(self.stock_ecu_state)
+    zp.stockEcu = str(self.stock_ecu_state)
     # and whether that is the radar race waiting for its read, which has its own wording
-    CS_SP.zoompilot.raceRead = self.race_read.state
+    zp.raceRead = self.race_read.state
     # why the radar race was lost, on the brands whose carstate races (logged for zoomlink's fault snapshot)
-    CS_SP.zoompilot.raceLost = getattr(self.car_state, "race_lost_cause", "none")
+    zp.raceLost = getattr(self.car_state, "race_lost_cause", "none")
     # a second, opposite-direction distance button, on the brands whose carstate exposes one
-    CS_SP.zoompilot.distanceFarther = bool(getattr(self.car_state, "distance_more_button", 0))
+    zp.distanceFarther = bool(getattr(self.car_state, "distance_more_button", 0))
     # the stock cruise's own distance setting, on the brands where it still follows the wheel
-    CS_SP.zoompilot.stockGapBars = int(getattr(self.car_state, "gap_bars", 0))
+    zp.stockGapBars = int(getattr(self.car_state, "gap_bars", 0))
     # the EPS re-arming after the car's lane keep came back on, on the brands that track it
-    CS_SP.zoompilot.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
+    zp.lkasArming = bool(getattr(self.car_state, "lkas_arming", False))
     # the car's own key-off, on the brands whose carstate reads one
-    CS_SP.zoompilot.keyOff = bool(getattr(self.car_state, "key_off", False))
+    zp.keyOff = bool(getattr(self.car_state, "key_off", False))
     # an angle EPS's state, on the brands whose carstate has one
-    fill_angle_eps(CS_SP.zoompilot.angleEps, self.car_state, self.controller)
+    fill_angle_eps(zp.angleEps, self.car_state, self.controller)
     # the PCM's coast line, on the brands whose carstate models it (logged only)
-    fill_coast_model(CS_SP.zoompilot.coastModel, self.car_state)
+    fill_coast_model(zp.coastModel, self.car_state)
     # the camera's own TJA still on after openpilot's press-offs, on the brands that press it (Mazda)
-    CS_SP.zoompilot.cameraTjaStuck = bool(getattr(self.car_state, "camera_tja_stuck", False))
+    zp.cameraTjaStuck = bool(getattr(self.car_state, "camera_tja_stuck", False))
     # the stock ECU's own functions off or not yet back (Mazda: AEB), for the UI's marker and "AEB on"
-    CS_SP.zoompilot.stockEcuOff = bool(getattr(self.controller, "stock_ecu_off", False))
+    zp.stockEcuOff = bool(getattr(self.controller, "stock_ecu_off", False))
     # the driver's own setting has AEB off (Mazda: Smart Brake Support), for the same marker
-    CS_SP.zoompilot.aebSettingOff = bool(getattr(self.car_state, "aeb_setting_off", False))
+    zp.aebSettingOff = bool(getattr(self.car_state, "aeb_setting_off", False))
     # alpha long asked for and not yet taken over, for the "next stop" line
-    CS_SP.zoompilot.alphaLongRequested = bool(getattr(self.controller, "alpha_long_requested", False))
+    zp.alphaLongRequested = bool(getattr(self.controller, "alpha_long_requested", False))
     # fork: the stock ECU stand-in lost for the drive (Mazda's Smart CAN Filter), for the loss alert
-    CS_SP.zoompilot.stockEcuLost = bool(getattr(self.controller, "stock_ecu_lost", False))
+    zp.stockEcuLost = bool(getattr(self.controller, "stock_ecu_lost", False))
     # fork: the radar race's fallback on a radar fault (Mazda), for its alerts
-    CS_SP.zoompilot.radarFallback = getattr(self.controller, "radar_fallback_alert", "none")
+    zp.radarFallback = getattr(self.controller, "radar_fallback_alert", "none")
     # fork: the EPS let go of a rolling car openpilot steers (Mazda), for its alert
-    CS_SP.zoompilot.steerDropout = bool(getattr(self.car_state, "steer_dropout", False))
-    fill_camera_fault(CS_SP.zoompilot, self.car_state)
+    zp.steerDropout = bool(getattr(self.car_state, "steer_dropout", False))
+    fill_camera_fault(zp, self.car_state)
 
   @property
   def stock_ecu_state(self) -> StockEcuState:
