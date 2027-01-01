@@ -2688,7 +2688,7 @@ async function reportSheet(route, title) {
   const kids = [h("div", { class: "stitle" }, title || "Drive report")];
   noteOpened(`#/r/${route}`, true);
   if (r.error) { openSheet(h("div", {}, ...kids, h("div", { class: "empty" }, r.error), play)); $("#sheet").dataset.look = "1"; return; }
-  const t0 = r.start_wall || r.start; // the log's own clock; the folder time is up to a minute late
+  const t0 = r.start_wall || r.start; // the C4 sends its checked start; start_wall is the log's own clock
   const at = (t) => (t0 ? new Date((t0 + t) * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : `${Math.floor(t / 60)} min in`);
   const ring = reportRing(r); if (ring) kids.push(ring);
   kids.push(h("div", { class: "tiles", style: "margin-bottom:14px" },

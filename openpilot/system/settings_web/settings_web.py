@@ -539,15 +539,38 @@ def _ping_age(key: str) -> float | None:
   return max(0.0, (time.monotonic_ns() - ping) / 1e9)
 
 
+CLOCK_JUMP_S = 3600.0  # more than this between two minutes of a drive: the clock was set
+_drive_starts: dict[str, float] = {}  # every route on the C4 -> when it started
+
+
+def _drive_start(segs: list[tuple[int, float, bool]], report: dict | None) -> float:
+  """When the drive started, from its segments (number, time, being recorded) and the log's own clock.
+
+  A finished segment's time is the end of its minute, a recorded one's is its start. The C4 can start a drive with an old
+  clock until the time arrives: only segments after that count, and the log's clock only when it agrees with them.
+  The earliest of them, because a segment can run longer than a minute."""
+  report = report or {}
+  segs = sorted(segs, reverse=True)
+  seg, t, recording = segs[0]
+  for s in segs[1:]:
+    if t - s[1] > CLOCK_JUMP_S:
+      break
+    seg, t, recording = s
+  length = 0 if recording else min(60, report.get("duration_s") or 60) if len(segs) == 1 else 60
+  start, wall = t - seg * 60 - length, report.get("start_wall")
+  return wall if wall and abs(wall - start) <= CLOCK_JUMP_S else start
+
+
 def scan_drives(limit: int = 60) -> list[dict]:
   """Routes on the C4, newest first, with how much of each reached Konik and comma connect."""
-  global _drives_cache
+  global _drives_cache, _drive_starts
   if time.monotonic() - _drives_cache[0] < (DRIVES_TTL_S if params.get_bool("IsOffroad") else DRIVES_TTL_ONROAD_S):
     return _drives_cache[1]
   from openpilot.common.hardware.hw import Paths
   from openpilot.system.loggerd import konik_queue
   root = Paths.log_root()
   routes: dict[str, dict] = {}
+  segs: dict[str, list[tuple[int, float, bool]]] = {}
   try:
     folders = os.listdir(root)
   except OSError:
@@ -559,14 +582,18 @@ def scan_drives(limit: int = 60) -> list[dict]:
     path = os.path.join(root, folder)
     try:
       names = os.listdir(path)
-      st = os.stat(path)
+      made = os.stat(path).st_mtime
+      # the logs' time: the folder's changes again when a lock left by a power cut is removed
+      t = max((os.stat(os.path.join(path, n)).st_mtime for n in names if n.startswith(("rlog", "qlog")) and not n.endswith(".lock")), default=made)
     except OSError:
       continue
-    r = routes.setdefault(route, {"route": route, "start": st.st_mtime, "end": st.st_mtime, "segments": 0, "bytes": 0, "recording": False,
+    r = routes.setdefault(route, {"route": route, "start": t, "end": t, "segments": 0, "bytes": 0, "recording": False,
                                   "konik_done": 0, "konik_total": 0, "comma_qlog_done": 0, "comma_done": 0, "comma_total": 0})
     r["segments"] += 1
-    r["start"], r["end"] = min(r["start"], st.st_mtime), max(r["end"], st.st_mtime)
-    if any(n.endswith(".lock") for n in names):
+    r["end"] = max(r["end"], t)
+    locked = any(n.endswith(".lock") for n in names)
+    segs.setdefault(route, []).append((int(seg), made if locked else t, locked))
+    if locked:
       r["recording"] = True
     for n in names:
       fp = os.path.join(path, n)
@@ -584,9 +611,11 @@ def scan_drives(limit: int = 60) -> list[dict]:
           r["konik_done"] += konik_queue.marker(fp, konik_queue.UPLOAD_ATTR_NAME) == b"1"
       except OSError:
         continue
+  for route, r in routes.items():
+    r["report"] = drive_report.summary(route)
+    r["start"] = _drive_start(segs[route], r["report"])
+  _drive_starts = {route: r["start"] for route, r in routes.items()}
   out = sorted(routes.values(), key=lambda r: r["start"], reverse=True)[:limit]
-  for r in out:
-    r["report"] = drive_report.summary(r["route"])
   _drives_cache = (time.monotonic(), out)
   return out
 
@@ -760,6 +789,16 @@ def remote_timeline(svc: str, fullname: str) -> dict | None:
     return None
 
 
+def report_view(route: str) -> dict | None:
+  """The saved report without its route map (that has its own request), with the same start as the drive lists."""
+  rep = drive_report.full(route)
+  if not rep:
+    return None
+  scan_drives()
+  start = _drive_starts.get(route)
+  return {k: v for k, v in rep.items() if k != "path"} | ({"start": start, "start_wall": None} if start else {})
+
+
 def remote_drives(svc: str, every: bool = False) -> dict:
   """The newest 60 cloud drives, or every one with its ring (the Konik page)."""
   key = ("drives", svc, every)
@@ -778,6 +817,9 @@ def remote_drives(svc: str, every: bool = False) -> dict:
     return {"drives": out}
   try:
     drives = _cached(key, LIST_TTL_S, fetch)["drives"]
+    if svc == "konik":  # its end can be minutes early: the C4 knows better while it has the drive
+      ends = {d["route"]: d["end"] for d in scan_drives() if not d["recording"]}
+      drives = [{**d, "end": ends.get(d["fullname"].split("|")[-1], d["end"])} for d in drives]
     if every:
       rings = drive_report.rings()
       drives = [{**d, "ring": rings.get(d["fullname"].split("|")[-1])} for d in drives]
@@ -2804,8 +2846,7 @@ class Handler(BaseHTTPRequestHandler):
       if path == "/api/report":
         route = parse_qs(urlsplit(self.path).query).get("route", [""])[0]
         from openpilot.system.loggerd import konik_queue
-        rep = drive_report.full(route) if konik_queue.valid_route(route) else None
-        rep = {k: v for k, v in rep.items() if k != "path"} if rep else None  # the route map has its own request
+        rep = report_view(route) if konik_queue.valid_route(route) else None
         return self._json(HTTPStatus.OK, rep) if rep else self._json(HTTPStatus.NOT_FOUND, {"error": "No report for this drive yet"})
       if path == "/api/drivemap":
         q = parse_qs(urlsplit(self.path).query)

@@ -369,6 +369,8 @@ class TestSettingsWeb(OpenpilotTestCase):
     finally:
       del os.environ["LOG_ROOT"]
     assert d["route"] == "00000007--8d2a24e49b" and d["segments"] == 2 and d["bytes"] == 60
+    now = os.stat(os.path.join(root, "00000007--8d2a24e49b--0")).st_mtime
+    assert abs(now - d["start"] - 60) < 1 and abs(now - d["end"]) < 1  # a folder's time is the end of its minute
     assert (d["comma_qlog_done"], d["konik_done"], d["konik_total"]) == (1, 1, 6)
     assert sw.cloud_action({"action": "konik_backups", "enabled": True})[0] and self.params.get_bool("KonikUploadsEnabled")
     assert not sw.cloud_action({"action": "konik_backups", "enabled": "yes"})[0]
@@ -1014,6 +1016,68 @@ class TestSettingsWeb(OpenpilotTestCase):
     assert loc["lat"] == 42.97113 and loc["lng"] == -87.89397 and 0 <= loc["age"] < 60
     self.params.put("LastGPSPositionFused", json.dumps({"latitude": 0, "longitude": 0}), block=True)
     assert sw.device_location() is None
+
+  def test_drive_start(self, monkeypatch):
+    import os
+    import random
+    import tempfile
+    T, route, old = 1_798_766_700, "0000009e--27524817dd", 1_792_079_901  # old: the clock the C4 can start with
+
+    def scan(segs, report=None, lock=False, folder=None):  # segs: {number: when its logs were last written}; folder: another time for the last folder
+      root = tempfile.mkdtemp()
+      for seg, t in segs.items():
+        d, last = os.path.join(root, f"{route}--{seg}"), seg == max(segs)
+        os.makedirs(d)
+        for n in ("rlog.zst", "qlog.zst") + (("rlog.lock",) if lock and last else ()):
+          open(os.path.join(d, n), "w").close()
+          os.utime(os.path.join(d, n), (t, t))
+        made = folder if folder and last else t
+        os.utime(d, (made, made))
+      monkeypatch.setattr(sw.drive_report, "summary", lambda r: report)
+      monkeypatch.setattr(sw.drive_report, "full", lambda r: {**(report or {}), "start": 5.0, "path": [1]})
+      sw._drives_cache = (-1e9, [])
+      os.environ["LOG_ROOT"] = root
+      try:
+        (d,) = sw.scan_drives()
+        rep = sw.report_view(route)
+      finally:
+        del os.environ["LOG_ROOT"]
+        sw._drives_cache = (-1e9, [])
+      assert d["end"] == max(segs.values())
+      assert rep["start"] == d["start"] and rep["start_wall"] is None and "path" not in rep  # the report and the lists never differ
+      return d["start"] - T
+    full = {n: T + 60 * (n + 1) for n in range(12)}
+    assert scan(full) == 0
+    assert scan(full, {"start_wall": T - 1.5, "duration_s": 720}) == -1.5  # the log's own clock is exact
+    assert scan(full, {"start_wall": old, "duration_s": 720}) == 0  # it had not been set yet
+    assert scan({0: T + 40}, lock=True, folder=T) == 0 and scan({0: T + 60, 1: T + 90}, lock=True, folder=T + 60) == 0  # recording
+    assert scan({0: T + 18}, {"start_wall": old, "duration_s": 18}) == 0  # under a minute
+    assert scan({0: T + 18}, {"start_wall": T, "duration_s": 18}, folder=T + 36000) == 0  # power cut: the next boot removed the lock
+    assert scan(full, folder=T + 36000) == 0
+    rnd = random.Random(1)
+    for _ in range(150):  # any length, first minutes deleted, clock set late, power cut, log clock right or old
+      n = rnd.randint(2, 150)
+      gone, set_in = rnd.randrange(n - 1), rnd.randrange(n - 1)  # the clock is right from the end of segment set_in on
+      slow = rnd.choice((0, 0, 5))  # segments that run long
+      end = (60 + slow) * (n - 1) + rnd.uniform(1, 60)
+      segs = {i: (T if i >= set_in else old) + min((60 + slow) * (i + 1), end) for i in range(gone, n)}
+      wall = rnd.choice((old, T, None))
+      got = scan(segs, {"start_wall": wall, "duration_s": end}, folder=rnd.choice((None, T + 36000)))
+      late = 0 if wall == T else slow * (max(gone, set_in) + 1)  # without the log's clock: by what the missing minutes ran long
+      assert abs(got - late) < 1e-3, (n, gone, set_in, slow, wall, got)
+
+  def test_konik_end_from_the_c4(self, monkeypatch):
+    dongle, names = "0123456789abcdef", ["00000001--c56c36c84d", "00000002--c56c36c84d", "00000003--c56c36c84d"]
+    routes = [{"fullname": f"{dongle}|{n}", "start_time_utc_millis": 1000_000 * (i + 1), "end_time_utc_millis": 1000_000 * (i + 1) + 60_000}
+              for i, n in enumerate(names)]
+    monkeypatch.setattr(sw, "_api", lambda svc, path, user=False: {} if "stats" in path else routes)
+    local = [{"route": names[2], "end": 3300.0, "recording": True}, {"route": names[1], "end": 2780.0, "recording": False}]
+    monkeypatch.setattr(sw, "scan_drives", lambda: local)
+    for svc, second in (("konik", 2780), ("comma", 2060)):
+      for every in (False, True):
+        sw._remote_cache.clear()
+        for _ in range(2):  # fetched, then from the cache
+          assert [d["end"] for d in sw.remote_drives(svc, every)["drives"]] == [3060, second, 1060]  # recording, on the C4, only in the cloud
 
   def test_every_konik_drive(self, monkeypatch):
     routes = [{"fullname": f"0123456789abcdef|{i:08x}--c56c36c84d", "start_time_utc_millis": 1000 * i, "end_time_utc_millis": 1000 * i + 500}

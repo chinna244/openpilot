@@ -276,7 +276,7 @@ def report_file(route: str) -> str:
   return os.path.join("reports", f"{route}.json")
 
 
-SUMMARY_KEYS = ("miles", "duration_s", "engaged_pct", "mads_pct", "avg_mph", "max_mph", "fuel", "ring")
+SUMMARY_KEYS = ("start_wall", "miles", "duration_s", "engaged_pct", "mads_pct", "avg_mph", "max_mph", "fuel", "ring")
 STRIP_N = 100
 _summary_cache: dict[str, tuple[float, dict | None]] = {}
 
