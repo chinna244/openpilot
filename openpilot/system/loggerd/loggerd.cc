@@ -18,6 +18,7 @@ struct LoggerdState {
   std::atomic<double> last_camera_seen_tms{0.0};
   std::atomic<int> ready_to_rotate{0};  // count of encoders ready to rotate
   int max_waiting = 0;
+  int encoderd_segment_offset = 0;  // encoderd's segment minus loggerd's. one for all cameras: one encoderd rolls them over together
   double last_rotate_tms = 0.;      // last rotate time in ms
 };
 
@@ -55,12 +56,11 @@ void rotate_if_needed(LoggerdState *s) {
 
 struct RemoteEncoder {
   std::unique_ptr<VideoWriter> writer;
-  int encoderd_segment_offset;
   int current_segment = -1;
   std::vector<Message *> q;
   int dropped_frames = 0;
   bool recording = false;
-  bool marked_ready_to_rotate = false;
+  int ready_to_rotate_segment = -1;  // the loggerd segment this encoder was last counted ready to leave
   bool seen_first_packet = false;
   bool audio_initialized = false;
 };
@@ -124,11 +124,11 @@ int handle_encoder_msg(LoggerdState *s, Message *msg, std::string &name, struct 
   // encoderd can have started long before loggerd
   if (!re.seen_first_packet) {
     re.seen_first_packet = true;
-    re.encoderd_segment_offset = idx.getSegmentNum();
+    if (s->max_waiting == 0) s->encoderd_segment_offset = idx.getSegmentNum() - s->logger.segment();
     ++s->max_waiting;  // only count encoders that publish so a disabled/missing camera doesn't stall rotation
-    LOGD("%s: has encoderd offset %d", name.c_str(), re.encoderd_segment_offset);
+    LOGD("%s: has encoderd offset %d", name.c_str(), s->encoderd_segment_offset);
   }
-  int offset_segment_num = idx.getSegmentNum() - re.encoderd_segment_offset;
+  int offset_segment_num = idx.getSegmentNum() - s->encoderd_segment_offset;
 
   if (offset_segment_num == s->logger.segment()) {
     // loggerd is now on the segment that matches this packet
@@ -145,7 +145,6 @@ int handle_encoder_msg(LoggerdState *s, Message *msg, std::string &name, struct 
         re.audio_initialized = false;
       }
       re.current_segment = s->logger.segment();
-      re.marked_ready_to_rotate = false;
     }
     if (re.audio_initialized || !encoder_info.include_audio) {
       // we are in this segment now, process any queued messages before this one
@@ -167,8 +166,8 @@ int handle_encoder_msg(LoggerdState *s, Message *msg, std::string &name, struct 
     }
   } else if (offset_segment_num > s->logger.segment()) {
     // encoderd packet has a newer segment, this means encoderd has rolled over
-    if (!re.marked_ready_to_rotate) {
-      re.marked_ready_to_rotate = true;
+    if (re.ready_to_rotate_segment != s->logger.segment()) {
+      re.ready_to_rotate_segment = s->logger.segment();
       ++s->ready_to_rotate;
       LOGD("rotate %d -> %d ready %d/%d for %s",
         s->logger.segment(), offset_segment_num,
@@ -184,11 +183,11 @@ int handle_encoder_msg(LoggerdState *s, Message *msg, std::string &name, struct 
       re.q.push_back(msg);
     }
   } else {
-    LOGE("%s: encoderd packet has a older segment!!! idx.getSegmentNum():%d s->logger.segment():%d re.encoderd_segment_offset:%d",
-      name.c_str(), idx.getSegmentNum(), s->logger.segment(), re.encoderd_segment_offset);
-    // free the message, it's useless. this should never happen
-    // actually, this can happen if you restart encoderd
-    re.encoderd_segment_offset = -s->logger.segment();
+    LOGE("%s: encoderd packet has a older segment!!! idx.getSegmentNum():%d s->logger.segment():%d encoderd_segment_offset:%d",
+      name.c_str(), idx.getSegmentNum(), s->logger.segment(), s->encoderd_segment_offset);
+    // loggerd rotated alone (a stall, or encoderd's segment started later than ours), or encoderd restarted.
+    // free the message and line up again: what encoderd is on now goes into our segment, for every camera
+    s->encoderd_segment_offset = idx.getSegmentNum() - s->logger.segment();
     delete msg;
   }
 

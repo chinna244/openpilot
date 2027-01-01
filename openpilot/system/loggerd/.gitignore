@@ -3,3 +3,4 @@ encoderd
 bootlog
 tests/test_logger
 tests/test_encoder_watchdog
+tests/test_loggerd_segments

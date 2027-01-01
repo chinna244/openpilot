@@ -10,6 +10,7 @@ NATIVE_TESTS = (
   "openpilot/common/tests/test_swaglog",
   "openpilot/selfdrive/pandad/tests/test_pandad_canprotocol",
   "openpilot/system/loggerd/tests/test_encoder_watchdog",
+  "openpilot/system/loggerd/tests/test_loggerd_segments",
   "openpilot/tools/cabana/tests/test_dbc_core",
 )
 

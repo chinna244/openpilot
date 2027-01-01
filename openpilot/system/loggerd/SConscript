@@ -20,3 +20,4 @@ env.Program('bootlog.cc', LIBS=libs, FRAMEWORKS=frameworks)
 
 if GetOption('extras'):
   env.Program('tests/test_encoder_watchdog', ['tests/test_encoder_watchdog.cc'], LIBS=[])
+  env.Program('tests/test_loggerd_segments', ['tests/test_loggerd_segments.cc'], LIBS=libs, FRAMEWORKS=frameworks)
